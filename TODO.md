@@ -1,5 +1,5 @@
 Prefix: GLU
-Next: 45
+Next: 46
 
 ### GLU-44 · P2 · run registered tests through meson test
 
@@ -171,3 +171,13 @@ Next: 45
 - **Recommendation:** Extend the existing harness with an explicitly invoked Muon diagnostic lane over a small shared C fixture subset (options, custom targets, dependency propagation and no-op builds). Reuse the current pin, record immutable source/checksum provenance and validate the reference executable; use Muon's native CLI adapter. Run all three configure frontends with the same pinned upstream Ninja to isolate frontend behavior, preserving the existing Gluon-Ninja parity lane. Set equivalent options explicitly and compare observable statuses, artifacts and rebuild behavior, not generated manifest text. Classify disagreements against the declared Meson compatibility contract and [Muon's documented differences](https://docs.muon.build/differences); agreement by two implementations is not a specification. Keep Muon divergences informational under P-3 and the tool external and test-only; import no GPL implementation or fixture code. Document a reproducible command and a bounded three-way report with tool provenance, per-case outcomes and explicit unsupported/incomplete reasons on Linux/musl and macOS. Positive reference-stage failures or missing tools in a requested run cannot count as clean coverage, and zero completed comparisons cannot pass. A known Muon difference exercises classification, and an injected changed output proves that comparisons detect a mismatch. Minimize actual disagreements into independently authored regressions with a recorded disposition; a bounded clean result is valid and finding a new defect is not required.
 - **Fix with:** reference-parity
 - **Effort:** M
+
+### GLU-45 · P3 · Meson setup omits generated-header include dirs and writes raw vcs_tag output
+
+- **Area:** Meson parity
+- **Where:** crates/meson (vcs_tag and generated-header include dirs); tests/differential
+- **Problem:** Building laputa-systems/ffmpeg-build's tools profile on this host with the usr-installed meson 1.12.1 (oxidized-meson) fails in dav1d 1.5.4. `meson setup <builddir> <sourcedir>` prints the correct source and build dirs, but the emitted compile commands include only `-I<builddir>/src/libdav1d.a.p`, `-I<builddir>/src`, `-I<sourcedir>/src` and `-I<builddir>/include`; the generated `config.h` at the build root, the source root needed for `src/cpu.h`, and the source include dir needed for `dav1d/data.h` are absent, so compilation stops with `config.h file not found`. Separately, `vcs_tag(input: 'vcs_version.h.in', output: 'vcs_version.h', command: ['git', ... 'describe', '--long', '--always'])` writes the raw command output (`383e16abc-dirty`) into the output instead of substituting `@VCS_TAG@` into the template `#define DAV1D_VERSION "@VCS_TAG@"`, producing `expected identifier or '('` and `undeclared identifier DAV1D_VERSION`. Homebrew meson 1.12.1 reports the same versions and behavior. Workaround used to validate FFB-6 locally: a scratch `CPATH` with the three include dirs plus a scratch meson wrapper that overwrote `vcs_version.h` after setup; neither belongs in the producer.
+- **Recommendation:** Add differential fixtures using a generated `config.h` consumed as `#include "config.h"` and a `vcs_tag` with a fake describe command, and compare the compile command include dirs and generated header against meson 1.12.1. Then emit the build dir as an include root for generated headers and substitute `@VCS_TAG@` from the command's stdout in `vcs_tag` outputs. Accept: an unmodified `meson setup` plus `ninja install` of dav1d 1.5.4 succeeds with no CPATH or wrapper, and the differential fixtures pass.
+- **Fix with:** reference-parity
+- **Effort:** M
+
