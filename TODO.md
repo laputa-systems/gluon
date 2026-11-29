@@ -1,5 +1,14 @@
 Prefix: GLU
-Next: 44
+Next: 45
+
+### GLU-44 · P2 · run registered tests through meson test
+
+- **Area:** Meson parity
+- **Where:** crates/meson/src/cli.rs (cmd_test), crates/meson/src/backend.rs, release-02d562437eca7cf3b6d353030ea2f846aad62f4f
+- **Problem:** Configure a project with one C executable and test('run', executable). The new Gluon release compiles and runs the executable successfully but meson test and meson test --no-rebuild both try ninja test and fail because the generated graph has no test target.
+- **Recommendation:** Exercise the registered executable through Meson's test command, respect --no-rebuild, and keep a fixture that verifies a passing test and nonzero status on test failure.
+- **Fix with:** reference-parity
+- **Effort:** M
 
 ### GLU-19 · P3 · shared libraries have no symbol-extractor edge
 
