@@ -20,6 +20,7 @@ pub enum Object {
     Feature(FeatureState),
     /// Build target reference
     BuildTarget(BuildTargetRef),
+    ExtractedObjects(ExtractedObjects),
     /// Custom target reference
     CustomTarget(CustomTargetRef),
     /// Dependency object
@@ -64,6 +65,19 @@ pub enum Object {
     SourceSetResult(SourceSetResultData),
 }
 
+/// Objects compiled for a target and optionally its supplied extracted objects.
+///
+/// The producer reference identifies the target whose compilation settings and
+/// object paths are reused. Recursive extraction includes its `objects` inputs
+/// and, for static libraries, objects absorbed through `link_whole`.
+#[derive(Debug, Clone)]
+pub struct ExtractedObjects {
+    /// The target that compiled these objects.
+    pub target: BuildTargetRef,
+    /// Whether to include objects supplied to or absorbed by the target.
+    pub recursive: bool,
+}
+
 impl PartialEq for Object {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
@@ -102,6 +116,7 @@ impl Object {
             Object::Disabler => "disabler",
             Object::Feature(_) => "feature",
             Object::BuildTarget(_) => "build_tgt",
+            Object::ExtractedObjects(_) => "extracted_objects",
             Object::CustomTarget(_) => "custom_tgt",
             Object::Dependency(_) => "dep",
             Object::ExternalProgram(_) => "external_program",

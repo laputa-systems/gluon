@@ -894,12 +894,23 @@ fn build_target_common(
         .into_iter()
         .filter(|source| seen_sources.insert(source.clone()))
         .collect();
+    let mut objects = Vec::new();
+    if let Some(value) = VM::get_arg_value(args, "objects") {
+        let mut items = Vec::new();
+        flatten_objects(&value, &mut items);
+        for item in items {
+            match item {
+                Object::ExtractedObjects(extracted) => objects.push(extracted),
+                _ => return Err("objects must contain extracted objects".to_string()),
+            }
+        }
+    }
     let target = BuildTarget {
         name: name.clone(),
         id: id.clone(),
         target_type,
         sources,
-        objects: Vec::new(),
+        objects,
         dependencies,
         include_dirs,
         link_with,
