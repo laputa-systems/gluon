@@ -1406,10 +1406,16 @@ fn target_extract_objects(
 
 fn target_extract_all_objects(
     _vm: &mut VM,
-    _obj: &Object,
-    _args: &[CallArg],
+    obj: &Object,
+    args: &[CallArg],
 ) -> Result<Object, String> {
-    Ok(Object::Array(Vec::new()))
+    let Object::BuildTarget(target) = obj else {
+        return Err("Not a build target".to_string());
+    };
+    Ok(Object::ExtractedObjects(ExtractedObjects {
+        target: target.clone(),
+        recursive: VM::get_arg_bool(args, "recursive", false),
+    }))
 }
 
 fn target_private_dir_include(
