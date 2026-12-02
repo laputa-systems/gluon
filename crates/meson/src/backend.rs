@@ -467,11 +467,19 @@ impl NinjaBackend {
             TargetType::Executable => {
                 let link_rule = format!("{}_LINKER", self.link_language(build_data, target, &lang));
                 let link_targets = self.collect_link_targets(build_data, target);
-                let link_args = self.link_arguments(target, build_data, &lang, &link_targets);
+                let custom_link_inputs = self.collect_custom_link_inputs(build_data, target);
+                let link_args = self.link_arguments(
+                    target,
+                    build_data,
+                    &lang,
+                    &link_targets,
+                    &custom_link_inputs,
+                );
                 let mut implicit: Vec<String> = link_targets
                     .iter()
                     .map(|lt| Self::link_target_path(lt))
                     .collect();
+                implicit.extend(custom_link_inputs.iter().cloned());
                 implicit.extend(absolute_library_inputs(&link_args));
                 implicit.extend(target.link_depends.iter().cloned());
 
@@ -507,11 +515,19 @@ impl NinjaBackend {
             TargetType::SharedLibrary | TargetType::SharedModule => {
                 let link_rule = format!("{}_LINKER", self.link_language(build_data, target, &lang));
                 let link_targets = self.collect_link_targets(build_data, target);
-                let link_args = self.link_arguments(target, build_data, &lang, &link_targets);
+                let custom_link_inputs = self.collect_custom_link_inputs(build_data, target);
+                let link_args = self.link_arguments(
+                    target,
+                    build_data,
+                    &lang,
+                    &link_targets,
+                    &custom_link_inputs,
+                );
                 let mut implicit: Vec<String> = link_targets
                     .iter()
                     .map(|lt| Self::link_target_path(lt))
                     .collect();
+                implicit.extend(custom_link_inputs.iter().cloned());
                 implicit.extend(absolute_library_inputs(&link_args));
                 implicit.extend(target.link_depends.iter().cloned());
 
@@ -1081,6 +1097,14 @@ impl NinjaBackend {
         format!("{}{}", dir, target.output_name)
     }
 
+    fn custom_target_output_path(subdir: &str, output: &str) -> String {
+        if subdir.is_empty() {
+            output.to_string()
+        } else {
+            format!("{}/{}", subdir, output)
+        }
+    }
+
     fn object_target_path(obj: &Object) -> Option<String> {
         match obj {
             Object::BuildTarget(r) => Some(Self::build_target_ref_path(r)),
@@ -1186,6 +1210,71 @@ impl NinjaBackend {
         result
     }
 
+    fn collect_custom_link_inputs(
+        &self,
+        build_data: &BuildData,
+        target: &BuildTarget,
+    ) -> Vec<String> {
+        let mut result = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for obj in &target.link_with {
+            self.collect_custom_link_object(build_data, obj, &mut result, &mut seen);
+        }
+        result
+    }
+
+    fn collect_custom_link_object(
+        &self,
+        build_data: &BuildData,
+        obj: &Object,
+        result: &mut Vec<String>,
+        seen: &mut std::collections::HashSet<String>,
+    ) {
+        match obj {
+            Object::BuildTarget(reference) => {
+                if let Some(full) = build_data.targets.iter().find(|candidate| candidate.id == reference.id) {
+                    if full.target_type == TargetType::StaticLibrary
+                        && seen.insert(format!("target:{}", full.id))
+                    {
+                        for nested in &full.link_with {
+                            self.collect_custom_link_object(build_data, nested, result, seen);
+                        }
+                    }
+                }
+            }
+            Object::BothLibraries(shared, _) => {
+                self.collect_custom_link_object(build_data, shared, result, seen);
+            }
+            Object::CustomTarget(reference) => {
+                if let Some(full) = build_data
+                    .custom_targets
+                    .iter()
+                    .find(|candidate| candidate.id == reference.id)
+                {
+                    for (index, output) in full.output.iter().enumerate() {
+                        if seen.insert(format!("custom:{}:{}", reference.id, index)) {
+                            result.push(Self::custom_target_output_path(&full.subdir, output));
+                        }
+                    }
+                }
+            }
+            Object::CustomTargetIndex(reference, index) => {
+                if let Some(full) = build_data
+                    .custom_targets
+                    .iter()
+                    .find(|candidate| candidate.id == reference.id)
+                {
+                    if let Some(output) = full.output.get(*index) {
+                        if seen.insert(format!("custom:{}:{}", reference.id, index)) {
+                            result.push(Self::custom_target_output_path(&full.subdir, output));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn collect_link_object<'a>(
         &self,
         build_data: &'a BuildData,
@@ -1271,6 +1360,7 @@ impl NinjaBackend {
         build_data: &BuildData,
         language: &str,
         link_targets: &[&BuildTarget],
+        custom_link_inputs: &[String],
     ) -> Vec<String> {
         let options = &build_data.options;
         let language_key = if language == "c++" { "cpp" } else { language };
@@ -1381,6 +1471,7 @@ impl NinjaBackend {
         for linked in link_targets {
             link_args.push(Self::link_target_path(linked));
         }
+        link_args.extend(custom_link_inputs.iter().cloned());
 
         link_args.extend(target.link_args.iter().cloned());
 
