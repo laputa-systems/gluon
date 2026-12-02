@@ -4,6 +4,10 @@ use std::process::Command;
 static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 fn setup(source: &str) -> (std::process::Output, PathBuf) {
+    setup_with_input(source, "value=@VALUE@\n")
+}
+
+fn setup_with_input(source: &str, input: &str) -> (std::process::Output, PathBuf) {
     let dir = std::env::temp_dir().join(format!(
         "gluon-configure-file-{}-{}",
         std::process::id(),
@@ -11,7 +15,7 @@ fn setup(source: &str) -> (std::process::Output, PathBuf) {
     ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("input.in"), "value=@VALUE@\n").unwrap();
+    std::fs::write(dir.join("input.in"), input).unwrap();
     std::fs::write(dir.join("data.in"), "first").unwrap();
     std::fs::write(dir.join("meson.build"), format!("project('test')\n{source}\n")).unwrap();
     let output = Command::new(std::env::current_exe().unwrap())
@@ -19,6 +23,24 @@ fn setup(source: &str) -> (std::process::Output, PathBuf) {
         .env("GLUON_TEST_SOURCE", &dir)
         .output().unwrap();
     (output, dir)
+}
+
+#[test]
+fn mesondefine_renders_configuration_values() {
+    let source = "configure_file(input: 'input.in', output: 'configured', configuration: {'ENABLED': true, 'DISABLED': false, 'NUMBER': 42, 'TEXT': '\"message\"'})";
+    let input = "  #mesondefine ENABLED\n#mesondefine DISABLED\n#mesondefine NUMBER\n#mesondefine TEXT\n#mesondefine MISSING\n";
+    let (output, dir) = setup_with_input(source, input);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(std::fs::read_to_string(dir.join("build/configured")).unwrap(), "#define ENABLED\n#undef DISABLED\n#define NUMBER 42\n#define TEXT \"message\"\n/* #undef MISSING */\n");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn malformed_mesondefine_fails_setup() {
+    let (output, dir) = setup_with_input("configure_file(input: 'input.in', output: 'out', configuration: {})", "#mesondefine VALUE extra\n");
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("#mesondefine"));
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

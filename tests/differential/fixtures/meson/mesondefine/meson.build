@@ -1,0 +1,8 @@
+project('define', 'c')
+config = configuration_data()
+config.set('ENABLED', true)
+config.set('DISABLED', false)
+config.set('NUMBER', 42)
+config.set('TEXT', '"message"')
+configure_file(input: 'config.h.in', output: 'config.h', configuration: config)
+executable('check', 'main.c')
