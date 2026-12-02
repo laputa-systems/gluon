@@ -2399,6 +2399,33 @@ fn builtin_alias_target(_vm: &mut VM, _args: &[CallArg]) -> Result<Object, Strin
     Ok(Object::None)
 }
 
+fn render_meson_defines(content: &str, values: &[(String, Object)]) -> Result<String, String> {
+    let mut rendered = String::new();
+    for line in content.split_inclusive('\n') {
+        if !line.trim_start().starts_with("#mesondefine") {
+            rendered.push_str(line);
+            continue;
+        }
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        if tokens.len() != 2 {
+            return Err(format!("#mesondefine does not contain exactly two tokens: {}", line.trim()));
+        }
+        let name = tokens[1];
+        match values.iter().find(|(key, _)| key == name).map(|(_, value)| value) {
+            None => rendered.push_str(&format!("/* #undef {name} */\n")),
+            Some(Object::Bool(true)) => rendered.push_str(&format!("#define {name}\n")),
+            Some(Object::Bool(false)) => rendered.push_str(&format!("#undef {name}\n")),
+            Some(Object::Int(value)) => rendered.push_str(&format!("#define {name} {value}\n")),
+            Some(Object::String(value)) => {
+                rendered.push_str(format!("#define {name} {value}").trim_end());
+                rendered.push('\n');
+            }
+            Some(_) => return Err(format!("#mesondefine argument \"{name}\" is of unknown type")),
+        }
+    }
+    Ok(rendered)
+}
+
 fn builtin_configure_file(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
     // Resolve `input` to an absolute path. Accepts string, files() result, or
     // array thereof (using the first element).
@@ -2608,18 +2635,18 @@ fn builtin_configure_file(vm: &mut VM, args: &[CallArg]) -> Result<Object, Strin
             };
             let mut content = std::fs::read_to_string(&input_path)
                 .map_err(|e| format!("configure_file: cannot read {input_path}: {e}"))?;
-            // Substitute @VAR@ patterns from configuration data
-            if let Some(Object::ConfigurationData(ref cfg)) = configuration {
-                let values = cfg.values.borrow();
-                for (key, (val, _)) in values.iter() {
-                    let pattern = format!("@{}@", key);
-                    content = content.replace(&pattern, &val.to_string_value());
-                }
-            } else if let Some(Object::Dict(ref dict)) = configuration {
-                for (key, val) in dict {
-                    let pattern = format!("@{}@", key);
-                    content = content.replace(&pattern, &val.to_string_value());
-                }
+            let values: Vec<(String, Object)> = match &configuration {
+                Some(Object::ConfigurationData(cfg)) => cfg.values.borrow().iter()
+                    .map(|(key, (value, _))| (key.clone(), value.clone())).collect(),
+                Some(Object::Dict(dict)) => dict.clone(),
+                _ => Vec::new(),
+            };
+            if format == "meson" {
+                content = render_meson_defines(&content, &values)?;
+            }
+            for (key, value) in &values {
+                let pattern = format!("@{}@", key);
+                content = content.replace(&pattern, &value.to_string_value());
             }
             std::fs::write(&output_path, &content)
                 .map_err(|e| format!("configure_file: cannot write {output_path}: {e}"))?;
