@@ -280,8 +280,16 @@ impl<'a> Parser<'a> {
     }
 
     fn skip_spaces(&mut self) {
-        while matches!(self.peek(), Some(' ' | '\t')) {
-            self.pos += 1;
+        loop {
+            while matches!(self.peek(), Some(' ' | '\t')) {
+                self.pos += 1;
+            }
+            if self.peek() == Some('$') && self.peek_at(1) == Some('\n') {
+                self.pos += 2;
+                self.line += 1;
+            } else {
+                break;
+            }
         }
     }
 
@@ -799,6 +807,17 @@ mod tests {
         let edge = &state.edges[0];
         let command = crate::build::expand_in_edge_pub(&state, edge, &state.rules["link"].bindings["command"]);
         assert_eq!(command, "cc -Wl,-rpath,\"\\$ORIGIN/../lib\" lit$x /r/lib -Wl,-rpath,\"\\$ORIGIN/../lib\" lit$x");
+    }
+
+    #[test]
+    fn build_rule_may_follow_a_line_continuation() {
+        let src = "rule mkdir_stamp\n  command = mkdir -p $dir && touch $out\nbuild obj/.dir | /tmp/dir.stamp: $\n    mkdir_stamp\n  dir = obj\n";
+        let state = parse(src).unwrap();
+        let edge = &state.edges[0];
+        assert_eq!(edge.rule, "mkdir_stamp");
+        assert_eq!(edge.outputs, vec!["obj/.dir".to_string()]);
+        assert_eq!(edge.implicit_outputs, vec!["/tmp/dir.stamp".to_string()]);
+        assert_eq!(edge.bindings.get("dir").map(String::as_str), Some("obj"));
     }
 
     #[test]
