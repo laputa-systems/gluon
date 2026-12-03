@@ -432,6 +432,7 @@ impl<'a> Parser<'a> {
             inputs: vec![inp],
             implicit_inputs: vec![],
             order_only_inputs: vec![],
+            validations: vec![],
             bindings: HashMap::new(),
             dyndep: None,
         }))
@@ -579,9 +580,17 @@ impl<'a> Parser<'a> {
         }
         let mut implicit_inputs = Vec::new();
         let mut order_only_inputs = Vec::new();
+        let mut validations = Vec::new();
         loop {
             self.skip_spaces();
             match (self.peek(), self.peek_at(1)) {
+                (Some('|'), Some('@')) => {
+                    self.bump();
+                    self.bump();
+                    while let Some(p) = self.next_path()? {
+                        validations.push(p);
+                    }
+                }
                 (Some('|'), Some('|')) => {
                     self.bump();
                     self.bump();
@@ -652,6 +661,7 @@ impl<'a> Parser<'a> {
             inputs: expand_all(inputs),
             implicit_inputs: expand_all(implicit_inputs),
             order_only_inputs: expand_all(order_only_inputs),
+            validations: expand_all(validations),
             bindings,
             dyndep,
         })

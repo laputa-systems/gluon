@@ -83,6 +83,7 @@ mod tests {
             inputs: inputs.iter().map(|s| s.to_string()).collect(),
             implicit_inputs: vec![],
             order_only_inputs: vec![],
+            validations: vec![],
             bindings: HashMap::new(),
             dyndep: None,
         }

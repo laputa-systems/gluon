@@ -59,6 +59,18 @@ pub(super) fn build_plan_with_producers(
     for t in targets {
         visit(state, t, producers, &mut order, &mut seen, &mut on_stack)?;
     }
+    // Validations are additional top-level work selected by any edge in
+    // the transitive dependency graph, not inputs of that edge. Add them
+    // only after their requesting edge has left the recursion stack: a
+    // validation may itself depend on the artifact it validates.
+    let mut cursor = 0;
+    while cursor < order.len() {
+        let index = order[cursor];
+        for validation in state.edges[index].validations.clone() {
+            visit(state, &validation, producers, &mut order, &mut seen, &mut on_stack)?;
+        }
+        cursor += 1;
+    }
     Ok(order)
 }
 
@@ -113,6 +125,7 @@ mod tests {
             inputs: vec![input.to_string()],
             implicit_inputs: vec![],
             order_only_inputs: vec![],
+            validations: vec![],
             bindings: HashMap::new(),
             dyndep: None,
         }
@@ -154,6 +167,7 @@ mod tests {
                 inputs: vec!["a".to_string(), "b".to_string()],
                 implicit_inputs: vec![],
                 order_only_inputs: vec![],
+                validations: vec![],
                 bindings: HashMap::new(),
                 dyndep: None,
             },

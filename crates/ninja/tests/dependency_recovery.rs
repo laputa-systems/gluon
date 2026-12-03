@@ -78,3 +78,36 @@ fn dependency_log_failure_keeps_depfile_and_drains_commands() {
     assert!(!dir.join("app.d").exists());
     fs::remove_dir_all(dir).unwrap();
 }
+
+fn validation_scratch(name: &str, command: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("gluon-validation-{}-{}-{}", name, std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("build.ninja"), format!("rule make\n  command = printf artifact > artifact && printf x >> artifact.count\nrule check\n  command = {command}\nbuild artifact: make |@ artifact.validate\nbuild artifact.validate: check artifact\n")).unwrap();
+    dir
+}
+
+#[test]
+fn validation_depending_on_product_is_top_level_not_cycle() {
+    let dir = validation_scratch("success", "test -e artifact && printf checked > artifact.validate");
+    build(&dir);
+    assert_eq!(fs::read_to_string(dir.join("artifact")).unwrap(), "artifact");
+    assert_eq!(fs::read_to_string(dir.join("artifact.validate")).unwrap(), "checked");
+    assert_eq!(fs::read_to_string(dir.join("artifact.count")).unwrap(), "x");
+    let clean = run(&dir, "artifact");
+    assert!(clean.status.success(), "{clean:?}");
+    assert!(String::from_utf8_lossy(&clean.stdout).contains("no work to do"), "{clean:?}");
+    fs::remove_file(dir.join("artifact.validate")).unwrap();
+    build(&dir);
+    assert_eq!(fs::read_to_string(dir.join("artifact.validate")).unwrap(), "checked");
+    assert_eq!(fs::read_to_string(dir.join("artifact.count")).unwrap(), "x");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn validation_failure_fails_build() {
+    let dir = validation_scratch("failure", "false");
+    let result = run(&dir, "artifact");
+    assert!(!result.status.success(), "{result:?}");
+    assert_eq!(fs::read_to_string(dir.join("artifact")).unwrap(), "artifact");
+    fs::remove_dir_all(dir).unwrap();
+}

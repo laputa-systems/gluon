@@ -117,6 +117,7 @@ pub struct Edge {
     pub inputs: Vec<String>,
     pub implicit_inputs: Vec<String>,
     pub order_only_inputs: Vec<String>,
+    pub validations: Vec<String>,
     pub bindings: HashMap<String, String>,
     pub dyndep: Option<String>,
 }
