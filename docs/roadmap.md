@@ -36,3 +36,5 @@ The [defect ledger](../TODO.md) holds the details and acceptance criteria.
 - GLU-39: Add attribution for build performance regressions.
 - GLU-40: Regenerate build.ninja when Meson definition files change.
 - GLU-41: Run Muon as an independent Meson oracle.
+- GLU-44: Run registered tests through meson test.
+- GLU-45: Fix generated-header include dirs and vcs_tag output in Meson setup.

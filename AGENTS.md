@@ -11,7 +11,7 @@ Open defects: [TODO.md](TODO.md).
 Build: `cargo build --profile dist --locked`
 Test and lint: `make test`, `make lint`
 Parity gate: `tests/differential/run.sh` (empty ledger)
-Benchmarks: `tests/benchmarks/run.sh` (needs `perf-gate-ready`)
+Benchmarks: `tests/benchmarks/run.sh` (needs `perf-gate-ready`); see [benchmarks](docs/benchmarks.md)
 
 ## Verification
 

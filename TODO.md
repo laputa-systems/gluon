@@ -94,7 +94,7 @@ Next: 46
 ### GLU-33 · P3 · musl build check pins a Docker image that does not exist
 
 - **Area:** tests
-- **Where:** `tests/upstream/PINS:14-17`, `tests/upstream/musl.sh:3-18`
+- **Where:** `tests/upstream/PINS` (`TOOLCHAIN_CHANNEL`, `RUST_DOCKER_IMAGE`), `tests/upstream/musl.sh`
 - **Problem:** `musl.sh` runs `docker run rust:nightly-2026-09-15`, the `RUST_DOCKER_IMAGE` pin, but Docker Hub's `rust` repository has no dated nightly tags: `docker manifest inspect rust:nightly-2026-09-15` and `rust:nightly-2026-11-09` both fail with not found (2026-11-20), so the static-musl check cannot start. `TOOLCHAIN_CHANNEL`, `CARGO_VERSION` and `RUSTC_VERSION` have no reader and already disagree with `rust-toolchain.toml` (`nightly-2026-11-09`). Laputa's vendored copy patched these lines locally, which its vendoring rule forbids.
 - **Recommendation:** Pin an image that exists by digest (for example a `rust` stable slim image) and let rustup install the channel from `rust-toolchain.toml` inside it, then delete the unread toolchain fields from PINS so `rust-toolchain.toml` is the only toolchain pin. Acceptance: `tests/upstream/musl.sh` pulls its image, builds both static binaries and runs their `--version` on a clean host.
 - **Fix with:** single-source-of-truth
@@ -103,7 +103,7 @@ Next: 46
 ### GLU-34 · P3 · Ninja depfile parsing corrupts UTF-8 and escaped hashes
 
 - **Area:** Ninja dependency paths
-- **Where:** crates/state/src/depfile.rs:63,84
+- **Where:** crates/state/src/depfile.rs (`unfold`, `strip_comment`)
 - **Problem:** Compile with cc -MMD and deps = gcc while including café.h or name#part.h. Both Gluon builds recompile on a warm invocation. Ninja 1.13.2 stays idle and recompiles after an actual edit. The parser converts UTF-8 a byte at a time and treats the escaped hash as a comment.
 - **Recommendation:** Preserve path bytes and consume Make depfile escapes before interpreting comments. Check a warm no-op and a header edit.
 - **Fix with:** reference-parity
@@ -112,7 +112,7 @@ Next: 46
 ### GLU-35 · P3 · Meson target introspection omits custom targets
 
 - **Area:** Meson introspection
-- **Where:** crates/meson/src/backend.rs:92,1741
+- **Where:** crates/meson/src/backend.rs (`write_introspection`, intro-targets.json)
 - **Problem:** Declare custom_target('copy', output: 'data.out', command: [find_program('touch'), '@OUTPUT@']). Reference Meson includes copy in intro-targets.json. Gluon emits the Ninja target and returns an empty target array.
 - **Recommendation:** Generate entries for supported custom targets using the owning build data. Compare ID, outputs and type to pinned Meson.
 - **Fix with:** reference-parity
@@ -121,7 +121,7 @@ Next: 46
 ### GLU-36 · P3 · Meson setup silently accepts malformed option files
 
 - **Area:** Meson option parsing
-- **Where:** crates/meson/src/options.rs:392, crates/meson/src/builtins/functions.rs:427
+- **Where:** crates/meson/src/options.rs (`parse_options_file`), crates/meson/src/builtins/functions.rs (project option loading)
 - **Problem:** Use project('m') in meson.build and an unterminated option( in meson.options. Gluon setup exits zero. Meson 1.12.1 exits one and reports the unexpected end at meson.options:1:8.
 - **Recommendation:** Surface read and syntax failures with file and position. Preserve optional and valid option files.
 - **Fix with:** error-model
