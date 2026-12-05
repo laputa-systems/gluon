@@ -989,10 +989,7 @@ impl NinjaBackend {
                 let link = dir.join(&alias);
                 let _ = std::fs::create_dir_all(&dir);
                 let _ = std::fs::remove_file(&link);
-                #[cfg(unix)]
                 let _ = std::os::unix::fs::symlink(&to, &link);
-                #[cfg(windows)]
-                let _ = std::os::windows::fs::symlink_file(&to, &link);
             }
         }
     }
