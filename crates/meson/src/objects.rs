@@ -428,66 +428,26 @@ pub struct MachineInfoData {
 
 impl MachineInfoData {
     pub fn detect() -> Self {
-        let system = if cfg!(target_os = "linux") {
-            "linux"
-        } else if cfg!(target_os = "macos") {
+        let system = if cfg!(target_os = "macos") {
             "darwin"
-        } else if cfg!(target_os = "windows") {
-            "windows"
-        } else if cfg!(target_os = "freebsd") {
-            "freebsd"
-        } else if cfg!(target_os = "netbsd") {
-            "netbsd"
-        } else if cfg!(target_os = "openbsd") {
-            "openbsd"
-        } else if cfg!(target_os = "dragonfly") {
-            "dragonfly"
         } else {
-            "unknown"
+            "linux"
         };
 
-        let cpu_family = if cfg!(target_arch = "x86_64") {
-            "x86_64"
-        } else if cfg!(target_arch = "x86") {
-            "x86"
-        } else if cfg!(target_arch = "aarch64") {
+        let cpu_family = if cfg!(target_arch = "aarch64") {
             "aarch64"
-        } else if cfg!(target_arch = "arm") {
-            "arm"
-        } else if cfg!(target_arch = "riscv64") {
-            "riscv64"
-        } else if cfg!(target_arch = "riscv32") {
-            "riscv32"
-        } else if cfg!(target_arch = "powerpc64") {
-            "ppc64"
-        } else if cfg!(target_arch = "powerpc") {
-            "ppc"
-        } else if cfg!(target_arch = "mips64") {
-            "mips64"
-        } else if cfg!(target_arch = "mips") {
-            "mips"
-        } else if cfg!(target_arch = "s390x") {
-            "s390x"
         } else {
-            "unknown"
+            "x86_64"
         };
 
-        let endian = if cfg!(target_endian = "little") {
-            "little"
-        } else {
-            "big"
-        };
+        let endian = "little";
 
         Self {
             system: system.to_string(),
             cpu_family: cpu_family.to_string(),
             cpu: cpu_family.to_string(),
             endian: endian.to_string(),
-            kernel: if system == "linux" {
-                "linux".to_string()
-            } else {
-                system.to_string()
-            },
+            kernel: system.to_string(),
             subsystem: String::new(),
         }
     }
