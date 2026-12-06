@@ -1,5 +1,5 @@
 Prefix: GLU
-Next: 46
+Next: 47
 
 ### GLU-44 · P2 · run registered tests through meson test
 
@@ -7,6 +7,15 @@ Next: 46
 - **Where:** crates/meson/src/cli.rs (cmd_test), crates/meson/src/backend.rs, release-02d562437eca7cf3b6d353030ea2f846aad62f4f
 - **Problem:** Configure a project with one C executable and test('run', executable). The new Gluon release compiles and runs the executable successfully but meson test and meson test --no-rebuild both try ninja test and fail because the generated graph has no test target.
 - **Recommendation:** Exercise the registered executable through Meson's test command, respect --no-rebuild, and keep a fixture that verifies a passing test and nonzero status on test failure.
+- **Fix with:** reference-parity
+- **Effort:** M
+
+### GLU-46 · P2 · ninja lacks the query and targets subtools QEMU's make wrapper uses
+
+- **Area:** Ninja parity
+- **Where:** crates/ninja/src/tools/mod.rs; owned-tools image sha256:17b15658 (gluon ninja 1.13.2, gluon-build 1.12.1)
+- **Problem:** `ninja -t query <target>` and `ninja -t targets [depth|rule|all]` exit 1 with `ninja: unknown tool: query` / `unknown tool: targets` (reproduced with a one-edge build.ninja in an alpine:3.22 container using /opt/laputa/gluon/ninja from owned-tools be78618c and 17b15658). QEMU 10.2.1's GNUmakefile builds Makefile.ninja from those subtools, so `./configure && make && make install` with gluon's ninja on PATH configures, builds nothing and stops with `No rule to make target 'install'`; laputa-systems/asterinas's osdk image qemu stage failed this way on linux/arm64 and now drives `ninja -C build` directly.
+- **Recommendation:** Implement `-t query` and `-t targets` (depth, rule and all modes) with upstream Ninja's output format, add differential fixtures against the pinned Ninja, and check QEMU's make wrapper (configure, make, make install) as a consumer; then asterinas can return to QEMU's make wrapper.
 - **Fix with:** reference-parity
 - **Effort:** M
 
