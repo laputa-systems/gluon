@@ -361,6 +361,10 @@ impl NinjaBackend {
             if source.starts_with("<generated:") || source.starts_with("<orderonly:") {
                 continue;
             }
+            if let Some(object) = built_object(source) {
+                object_files.push(object.to_string());
+                continue;
+            }
             {
                 let lower = source.to_lowercase();
                 if lower.ends_with(".h")
@@ -607,7 +611,14 @@ impl NinjaBackend {
                         format!("{}/{}", self.source_root, ct.subdir)
                     },
                 )
-                .replace("@DEPFILE@", &format!("{}{}.d", target_dir, ct.name))
+                .replace(
+                    "@DEPFILE@",
+                    &format!(
+                        "{}{}",
+                        target_dir,
+                        ct.depfile.clone().unwrap_or_else(|| format!("{}.d", ct.name))
+                    ),
+                )
                 .replace(
                     "@PLAINNAME@",
                     &ct.input
@@ -1129,6 +1140,9 @@ impl NinjaBackend {
     fn target_object_path(&self, target: &BuildTarget, source: &str) -> Option<String> {
         if source.starts_with("<generated:") || source.starts_with("<orderonly:") {
             return None;
+        }
+        if let Some(object) = built_object(source) {
+            return Some(object.to_string());
         }
         let lower = source.to_lowercase();
         if [".h", ".hpp", ".hh", ".hxx"].iter().any(|ext| lower.ends_with(ext)) {
@@ -1704,6 +1718,11 @@ impl NinjaBackend {
         }
     }
 
+}
+
+/// The build-relative path of a built object that a target links as a source.
+fn built_object(source: &str) -> Option<&str> {
+    source.strip_prefix("<object:").and_then(|s| s.strip_suffix('>'))
 }
 
 fn preprocess_language_flag(language: &str) -> &'static str {

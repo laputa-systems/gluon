@@ -406,7 +406,10 @@ pub struct GeneratedListData {
     pub extra_args: Vec<String>,
     pub preserve_path_from: Option<String>,
     pub depends: Vec<Object>,
+    /// Output names, relative to `subdir` in the build directory.
     pub outputs: Vec<String>,
+    /// Build subdirectory that holds the outputs: where `process()` was called.
+    pub subdir: String,
 }
 
 #[derive(Debug, Clone)]
