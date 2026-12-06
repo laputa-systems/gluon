@@ -179,6 +179,28 @@ fn secondary_outputs_without_dependency_records_stay_idle() {
 }
 
 #[test]
+fn gcc_depfile_the_command_never_writes_stays_idle() {
+    // nasm -MF without -MD, as dav1d's x86 generator runs it, writes no depfile.
+    let dir = scratch("gcc-unwritten-depfile");
+    fs::write(
+        dir.join("build.ninja"),
+        "rule generate\n  command = cp input output\n  depfile = output.d\n  deps = gcc\nbuild output: generate input\n",
+    )
+    .unwrap();
+    write_source(&dir.join("input"), "input", 1);
+    build(&dir, &[]);
+    let idle = run(&dir, &[]);
+    assert!(idle.status.success(), "{idle:?}");
+    assert_eq!(idle.stdout, b"ninja: no work to do.\n");
+    fs::write(dir.join("input"), "changed").unwrap();
+    let rebuilt = run(&dir, &[]);
+    assert!(rebuilt.status.success(), "{rebuilt:?}");
+    assert_ne!(rebuilt.stdout, b"ninja: no work to do.\n");
+    assert_eq!(fs::read_to_string(dir.join("output")).unwrap(), "changed");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn msvc_without_depfile_stays_idle() {
     let dir = scratch("msvc-no-depfile");
     fs::write(

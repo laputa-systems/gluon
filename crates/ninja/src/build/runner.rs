@@ -1030,7 +1030,16 @@ fn record_cached_deps(state: &State, edge: &Edge, deps_log: &mut DepsLog) -> Res
     };
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        // Ninja reads a depfile the command did not write as an empty one and
+        // records no dependencies, so the edge is clean on the next run.
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            for out in edge.outputs.iter().chain(&edge.implicit_outputs) {
+                let mtime_ns = log::mtime_to_ns(mtime_of(out)) as u64;
+                deps_log.record(out, mtime_ns, &[])
+                    .map_err(|error| format!("writing .ninja_deps for '{out}': {error}"))?;
+            }
+            return Ok(());
+        }
         Err(error) => return Err(format!("reading depfile '{path}': {error}")),
     };
     let parsed = depfile::parse(&text);
