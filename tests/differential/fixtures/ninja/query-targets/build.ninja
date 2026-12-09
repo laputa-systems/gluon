@@ -1,0 +1,13 @@
+subninja sub.ninja
+
+rule REGENERATE
+  command = true
+rule scoped_alias
+  command = true
+build build.ninja: REGENERATE meson.build extra | options || stamp
+build z | b: scoped_alias source source | headers || stamp |@ audit
+build audit: phony
+build final: phony build.ninja z
+build dynamic: scoped_alias || example.dd
+  dyndep = example.dd
+default b

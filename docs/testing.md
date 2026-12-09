@@ -27,6 +27,8 @@ Ninja input and an absent dyndep file after its producer completes.
 
 A Ninja fixture can name a target in `prepare-target`. Both engines build
 it before the default build so the fixture can exercise incremental state.
+A fixture with `tool-args.txt` instead compares stdout, stderr, and exit
+status for each space-separated `-t` invocation, without building.
 
 Meson fixtures with `requires-pkg-config` are reported as skipped when
 their listed dependencies are unavailable. For a full run, provide zlib,

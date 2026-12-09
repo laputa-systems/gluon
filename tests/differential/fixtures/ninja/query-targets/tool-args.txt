@@ -1,0 +1,18 @@
+targets all
+query build.ninja
+query ./build.ninja source audit b sub-output
+query source^
+query dynamic discovered generated
+query final^
+query build.ninj
+query build.ninja nonexistent
+query
+targets
+targets depth
+targets depth 2
+targets depth 0
+targets rule
+targets rule scoped
+targets rule scoped_alias
+targets rule missing
+targets dep

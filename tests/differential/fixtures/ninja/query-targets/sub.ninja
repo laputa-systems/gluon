@@ -1,0 +1,3 @@
+rule scoped
+  command = true
+build sub-output: scoped sub-input
