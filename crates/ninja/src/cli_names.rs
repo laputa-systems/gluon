@@ -24,5 +24,7 @@ macro_rules! cli_command_compdb_targets { () => { "compdb-targets" }; }
 macro_rules! cli_command_graph_json { () => { "graph-json" }; }
 macro_rules! cli_command_inputs { () => { "inputs" }; }
 macro_rules! cli_command_multi_inputs { () => { "multi-inputs" }; }
+macro_rules! cli_command_query { () => { "query" }; }
 macro_rules! cli_command_recompact { () => { "recompact" }; }
 macro_rules! cli_command_restat { () => { "restat" }; }
+macro_rules! cli_command_targets { () => { "targets" }; }

@@ -6,6 +6,8 @@ const TOOLS: &[Tool] = &[
     Tool { name: cli_command_compdb!(), args: concat!("[", cli_short_x!(), "] [RULE...]"), description: "Write a compilation database for rules.", example: concat!(cli_command_compdb!(), " c_COMPILER") },
     Tool { name: cli_command_compdb_targets!(), args: concat!("[", cli_short_x!(), "] TARGET..."), description: "Write a compilation database for targets.", example: concat!(cli_command_compdb_targets!(), " app") },
     Tool { name: cli_command_graph_json!(), args: "[TARGET...]", description: "Write the build graph as JSON.", example: concat!(cli_command_graph_json!(), " app") },
+    Tool { name: cli_command_query!(), args: "TARGET...", description: "Show inputs, outputs, and validations for targets.", example: concat!(cli_command_query!(), " app") },
+    Tool { name: cli_command_targets!(), args: "[all|depth [N]|rule [RULE]]", description: "List build targets by rule or graph depth.", example: concat!(cli_command_targets!(), " all") },
     Tool { name: cli_command_recompact!(), args: "", description: "Recompact the build log.", example: cli_command_recompact!() },
     Tool { name: cli_command_restat!(), args: "", description: "Restat the build log.", example: cli_command_restat!() },
 ];

@@ -284,6 +284,25 @@ run_compare_ninja() {
     cp "$f" "$work/"
     cp "$f" "$cand_work/"
   done
+  if [ -f "$src/tool-args.txt" ]; then
+    local args ref_exit cand_exit
+    while IFS=' ' read -r -a args; do
+      "$ref_ninja" -C "$work" -t "${args[@]}" >"$work/tool.log" 2>"$work/tool-errors.log"
+      ref_exit=$?
+      "$GLUON_NINJA" -C "$cand_work" -t "${args[@]}" >"$cand_work/tool.log" 2>"$cand_work/tool-errors.log"
+      cand_exit=$?
+      if [ "$ref_exit" != "$cand_exit" ] ||
+        ! cmp -s "$work/tool.log" "$cand_work/tool.log" ||
+        ! cmp -s "$work/tool-errors.log" "$cand_work/tool-errors.log"; then
+        printf 'FAIL %s -t %s (exit ref=%s cand=%s)\n' "$id" "${args[*]}" "$ref_exit" "$cand_exit" >>"$TMPBASE/results.log"
+        diff -u "$work/tool.log" "$cand_work/tool.log" >>"$TMPBASE/results.log"
+        diff -u "$work/tool-errors.log" "$cand_work/tool-errors.log" >>"$TMPBASE/results.log"
+        return 1
+      fi
+    done <"$src/tool-args.txt"
+    printf 'PASS %s subtools\n' "$id" >>"$TMPBASE/results.log"
+    return 0
+  fi
   if [ -f "$src/prepare-target" ]; then
     local prepare_target ref_prepare cand_prepare
     prepare_target=$(cat "$src/prepare-target") || return 1

@@ -58,6 +58,18 @@ pub struct DepsLog {
 }
 
 impl DepsLog {
+    /// List paths in the order they were assigned IDs in the dependency log.
+    pub fn paths(&self) -> impl Iterator<Item = &str> {
+        self.paths.iter().map(String::as_str)
+    }
+
+    /// Find the lowest-ID output whose recorded dependencies include this path.
+    pub fn first_dependent(&self, path: &str) -> Option<&str> {
+        self.paths().find(|out| {
+            self.records.get(*out).is_some_and(|record| record.deps.iter().any(|dep| dep == path))
+        })
+    }
+
     /// Read `.ninja_deps` at `path`, returning an empty log when the
     /// file is missing, has the wrong signature/version, or otherwise
     /// can't be parsed. Mid-stream corruption truncates the file at
