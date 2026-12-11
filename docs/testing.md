@@ -73,6 +73,11 @@ neither its implementation nor fixtures are imported. The composite fixture
 and documented-difference probe were exercised on Linux x86-64 glibc; musl
 and macOS have not been exercised for this diagnostic.
 
+On 2026-12-11 the pinned Linux XSH runner passed `xsht check` and full
+`xsht lint` with zero findings (25 advisory notes). The reference-only
+controls passed with Meson 1.12.1, Muon 0.7.0 and Ninja 1.13.2; the
+three-way run remains pending a same-revision Gluon executable.
+
 Meson fixtures with `requires-pkg-config` are reported as skipped when
 their listed dependencies are unavailable. For a full run, provide zlib,
 wayland-client, wayland-protocols and the Wayland scanner. The Alpine
