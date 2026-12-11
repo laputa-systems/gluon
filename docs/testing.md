@@ -78,6 +78,30 @@ On 2026-12-11 the pinned Linux XSH runner passed `xsht check` and full
 controls passed with Meson 1.12.1, Muon 0.7.0 and Ninja 1.13.2; the
 three-way run remains pending a same-revision Gluon executable.
 
+The 2026-12-11 Linux retry found no warm Gluon executable or Rust toolchain
+in the Cloud workspace and no downloadable artifacts for main CI runs
+`48846833985` (`c0e0bb59`) or `48346107831` (`5306ad21`). The latest published
+Linux release is `eb585f078e592bcfb36e6d8190b9ba8365ff88a2`, twelve commits
+behind `5306ad21` with Meson and Ninja source changes; it is not a candidate
+for this comparison. The checkout pins Rust `nightly-2026-11-09`. The probed
+Linux GNU rustc, standard library and Cargo archives are 84,756,152,
+31,860,904 and 10,819,804 bytes respectively, before dependencies or a cold
+build, so they were not downloaded for this bounded retry. The XSH pin and
+reference archive hashes are in `tests/upstream/PINS`; the locally exercised
+Muon executable was SHA-256
+`8572b44eb275641009934780c469da59abe20442bff756597e7b598863d4ef73` and
+the Ninja executable was SHA-256
+`607e668f90dd6cd82e1a42ae572647ad1b1fd43063964295b9547836d8c15d99`.
+
+Resume on an approved Linux host with the pinned toolchain and a warm checkout
+of this branch. Build the current revision with
+`cargo build --release --locked -p gluon-meson`, attest that binary against
+the checkout revision, then run the three-way command above with that binary
+and the same pinned reference tools. Record each frontend's output, no-op and
+header-rebuild edges; verify a scoped wrong-output control and a missing Gluon
+arm fail before treating the comparison as complete. A reference-only result
+does not qualify Gluon.
+
 Meson fixtures with `requires-pkg-config` are reported as skipped when
 their listed dependencies are unavailable. For a full run, provide zlib,
 wayland-client, wayland-protocols and the Wayland scanner. The Alpine
