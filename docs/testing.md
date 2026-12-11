@@ -32,7 +32,7 @@ status for each space-separated `-t` invocation, without building.
 
 ## Opt-in Muon diagnostic
 
-`tests/differential/muon/run.py` is informational and is not a required gate.
+`tests/differential/muon/run.xsh` is informational and is not a required gate.
 It runs an independently authored C project with Meson 1.12.1, Muon 0.7.0,
 and a caller-supplied Gluon Meson binary, using the same upstream Ninja 1.13.2
 for all builds. It checks the selected option, custom output, transitive
@@ -50,8 +50,10 @@ that assertion; it is not a cryptographic link from binary to source. An
 optional `--meson-wheel` verifies the pinned wheel, but the caller likewise
 establishes that the executable uses it. For example:
 
+Run from the repository root with the XSH runtime pinned in `PINS`:
+
 ```sh
-python3 tests/differential/muon/run.py \
+xsh tests/differential/muon/run.xsh -- \
   --meson "$MESON" --meson-wheel "$MESON_WHEEL" \
   --muon "$MUON" --muon-source "$MUON_SOURCE" --muon-sha256 "$MUON_SHA256" \
   --ninja "$NINJA" --gluon "$GLUON_MESON" --gluon-revision "$(git rev-parse HEAD)"
@@ -61,7 +63,10 @@ Use `--reference-only` in place of the Gluon arguments to diagnose just the
 two reference tools; it reports the Gluon phase incomplete and exits 2. Missing
 tools and failed positive setup or build also exit 2; a mismatch exits 1.
 `--inject-mismatch` changes the observed Muon output to verify the mismatch
-path. `python3 tests/differential/muon/test_run.py` checks missing-tool handling.
+path. Run `xsh tests/differential/muon/test_run.xsh -- "$XSH"` followed by
+the reference-only arguments above to check the successful reference run,
+injected mismatch, missing-tool and invalid-checksum handling. `xsht check`
+checks both XSH scripts without running them.
 The pin file contains the Linux Ninja archive and Muon source archive checksums;
 verify archives before extracting them. Muon is external test-only software;
 neither its implementation nor fixtures are imported. The composite fixture
