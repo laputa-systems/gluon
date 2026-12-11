@@ -6,8 +6,9 @@ This is the single plan for this repository: all current and future work, and th
 
 - Active slice: [GLU-41](../TODO.md#glu-41--p3--run-muon-as-an-independent-meson-oracle), Muon as an independent Linux diagnostic oracle. The original GLU-31 and GLU-32 false passes are already fixed on main (`13de763`, `46ef6e9`, `07ed5f5`); the optional stricter marker prototype is not a prerequisite. Start with a small shared fixture set on pinned Ninja, and prove missing/mismatched results fail closed. Muon remains informational, and macOS qualification is deferred.
 - Last revision: `059276b27a7d2381e42dc9b99703ee02e63066f5`; integration branch green status is not recorded.
-- Parked branches: none recorded.
-- Next slice: prove the bounded three-way report with pinned tool identities and an injected mismatch.
+- Parked branch: `fix/glu-31-32-differential-controls`, optional stricter diagnostic markers; exact corpus not yet qualified.
+- [GLU-41 prototype](https://github.com/laputa-systems/gluon/tree/test/glu-41-muon-oracle) at `e8f70269`: on Linux x86-64, pinned Meson and Muon used the same Ninja. The C output, custom target, no-op and header-rebuild results matched; a documented empty-source difference and injected output mismatch were detected. The runner deliberately reports Gluon incomplete without the same-revision executable. This is reference-only, not a Gluon parity result.
+- Next slice: keep the useful controls in XSH rather than merge another Python runner, then rerun all three frontends with the attested Gluon executable. Do not make Muon required or start a macOS run for this Linux checkpoint.
 - Resume prompt: "resume the roadmap"; "resume the campaign" means the same.
 
 ## Sequence
