@@ -30,6 +30,44 @@ it before the default build so the fixture can exercise incremental state.
 A fixture with `tool-args.txt` instead compares stdout, stderr, and exit
 status for each space-separated `-t` invocation, without building.
 
+## Opt-in Muon diagnostic
+
+`tests/differential/muon/run.py` is informational and is not a required gate.
+It runs an independently authored C project with Meson 1.12.1, Muon 0.7.0,
+and a caller-supplied Gluon Meson binary, using the same upstream Ninja 1.13.2
+for all builds. It checks the selected option, custom output, transitive
+library dependency, a header rebuild and idle builds. It also probes a
+documented Muon difference: an empty-source executable is accepted by Meson
+at setup and rejected by Muon. See [Muon differences](https://docs.muon.build/differences.html).
+Output and rebuild differences are observations, not votes on correctness.
+
+Supply executable paths, the Muon source archive, and the SHA-256 of the
+Muon executable. The runner verifies the source archive against `PINS`, prints
+each executable path and hash, and verifies tool version output. The caller
+must establish that the Muon executable came from that archive and that the
+Gluon executable came from the current checkout. `--gluon-revision` records
+that assertion; it is not a cryptographic link from binary to source. An
+optional `--meson-wheel` verifies the pinned wheel, but the caller likewise
+establishes that the executable uses it. For example:
+
+```sh
+python3 tests/differential/muon/run.py \
+  --meson "$MESON" --meson-wheel "$MESON_WHEEL" \
+  --muon "$MUON" --muon-source "$MUON_SOURCE" --muon-sha256 "$MUON_SHA256" \
+  --ninja "$NINJA" --gluon "$GLUON_MESON" --gluon-revision "$(git rev-parse HEAD)"
+```
+
+Use `--reference-only` in place of the Gluon arguments to diagnose just the
+two reference tools; it reports the Gluon phase incomplete and exits 2. Missing
+tools and failed positive setup or build also exit 2; a mismatch exits 1.
+`--inject-mismatch` changes the observed Muon output to verify the mismatch
+path. `python3 tests/differential/muon/test_run.py` checks missing-tool handling.
+The pin file contains the Linux Ninja archive and Muon source archive checksums;
+verify archives before extracting them. Muon is external test-only software;
+neither its implementation nor fixtures are imported. The composite fixture
+and documented-difference probe were exercised on Linux x86-64 glibc; musl
+and macOS have not been exercised for this diagnostic.
+
 Meson fixtures with `requires-pkg-config` are reported as skipped when
 their listed dependencies are unavailable. For a full run, provide zlib,
 wayland-client, wayland-protocols and the Wayland scanner. The Alpine

@@ -1,0 +1,8 @@
+project('oracle-probe', 'c')
+conf = configuration_data()
+conf.set('ANSWER', get_option('answer'))
+configure_file(output: 'config.h', configuration: conf)
+lib = static_library('value', 'value.c')
+dep = declare_dependency(link_with: lib, include_directories: include_directories('.'))
+executable('probe', 'main.c', dependencies: dep)
+custom_target('generated', output: 'generated.txt', command: [find_program('python3'), files('generate.py'), '@OUTPUT@'], build_by_default: true)
