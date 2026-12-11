@@ -22,6 +22,10 @@ fixtures known to diverge, one per line with a one-line cause. The harness
 fails on any unlisted mismatch and on any listed fixture that now passes.
 The ledger is empty. Setup and build must exit zero on both sides unless
 the fixture declares the expected status in `setup-exit` or `build-exit`.
+For a nonzero status, a corresponding `setup-error` or `build-error` must
+contain one nonempty line of literal diagnostic present in both logs. A shared
+unexpected failure, a missing diagnostic, or a non-idle second build fails
+even for a ledgered fixture.
 Intentional failure fixtures cover a missing install script, a missing
 Ninja input and an absent dyndep file after its producer completes.
 

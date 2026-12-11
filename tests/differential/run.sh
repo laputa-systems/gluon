@@ -64,31 +64,47 @@ mkdir -p "$TMPBASE"
 
 require_idle_ninja() {
   local id=$1 ref_build=$2 cand_build=$3 work=$4
-  local progress='gluon-parity-edge ' ref_noop cand_noop
+  local progress='gluon-parity-edge ' ref_noop cand_noop ref_edges cand_edges
   NINJA_STATUS="${progress}%f/%t " "$ref_ninja" -C "$ref_build" >"$work/noop.log" 2>&1
   ref_noop=$?
   NINJA_STATUS="${progress}%f/%t " "$GLUON_NINJA" -C "$cand_build" >"$work/cand_noop.log" 2>&1
   cand_noop=$?
   if [ "$ref_noop" != 0 ] || [ "$cand_noop" != 0 ]; then
+    invalid_fixture=1
     printf 'FAIL %s no-op exit ref=%s cand=%s\n' "$id" "$ref_noop" "$cand_noop" >>"$TMPBASE/results.log"
     return 1
   fi
-  if grep -q "^$progress" "$work/noop.log" "$work/cand_noop.log"; then
-    printf 'FAIL %s no-op ran a build edge\n' "$id" >>"$TMPBASE/results.log"
+  ref_edges=$(awk -v prefix="$progress" 'index($0, prefix) == 1 { n++ } END { print n+0 }' "$work/noop.log") || return 1
+  cand_edges=$(awk -v prefix="$progress" 'index($0, prefix) == 1 { n++ } END { print n+0 }' "$work/cand_noop.log") || return 1
+  if [ "$ref_edges" != 0 ] || [ "$cand_edges" != 0 ]; then
+    invalid_fixture=1
+    printf 'FAIL %s no-op ran a build edge ref=%s cand=%s\n' "$id" "$ref_edges" "$cand_edges" >>"$TMPBASE/results.log"
     return 1
   fi
   return 0
 }
 
 check_step_exit() {
-  local id=$1 stage=$2 reference=$3 candidate=$4 expected=0
-  local expectation="$FIX_DIR/$id/$stage-exit"
+  local id=$1 stage=$2 reference=$3 candidate=$4 ref_log=$5 cand_log=$6 expected=0 marker lines
+  local expectation="$FIX_DIR/$id/$stage-exit" error="$FIX_DIR/$id/$stage-error"
   if [ -f "$expectation" ]; then
     expected=$(cat "$expectation") || return 1
   fi
   if [ "$reference" != "$expected" ] || [ "$candidate" != "$expected" ]; then
+    if [ "$expected" = 0 ] && [ "$reference" != 0 ] && [ "$candidate" != 0 ]; then
+      invalid_fixture=1
+    fi
     printf 'FAIL %s %s exit expected=%s ref=%s cand=%s\n' "$id" "$stage" "$expected" "$reference" "$candidate" >>"$TMPBASE/results.log"
     return 1
+  fi
+  if [ "$expected" != 0 ]; then
+    if [ ! -s "$error" ] || ! lines=$(awk 'END { print NR }' "$error") || [ "$lines" -ne 1 ] ||
+      ! marker=$(cat "$error") || [ -z "$marker" ] ||
+      ! grep -Fq -e "$marker" "$ref_log" || ! grep -Fq -e "$marker" "$cand_log"; then
+      invalid_fixture=1
+      printf 'FAIL %s %s error does not match fixture contract on both sides\n' "$id" "$stage" >>"$TMPBASE/results.log"
+      return 1
+    fi
   fi
   return 0
 }
@@ -135,7 +151,7 @@ run_compare_meson() {
   fi
   (cd "$cand_work" && PATH=$setup_path env ${setup_env[@]+"${setup_env[@]}"} "$GLUON_MESON" setup "$src_copy" ${setup_args[@]+"${setup_args[@]}"} >"$work/cand_setup.log" 2>&1)
   cand_setup=$?
-  check_step_exit "$id" setup "$ref_setup" "$cand_setup" || return 1
+  check_step_exit "$id" setup "$ref_setup" "$cand_setup" "$work/setup.log" "$work/cand_setup.log" || return 1
   stray=$(cd "$cand_work" && ls -A | grep -vx builddir)
   if [ -n "$stray" ]; then
     printf 'FAIL %s setup wrote outside the build directory: %s\n' "$id" "$stray" >>"$TMPBASE/results.log"
@@ -153,7 +169,7 @@ run_compare_meson() {
   ref_build_exit=$?
   "$GLUON_NINJA" -C "$cand_build" >"$work/cand_build.log" 2>&1
   cand_build_exit=$?
-  check_step_exit "$id" build "$ref_build_exit" "$cand_build_exit" || return 1
+  check_step_exit "$id" build "$ref_build_exit" "$cand_build_exit" "$work/build.log" "$work/cand_build.log" || return 1
   if [ "$ref_build_exit" != "0" ]; then
     printf 'PASS %s expected build failure (exit %s)\n' "$id" "$ref_build_exit" >>"$TMPBASE/results.log"
     return 0
@@ -310,13 +326,13 @@ run_compare_ninja() {
     ref_prepare=$?
     "$GLUON_NINJA" -C "$cand_work" "$prepare_target" >"$work/cand_prepare.log" 2>&1
     cand_prepare=$?
-    check_step_exit "$id" prepare "$ref_prepare" "$cand_prepare" || return 1
+    check_step_exit "$id" prepare "$ref_prepare" "$cand_prepare" "$work/prepare.log" "$work/cand_prepare.log" || return 1
   fi
   "$ref_ninja" -C "$work" >"$work/build.log" 2>&1
   ref_build_exit=$?
   "$GLUON_NINJA" -C "$cand_work" >"$work/cand_build.log" 2>&1
   cand_build_exit=$?
-  check_step_exit "$id" build "$ref_build_exit" "$cand_build_exit" || return 1
+  check_step_exit "$id" build "$ref_build_exit" "$cand_build_exit" "$work/build.log" "$work/cand_build.log" || return 1
   if [ "$ref_build_exit" != "0" ]; then
     printf 'PASS %s expected build failure (exit %s)\n' "$id" "$ref_build_exit" >>"$TMPBASE/results.log"
     return 0
@@ -359,12 +375,16 @@ for d in $meson_dirs; do
       continue
     fi
   fi
+  invalid_fixture=0
   if run_compare_meson "$id" "$name"; then
     result=pass
   else
     result=fail
   fi
-  if [ "$result" = "pass" ] && ledger_has "$id"; then
+  if [ "$invalid_fixture" = 1 ]; then
+    echo "FAIL $id (invalid fixture execution, see $TMPBASE/results.log)"
+    overall=1
+  elif [ "$result" = "pass" ] && ledger_has "$id"; then
     echo "STALE ledger entry now passes: $id : $(ledger_cause "$id")"
     overall=1
   elif [ "$result" = "fail" ] && ledger_has "$id"; then
@@ -380,12 +400,16 @@ done
 for d in $ninja_dirs; do
   name=$(basename "$d")
   id="ninja/$name"
+  invalid_fixture=0
   if run_compare_ninja "$id" "$name"; then
     result=pass
   else
     result=fail
   fi
-  if [ "$result" = "pass" ] && ledger_has "$id"; then
+  if [ "$invalid_fixture" = 1 ]; then
+    echo "FAIL $id (invalid fixture execution, see $TMPBASE/results.log)"
+    overall=1
+  elif [ "$result" = "pass" ] && ledger_has "$id"; then
     echo "STALE ledger entry now passes: $id : $(ledger_cause "$id")"
     overall=1
   elif [ "$result" = "fail" ] && ledger_has "$id"; then
