@@ -131,7 +131,7 @@ pub struct VM {
     pub top_subproject_dir: String,
     /// Option keys explicitly set by the caller of subproject() (to prevent subproject own defaults from overriding them)
     pub caller_option_keys: HashSet<String>,
-    /// Native file properties (from --native-file [properties] section)
+    /// Native file properties (from the `--native-file` `[properties]` section).
     pub native_properties: HashMap<String, Object>,
     /// Options set explicitly on the command line, which outrank project defaults.
     pub cmdline_option_keys: HashSet<String>,
@@ -199,7 +199,7 @@ pub struct BuildTarget {
     pub id: String,
     pub target_type: TargetType,
     pub sources: Vec<String>,
-    pub objects: Vec<String>,
+    pub objects: Vec<crate::objects::ExtractedObjects>,
     pub dependencies: Vec<Object>,
     pub include_dirs: Vec<String>,
     pub link_with: Vec<Object>,

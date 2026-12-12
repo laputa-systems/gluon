@@ -460,6 +460,7 @@ impl NinjaBackend {
             object_files.push(obj_path);
         }
 
+        object_files.extend(self.extracted_objects(build_data, &target.objects)?);
         let output_path = format!("{}{}", target_dir, target.output_name);
 
         match target.target_type {
@@ -492,7 +493,7 @@ impl NinjaBackend {
                 writeln!(out).unwrap();
             }
             TargetType::StaticLibrary => {
-                object_files.extend(self.absorbed_whole_archive_objects(build_data, target));
+                object_files.extend(self.absorbed_whole_archive_objects(build_data, target)?);
                 write!(
                     out,
                     "build {}: STATIC_LINKER {}",
@@ -1127,7 +1128,24 @@ impl NinjaBackend {
         ))
     }
 
-    fn absorbed_whole_archive_objects(&self, build_data: &BuildData, target: &BuildTarget) -> Vec<String> {
+    fn extracted_objects(&self, build_data: &BuildData, extracted: &[ExtractedObjects]) -> Result<Vec<String>, String> {
+        let mut objects = Vec::new();
+        for item in extracted {
+            let target = build_data.targets.iter().find(|target| {
+                target.id == item.target.id && item.target.outputs.first() == Some(&target.output_name)
+            }).ok_or_else(|| format!("Unknown extracted object target: {}", item.target.id))?;
+            if item.recursive {
+                if target.target_type == TargetType::StaticLibrary {
+                    objects.extend(self.absorbed_whole_archive_objects(build_data, target)?);
+                }
+                objects.extend(self.extracted_objects(build_data, &target.objects)?);
+            }
+            objects.extend(target.sources.iter().filter_map(|source| self.target_object_path(target, source)));
+        }
+        Ok(objects)
+    }
+
+    fn absorbed_whole_archive_objects(&self, build_data: &BuildData, target: &BuildTarget) -> Result<Vec<String>, String> {
         let mut objects = Vec::new();
         for obj in &target.link_whole {
             let reference = match obj {
@@ -1143,15 +1161,16 @@ impl NinjaBackend {
             }) else {
                 continue;
             };
+            objects.extend(self.absorbed_whole_archive_objects(build_data, library)?);
+            objects.extend(self.extracted_objects(build_data, &library.objects)?);
             objects.extend(
                 library
                     .sources
                     .iter()
                     .filter_map(|source| self.target_object_path(library, source)),
             );
-            objects.extend(self.absorbed_whole_archive_objects(build_data, library));
         }
-        objects
+        Ok(objects)
     }
 
     fn collect_link_targets<'a>(
