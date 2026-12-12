@@ -15,8 +15,8 @@ If this tool blocks the task, you may fix, test, open and merge a PR under Joshu
 standing instructions. Release only when needed to deliver the verified fix.
 Procedure: https://github.com/joshuarli/usr/blob/main/dotfiles/base/.agents/instructions/owned-tools.md
 """
-meson_commands = ['setup', 'configure', 'compile', 'test', 'install', 'introspect', 'init', 'dist', 'wrap', 'subprojects', 'rewrite', 'devenv', 'env2mfile', 'format', 'wrap list', 'wrap install', 'wrap update', 'wrap info', 'wrap search', 'wrap status', 'subprojects list', 'subprojects download', 'subprojects update', 'subprojects purge', 'subprojects checkout', 'subprojects foreach', 'subprojects packagefiles', '--internal exe', '--internal copy', '--internal static-link']
-ninja_tools = ['clean', 'inputs', 'multi-inputs', 'compdb-targets', 'graph-json', 'recompact', 'restat']
+meson_commands = ['setup', 'configure', 'compile', 'test', 'install', 'introspect', 'init', 'dist', 'wrap', 'subprojects', 'rewrite', 'devenv', 'env2mfile', 'format', 'wrap list', 'wrap install', 'wrap update', 'wrap info', 'wrap search', 'wrap status', 'subprojects list', 'subprojects download', 'subprojects update', 'subprojects purge', 'subprojects checkout', 'subprojects foreach', 'subprojects packagefiles', '--internal exe', '--internal copy', '--internal static-link', '--internal vcstagger']
+ninja_tools = ['clean', 'inputs', 'multi-inputs', 'compdb-targets', 'graph-json', 'query', 'targets', 'recompact', 'restat']
 with tempfile.TemporaryDirectory(dir=os.environ['TMPDIR']) as directory:
     def run(exe, *args):
         result = subprocess.run([str(bindir / exe), *args], cwd=directory, env={'PATH': '', 'HOME': directory}, capture_output=True, text=True)

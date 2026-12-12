@@ -10,15 +10,6 @@ Next: 47
 - **Fix with:** reference-parity
 - **Effort:** M
 
-### GLU-46 · P2 · ninja lacks the query and targets subtools QEMU's make wrapper uses
-
-- **Area:** Ninja parity
-- **Where:** crates/ninja/src/tools/mod.rs; owned-tools image sha256:17b15658 (gluon ninja 1.13.2, gluon-build 1.12.1)
-- **Problem:** `ninja -t query <target>` and `ninja -t targets [depth|rule|all]` exit 1 with `ninja: unknown tool: query` / `unknown tool: targets` (reproduced with a one-edge build.ninja in an alpine:3.22 container using /opt/laputa/gluon/ninja from owned-tools be78618c and 17b15658). QEMU 10.2.1's GNUmakefile builds Makefile.ninja from those subtools, so `./configure && make && make install` with gluon's ninja on PATH configures, builds nothing and stops with `No rule to make target 'install'`; laputa-systems/asterinas's osdk image qemu stage failed this way on linux/arm64 and now drives `ninja -C build` directly.
-- **Recommendation:** Implement `-t query` and `-t targets` (depth, rule and all modes) with upstream Ninja's output format, add differential fixtures against the pinned Ninja, and check QEMU's make wrapper (configure, make, make install) as a consumer; then asterinas can return to QEMU's make wrapper.
-- **Fix with:** reference-parity
-- **Effort:** M
-
 ### GLU-19 · P3 · shared libraries have no symbol-extractor edge
 
 - **Area:** meson
@@ -178,15 +169,6 @@ Next: 47
 - **Where:** `tests/upstream/PINS`, `tests/differential/run.sh`, `tests/differential/references.sh`, `docs/testing.md`, `docs/decisions.md` (P-3)
 - **Problem:** `MUON_VERSION=0.7.0` is already pinned and P-3 calls for informational Muon comparisons, but the differential runner only invokes upstream Meson/Ninja and Gluon. There is no executable third-implementation comparison to investigate disagreements or ambiguous Meson behavior.
 - **Recommendation:** Extend the existing harness with an explicitly invoked Muon diagnostic lane over a small shared C fixture subset (options, custom targets, dependency propagation and no-op builds). Reuse the current pin, record immutable source/checksum provenance and validate the reference executable; use Muon's native CLI adapter. Run all three configure frontends with the same pinned upstream Ninja to isolate frontend behavior, preserving the existing Gluon-Ninja parity lane. Set equivalent options explicitly and compare observable statuses, artifacts and rebuild behavior, not generated manifest text. Classify disagreements against the declared Meson compatibility contract and [Muon's documented differences](https://docs.muon.build/differences); agreement by two implementations is not a specification. Keep Muon divergences informational under P-3 and the tool external and test-only; import no GPL implementation or fixture code. Document a reproducible command and a bounded three-way report with tool provenance, per-case outcomes and explicit unsupported/incomplete reasons on Linux/musl and macOS. Positive reference-stage failures or missing tools in a requested run cannot count as clean coverage, and zero completed comparisons cannot pass. A known Muon difference exercises classification, and an injected changed output proves that comparisons detect a mismatch. Minimize actual disagreements into independently authored regressions with a recorded disposition; a bounded clean result is valid and finding a new defect is not required.
-- **Fix with:** reference-parity
-- **Effort:** M
-
-### GLU-45 · P3 · Meson setup omits generated-header include dirs and writes raw vcs_tag output
-
-- **Area:** Meson parity
-- **Where:** crates/meson (vcs_tag and generated-header include dirs); tests/differential
-- **Problem:** Building laputa-systems/ffmpeg-build's tools profile on this host with the usr-installed meson 1.12.1 (oxidized-meson) fails in dav1d 1.5.4. `meson setup <builddir> <sourcedir>` prints the correct source and build dirs, but the emitted compile commands include only `-I<builddir>/src/libdav1d.a.p`, `-I<builddir>/src`, `-I<sourcedir>/src` and `-I<builddir>/include`; the generated `config.h` at the build root, the source root needed for `src/cpu.h`, and the source include dir needed for `dav1d/data.h` are absent, so compilation stops with `config.h file not found`. Separately, `vcs_tag(input: 'vcs_version.h.in', output: 'vcs_version.h', command: ['git', ... 'describe', '--long', '--always'])` writes the raw command output (`383e16abc-dirty`) into the output instead of substituting `@VCS_TAG@` into the template `#define DAV1D_VERSION "@VCS_TAG@"`, producing `expected identifier or '('` and `undeclared identifier DAV1D_VERSION`. Homebrew meson 1.12.1 reports the same versions and behavior. Workaround used to validate FFB-6 locally: a scratch `CPATH` with the three include dirs plus a scratch meson wrapper that overwrote `vcs_version.h` after setup; neither belongs in the producer.
-- **Recommendation:** Add differential fixtures using a generated `config.h` consumed as `#include "config.h"` and a `vcs_tag` with a fake describe command, and compare the compile command include dirs and generated header against meson 1.12.1. Then emit the build dir as an include root for generated headers and substitute `@VCS_TAG@` from the command's stdout in `vcs_tag` outputs. Accept: an unmodified `meson setup` plus `ninja install` of dav1d 1.5.4 succeeds with no CPATH or wrapper, and the differential fixtures pass.
 - **Fix with:** reference-parity
 - **Effort:** M
 

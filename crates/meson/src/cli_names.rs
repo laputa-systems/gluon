@@ -81,5 +81,6 @@ macro_rules! cli_command_status { () => { "status" }; }
 macro_rules! cli_command_subprojects { () => { "subprojects" }; }
 macro_rules! cli_command_test { () => { "test" }; }
 macro_rules! cli_command_update { () => { "update" }; }
+macro_rules! cli_command_vcstagger { () => { "vcstagger" }; }
 macro_rules! cli_command_version { () => { "version" }; }
 macro_rules! cli_command_wrap { () => { "wrap" }; }

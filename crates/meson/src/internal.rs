@@ -10,6 +10,7 @@ pub fn run(args: &[String]) -> i32 {
         Some((name, rest)) if name == cli_command_exe!() => exe(rest),
         Some((name, rest)) if name == cli_command_copy!() => copy(rest),
         Some((name, rest)) if name == cli_command_static_link!() => static_link(rest),
+        Some((name, rest)) if name == cli_command_vcstagger!() => vcstagger(rest),
         Some((name, _)) => Err(format!("unknown internal command '{name}'")),
         None => Err("meson --internal requires a command".to_string()),
     };
@@ -103,6 +104,38 @@ fn static_link(args: &[String]) -> Result<i32, String> {
     Ok(status.code().unwrap_or(1))
 }
 
+/// Meson's vcstagger: the tag is the first line of COMMAND's output in
+/// SOURCE_DIR, or FALLBACK when there is no command or it fails.
+fn vcstagger(args: &[String]) -> Result<i32, String> {
+    let [input, output, fallback, source_dir, replace_string, selector, command @ ..] = args else {
+        return Err("vcstagger requires INPUT OUTPUT FALLBACK SOURCE_DIR REPLACE_STRING SELECTOR [COMMAND...]".to_string());
+    };
+    if selector != "(.*)" {
+        return Err(format!("vcstagger supports only the (.*) selector, got '{selector}'"));
+    }
+    let tag = command
+        .split_first()
+        .and_then(|(program, rest)| {
+            Command::new(program)
+                .args(rest)
+                .current_dir(source_dir)
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output()
+                .ok()
+        })
+        .filter(|run| run.status.success())
+        .and_then(|run| String::from_utf8(run.stdout).ok())
+        .map(|stdout| stdout.split('\n').next().unwrap_or_default().trim_end_matches('\r').to_string())
+        .unwrap_or_else(|| fallback.clone());
+    let template = std::fs::read_to_string(input).map_err(|e| format!("cannot read {input}: {e}"))?;
+    let content = template.replace(replace_string.as_str(), &tag);
+    if std::fs::read_to_string(output).ok().as_deref() != Some(content.as_str()) {
+        std::fs::write(output, &content).map_err(|e| format!("cannot write {output}: {e}"))?;
+    }
+    Ok(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -143,6 +176,18 @@ mod tests {
         std::fs::write(path("lib.a"), "stale").unwrap();
         assert_eq!(run(&words(&["static-link", &path("lib.a"), "--", "true"])), 0);
         assert!(!Path::new(&path("lib.a")).exists());
+
+        std::fs::write(path("version.h.in"), "#define VERSION \"@VCS_TAG@\"\n").unwrap();
+        let tag = |command: &[&str]| {
+            let mut args = words(&["vcstagger", &path("version.h.in"), &path("version.h"), "1.2.3", &path(""), "@VCS_TAG@", "(.*)"]);
+            args.extend(words(command));
+            assert_eq!(run(&args), 0);
+            std::fs::read_to_string(path("version.h")).unwrap()
+        };
+        assert_eq!(tag(&["/bin/sh", "-c", "printf 'v1-2-gabc\\r\\nsecond\\n'"]), "#define VERSION \"v1-2-gabc\"\n");
+        assert_eq!(tag(&["/bin/sh", "-c", "echo partial; exit 1"]), "#define VERSION \"1.2.3\"\n");
+        assert_eq!(tag(&[]), "#define VERSION \"1.2.3\"\n");
+        assert_eq!(run(&words(&["vcstagger", &path("version.h.in"), &path("version.h"), "1", ".", "@VCS_TAG@", "Revision: (.*)"])), 1);
 
         std::fs::remove_dir_all(&dir).unwrap();
     }

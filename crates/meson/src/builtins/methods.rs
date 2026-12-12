@@ -2511,9 +2511,16 @@ fn generator_process(vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Obje
             if source_outputs.is_empty() {
                 continue;
             }
+            // Meson passes process(extra_args:) only where the generator's
+            // arguments name @EXTRA_ARGS@, and drops that placeholder otherwise.
             let mut command = vec![exe_str.clone()];
-            command.extend(g.arguments.iter().cloned());
-            command.extend(extra_args.iter().cloned());
+            for argument in &g.arguments {
+                if argument == "@EXTRA_ARGS@" {
+                    command.extend(extra_args.iter().cloned());
+                } else {
+                    command.push(argument.clone());
+                }
+            }
             crate::builtins::functions::wrap_script_command(&mut command);
             let id = format!("generator:{}@{}", source_outputs[0], vm.current_subdir);
             let ct = CustomTarget {
@@ -2524,7 +2531,11 @@ fn generator_process(vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Obje
                 output: source_outputs.clone(),
                 depends: depends.clone(),
                 depend_files: Vec::new(),
-                depfile: g.depfile.clone(),
+                depfile: g.depfile.as_ref().map(|depfile| {
+                    depfile
+                        .replace("@PLAINNAME@", &plainname)
+                        .replace("@BASENAME@", &basename)
+                }),
                 capture: g.capture,
                 feed: false,
                 install: false,
@@ -2546,6 +2557,7 @@ fn generator_process(vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Obje
             preserve_path_from,
             depends,
             outputs,
+            subdir: vm.current_subdir.clone(),
         }))
     } else {
         Err("Not a generator".to_string())
@@ -3684,7 +3696,7 @@ fn collect_preprocess_inputs(
         }
         Object::GeneratedList(data) => {
             for output in &data.outputs {
-                inputs.push(preprocess_built_path(vm, subdir, output));
+                inputs.push(preprocess_built_path(vm, &data.subdir, output));
             }
         }
         _ => {}

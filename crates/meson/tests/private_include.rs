@@ -61,6 +61,23 @@ fn generated_private_header_takes_precedence() {
 }
 
 #[test]
+fn include_directories_accepts_an_array() {
+    // dav1d: include_directories(['.', 'include/dav1d', 'include']) at the root, used from src/.
+    let dir = fixture();
+    std::fs::create_dir_all(dir.join("include/dav1d")).unwrap();
+    std::fs::create_dir(dir.join("src")).unwrap();
+    std::fs::write(dir.join("meson.build"), "project('p', 'c')\ninc = include_directories(['.', 'include'])\nsubdir('src')\n").unwrap();
+    std::fs::write(dir.join("src/meson.build"), "executable('inner', 'main.c', include_directories: inc)\n").unwrap();
+    std::fs::write(dir.join("src/main.c"), "int main(void) { return 0; }\n").unwrap();
+    setup(&dir);
+    let args: Vec<String> = include_args(&dir, "src/inner").iter().map(|arg| arg.trim_end_matches('/').to_owned()).collect();
+    for expected in [format!("-I{}/build", dir.display()), format!("-I{}", dir.display()), format!("-I{}/include", dir.display())] {
+        assert!(args.contains(&expected), "{expected} missing from {args:?}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn subdir_targets_include_only_their_own_directories() {
     let dir = fixture();
     std::fs::create_dir(dir.join("sub")).unwrap();
