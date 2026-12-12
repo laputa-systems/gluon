@@ -1,0 +1,5 @@
+#mesondefine ENABLED
+#mesondefine DISABLED
+#mesondefine NUMBER
+#mesondefine TEXT
+#mesondefine MISSING
