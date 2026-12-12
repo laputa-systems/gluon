@@ -114,7 +114,8 @@ fn vcs_tag_substitutes_the_tag_into_its_input_at_build_time() {
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let manifest = std::fs::read_to_string(dir.join("build/build.ninja")).unwrap();
     let edge = manifest.lines().skip_while(|line| !line.starts_with("build version.h: CUSTOM_COMMAND ")).nth(1).unwrap();
-    let source = dir.to_string_lossy();
+    let source = dir.canonicalize().unwrap();
+    let source = source.to_string_lossy();
     assert!(edge.contains(&format!(" --internal vcstagger {source}/input.in version.h ")), "{edge}");
     assert!(edge.contains(" @VALUE@ "), "{edge}");
     assert!(edge.ends_with(" --git-dir /no/such/.git describe"), "{edge}");
