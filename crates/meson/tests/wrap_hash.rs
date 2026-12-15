@@ -44,6 +44,22 @@ impl Fixture {
         let patch = dir.join("served/foo-patch.tar.gz");
         tar(&source, &staging, "foo-1.0");
         tar(&patch, &staging.join("patch"), "foo-1.0");
+        #[cfg(unix)]
+        {
+            let path = dir.join("tool-path");
+            std::fs::create_dir(&path).unwrap();
+            let inherited = std::env::var_os("PATH").unwrap_or_default();
+            // Preserve the actual archive/network tools. The parent still uses
+            // independent shasum to set and check the expected digest.
+            for tool in ["tar", "gzip", "curl", "ninja", "ninja-build", "samu"] {
+                if let Some(program) = std::env::split_paths(&inherited)
+                    .map(|dir| dir.join(tool))
+                    .find(|candidate| candidate.is_file())
+                {
+                    std::os::unix::fs::symlink(program.canonicalize().unwrap(), path.join(tool)).unwrap();
+                }
+            }
+        }
         Fixture { dir, source, patch }
     }
 
@@ -61,8 +77,10 @@ impl Fixture {
     }
 
     fn setup(&self, extra: &[&str]) -> std::process::Output {
-        Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "setup_child", "--nocapture"])
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        #[cfg(unix)]
+        command.env("PATH", self.dir.join("tool-path"));
+        command.args(["--exact", "setup_child", "--nocapture"])
             .env("GLUON_TEST_SOURCE", &self.dir)
             .env("GLUON_TEST_ARGS", extra.join("\n"))
             .output()

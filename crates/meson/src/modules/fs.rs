@@ -269,41 +269,13 @@ fn fs_hash(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, Strin
         Some(Object::String(s)) => s.as_str(),
         _ => "sha256",
     };
-    let data = std::fs::read(&full)
+    let file = std::fs::File::open(&full)
         .map_err(|e| format!("fs.hash: cannot read '{}': {}", full.display(), e))?;
-
-    let cmd = match algorithm {
-        "md5" => "md5sum",
-        "sha1" => "sha1sum",
-        "sha256" => "sha256sum",
-        "sha512" => "sha512sum",
-        other => return Err(format!("fs.hash: unsupported algorithm '{}'", other)),
-    };
-
-    let child = std::process::Command::new(cmd)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn();
-
-    match child {
-        Ok(mut child) => {
-            use std::io::Write;
-            if let Some(ref mut stdin) = child.stdin {
-                let _ = stdin.write_all(&data);
-            }
-            let output = child
-                .wait_with_output()
-                .map_err(|e| format!("fs.hash: {}", e))?;
-            let hash = String::from_utf8_lossy(&output.stdout);
-            let hash = hash.split_whitespace().next().unwrap_or("").to_string();
-            Ok(Object::String(hash))
-        }
-        Err(_) => Ok(Object::String(format!(
-            "<{}:{}>",
-            algorithm,
-            full.display()
-        ))),
-    }
+    let algorithm = crate::file_hash::Algorithm::parse(algorithm)
+        .ok_or_else(|| format!("fs.hash: unsupported algorithm '{}'", algorithm))?;
+    algorithm.digest(file)
+        .map(Object::String)
+        .map_err(|e| format!("fs.hash: cannot read '{}': {}", full.display(), e))
 }
 
 fn fs_size(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, String> {

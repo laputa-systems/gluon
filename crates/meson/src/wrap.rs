@@ -118,41 +118,11 @@ fn parse_wrap_file(path: &str) -> Result<HashMap<String, HashMap<String, String>
     Ok(sections)
 }
 
-/// SHA-256 of `path` as lowercase hex.
-///
-/// The standard library has no digest and the crate takes no hashing
-/// dependency, so this runs the system `shasum -a 256` or `sha256sum` on the
-/// file via stdin. When neither can run, the caller gets an error and the
-/// archive is rejected: verification never silently passes.
+/// SHA-256 of `path` as lowercase hex, or an error before extraction.
 fn sha256_file(path: &Path) -> Result<String, String> {
-    const TOOLS: [(&str, &[&str]); 2] = [("shasum", &["-a", "256"]), ("sha256sum", &[])];
-    let mut last_error = String::new();
-    for (tool, args) in TOOLS {
-        let input = std::fs::File::open(path)
-            .map_err(|e| format!("Cannot read {} to verify its hash: {}", path.display(), e))?;
-        match Command::new(tool)
-            .args(args)
-            .stdin(input)
-            .stderr(std::process::Stdio::null())
-            .output()
-        {
-            Ok(out) if out.status.success() => {
-                let text = String::from_utf8_lossy(&out.stdout);
-                let digest = text.split_whitespace().next().unwrap_or("");
-                if digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()) {
-                    return Ok(digest.to_ascii_lowercase());
-                }
-                last_error = format!("{} printed no SHA-256 digest", tool);
-            }
-            Ok(out) => last_error = format!("{} exited with {}", tool, out.status),
-            Err(e) => last_error = format!("cannot run {}: {}", tool, e),
-        }
-    }
-    Err(format!(
-        "Cannot compute the SHA-256 of {} ({}); refusing to use an unverified archive",
-        path.display(),
-        last_error
-    ))
+    let error = |e| format!("Cannot read {} to verify its hash: {}", path.display(), e);
+    let file = std::fs::File::open(path).map_err(error)?;
+    crate::file_hash::Algorithm::Sha256.digest(file).map_err(error)
 }
 
 /// Check `<what>_hash` (`source_hash` or `patch_hash`) against the bytes of
