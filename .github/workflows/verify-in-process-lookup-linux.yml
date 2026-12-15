@@ -1,0 +1,22 @@
+# Disposable Linux qualification for the Rustix lookup candidate. Do not merge.
+name: Native Linux Meson tool lookup
+on:
+  push:
+    branches: [review/verify-in-process-lookup-linux]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 733630deafa844950764b96afd051bcbb2b710a0
+          persist-credentials: false
+      - run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = '733630deafa844950764b96afd051bcbb2b710a0'
+          rustup show
+          cargo test --locked --package gluon-meson --test tool_lookup
+          cargo test --locked --workspace
