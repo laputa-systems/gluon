@@ -54,6 +54,7 @@ pub mod help;
 pub mod compiler;
 pub mod compilers;
 pub mod dependencies;
+mod file_hash;
 pub mod elf;
 pub mod install;
 pub mod internal;

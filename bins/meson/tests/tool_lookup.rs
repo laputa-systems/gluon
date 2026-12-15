@@ -81,3 +81,42 @@ fn meson_resolves_ninja_and_python_without_which() {
     assert!(messages.contains(&format!("PATH_RESULT={}", expected.display())), "{messages}");
     assert!(messages.contains(&format!("EXPLICIT_RESULT={}", interpreter.display())), "{messages}");
 }
+
+#[test]
+fn meson_hashes_files_without_checksum_utilities() {
+    let fixture = Fixture::new();
+    let tool_path = fixture.0.join("tool-path");
+    fs::create_dir(&tool_path).unwrap();
+    script(&tool_path.join("samu"), "exit 0", 0o755);
+    // Crosses several streaming buffers and has no trailing newline.
+    fs::write(fixture.0.join("payload"), b"abc".repeat(30_000)).unwrap();
+    let cases = [
+        ("md5", "49bf0958e86831159b78b825699ec48e"),
+        ("sha1", "06db002c37a0c255b638356da168229ff287e1e3"),
+        ("sha256", "cf64a9f6d9d0ccf4c87cd1257a925f4e9c5b65bb5e2d5ecf87dd7a69232e78c6"),
+        ("sha512", "3d05bf827466fabff214365bdc5d2d8d42027fcc2087863bf33f9cf884596a28607fa3b5e9709423c27344ef51de889e74b17153b36f024e04a71566bc2dd855"),
+    ];
+    let mut build = "project('hash')\nf = import('fs')\n".to_string();
+    for (name, expected) in cases {
+        build.push_str(&format!("assert(f.hash('payload', '{name}') == '{expected}')\n"));
+    }
+    build.push_str(&format!("assert(f.hash('payload') == '{}')\n", cases[2].1));
+    let run = |contents: &str, out: &str| {
+        fs::write(fixture.0.join("meson.build"), contents).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_meson"))
+            .current_dir(&fixture.0)
+            .args(["setup", out])
+            .env_clear()
+            .env("PATH", &tool_path)
+            .output()
+            .unwrap()
+    };
+    let good = run(&build, "good");
+    assert!(good.status.success(), "{good:?}");
+    let unknown = run(&(build.clone() + "f.hash('payload', 'unknown')\n"), "unknown");
+    assert!(!unknown.status.success());
+    assert!(String::from_utf8_lossy(&unknown.stderr).contains("fs.hash: unsupported algorithm 'unknown'"));
+    let missing = run(&(build + "f.hash('missing')\n"), "missing");
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("fs.hash: cannot read"));
+}
