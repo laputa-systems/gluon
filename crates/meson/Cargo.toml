@@ -10,6 +10,9 @@ ninja = { path = "../ninja" }
 deser-json = { version = "0.10.2", default-features = false }
 deser-value = { version = "0.10.2", default-features = false }
 
+[target.'cfg(unix)'.dependencies]
+rustix = { package = "laputa-rustix", version = "=1.1.6", registry = "mycrates", features = ["fs"] }
+
 [dev-dependencies]
 rustybench = { version = "0.5" }
 
