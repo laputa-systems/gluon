@@ -67,3 +67,5 @@ pub mod vm;
 pub mod wrap;
 
 pub use cli::Cli;
+
+mod tool_path;
