@@ -22,18 +22,9 @@ Next: 47
 ### GLU-20 · P3 · install accepts options it does not apply
 
 - **Area:** meson
-- **Where:** `crates/meson/src/cli.rs`, `crates/meson/src/install.rs`
-- **Problem:** `meson install --tags` and `--skip-subprojects` are parsed and silently ignored, and `configure_file`'s `install_mode` never reaches the install plan, so those installs get default modes.
+- **Where:** `crates/meson/src/cli.rs` (`parse_install`, `cmd_install`), `crates/meson/src/install.rs` (`run_install_scripts`, install plan), `crates/meson/src/builtins/functions.rs` (`builtin_configure_file`)
+- **Problem:** `meson install --tags` is parsed and now filters install scripts by `install_tag`, but it does not filter installed files (targets, headers, data, man pages, subdirectories or symlinks), and `--skip-subprojects` is still parsed and never read by `cmd_install`. `configure_file`'s `install_mode` is not recorded on `ConfigureFile` and its install plan entry always uses `mode: None`, so those installs get default modes.
 - **Recommendation:** Apply each as Meson 1.12.1's `minstall.py` does, or reject it with an error until it is implemented.
-- **Fix with:** reference-parity
-- **Effort:** S
-
-### GLU-21 · P3 · shared-library aliases are missing from the build directory
-
-- **Area:** meson
-- **Where:** `crates/meson/src/backend.rs`, `crates/meson/src/install.rs`
-- **Problem:** Meson creates `libfoo.so`/`libfoo.dylib` and `libfoo.so.<soversion>` symlinks in the build directory at setup (`generate_shlib_aliases`). gluon creates them only in the install plan, so build-tree consumers that open the unversioned name fail and `intro-installed.json` and `build all` disagree with Meson about the build outputs.
-- **Recommendation:** Create the same aliases next to the versioned build output at setup, matching `SharedLibrary.get_aliases()`.
 - **Fix with:** reference-parity
 - **Effort:** S
 
@@ -43,15 +34,6 @@ Next: 47
 - **Where:** `crates/meson/src/install.rs`
 - **Problem:** ELF RPATH/RUNPATH is rewritten in process and `install_name_tool -id` is applied to installed dylibs, but Meson also runs `install_name_tool -change` from `get_link_deps_mapping()` for build targets the library links. A macOS library that links another target of the same project keeps the build-tree install name after install.
 - **Recommendation:** Pass the linked targets' install-name mappings to `install_name_tool`.
-- **Fix with:** reference-parity
-- **Effort:** M
-
-### GLU-23 · P3 · pkgconfig ignores library targets in requires
-
-- **Area:** meson
-- **Where:** `crates/meson/src/modules/pkgconfig.rs`
-- **Problem:** Meson maps a library target passed to `requires`/`requires_private` to the `filebase` of the `.pc` generated for it (and errors otherwise). gluon only handles strings and dependency objects, silently dropping library objects.
-- **Recommendation:** Track generated `.pc` metadata per target id so `DependenciesHelper` can recurse as Meson does.
 - **Fix with:** reference-parity
 - **Effort:** M
 
@@ -72,24 +54,6 @@ Next: 47
 - **Recommendation:** Mirror `_find_library_real`: search `extra_dirs` followed by `get_library_dirs()` and probe candidates by linking a shared library.
 - **Fix with:** reference-parity
 - **Effort:** M
-
-### GLU-31 · P3 · differential no-op check counts the original build's edges
-
-- **Area:** tests
-- **Where:** `tests/differential/run.sh:213-227`
-- **Problem:** After the no-op rebuild, the harness compares edge counts from `build.log` and `cand_build.log` (the first builds) instead of `noop.log` and `cand_noop.log`, so a candidate that reruns every edge on every invocation passes the no-op contract.
-- **Recommendation:** Count edges in the no-op logs and require zero for both, as Meson's no-op contract states. Acceptance: a candidate that rebuilds one edge on a no-op run fails the fixture.
-- **Fix with:** test-audit
-- **Effort:** S
-
-### GLU-32 · P3 · differential harness passes fixtures where both builds fail
-
-- **Area:** tests
-- **Where:** `tests/differential/run.sh:118-128`, `tests/differential/run.sh:139-144`
-- **Problem:** Matching nonzero setup or build exits are reported as `PASS ... both-fail`, including for positive fixtures such as a trivial executable, so a missing compiler or another shared environmental failure makes the parity gate pass without comparing any output.
-- **Recommendation:** Allow a both-fail pass only for fixtures marked as expected to fail, and fail positive fixtures whose reference build does not succeed. Acceptance: removing the C compiler from PATH fails the positive fixtures instead of passing them.
-- **Fix with:** test-audit
-- **Effort:** S
 
 ### GLU-33 · P3 · musl build check pins a Docker image that does not exist
 
@@ -130,7 +94,7 @@ Next: 47
 ### GLU-37 · P3 · decide whether to retire unused deps log recompaction API
 
 - **Area:** Needs owner · state public API
-- **Where:** crates/state/src/deps_log.rs:46,248,256; crates/ninja/src/build/mod.rs:5
+- **Where:** crates/state/src/deps_log.rs:48,259,266; crates/ninja/src/build/mod.rs:5
 - **Problem:** The exported needs_recompaction field has no reader and remains false; recompact is called only by a unit test and close by that method and tests. Removing them changes the state crate API, also re-exported by ninja, and possible external consumers are unknown.
 - **Recommendation:** Decide whether consumers may lose these members; if so remove them and the recompact-only test, preserving the supported on-disk format.
 - **Fix with:** dead-code-archaeology
@@ -139,18 +103,18 @@ Next: 47
 ### GLU-38 · P3 · measure verified end-to-end build journeys
 
 - **Area:** benchmark coverage
-- **Where:** tests/benchmarks/run.sh:57-79; crates/ninja/benches/ninja.rs:23
-- **Problem:** Component benchmarks use synthetic data and the CLI corpus lacks equivalent-work witnesses; no trusted workload covers real setup, reconfigure, no-op, source and header rebuilds or consumer-scale throughput and resource usage. Regressions in these journeys can escape measurement.
-- **Recommendation:** After DSLP-11, add pinned representative consumer journeys with output and completed-work checks, paired baselines and scoped CPU, memory and I/O measurements.
+- **Where:** `tests/benchmarks/run.sh`, `tests/benchmarks/libdrm.py`, `tests/benchmarks/driver.py`, `crates/ninja/benches/ninja.rs`
+- **Problem:** Component benchmarks use synthetic data. The CLI corpus verifies synthetic setup, dry-run and source/header rebuild work, and the pinned libdrm workload verifies a real consumer's setup, full build, no-op and one-source incremental rebuild against paired reference output and command counts. Neither covers reconfigure or a real consumer header rebuild, and the libdrm workload records only wall time; no journey reports scoped CPU, memory or I/O. Regressions in those journeys can escape measurement.
+- **Recommendation:** Keep the paired libdrm oracle; add pinned representative consumer journeys covering reconfigure and a header rebuild with output and completed-work checks, and record scoped CPU, memory and I/O measurements alongside the qualified wall-time anchor.
 - **Fix with:** refactor-benchmarks
 - **Effort:** L
 
 ### GLU-39 · P3 · add attribution for build performance regressions
 
 - **Area:** benchmark observability
-- **Where:** tests/benchmarks/run.sh:30-42; crates/engine/benches/engine.rs:2
-- **Problem:** The suite reports elapsed time and limited process RSS or allocator counts but has no documented workload-tree CPU, allocation, I/O or trace attribution. A change in a benchmark cannot be localized reliably, and child peaks are not workload-tree peaks.
-- **Recommendation:** Document separate diagnostic runs using platform CPU sampling, allocation profiling and syscall or I/O tracing with operation boundaries, including scope and overhead.
+- **Where:** `docs/benchmarks.md`, `tests/benchmarks/run.sh`, `tests/benchmarks/libdrm.py`, `crates/engine/benches/engine.rs`
+- **Problem:** `docs/benchmarks.md` only notes that CPU sampling, allocation profiling or syscall tracing must run separately from timed measurements with recorded overhead and process scope; it gives no concrete commands or operation boundaries, and no workload-tree CPU, allocation, I/O or trace attribution is produced. The suite reports elapsed time and process RSS or allocator counts, and child peaks are not workload-tree peaks. A change in a benchmark cannot be localized reliably.
+- **Recommendation:** Document reproducible separate diagnostic runs using platform CPU sampling, allocation profiling and syscall or I/O tracing with operation boundaries, including scope and overhead.
 - **Fix with:** bench-pyramid
 - **Effort:** M
 
