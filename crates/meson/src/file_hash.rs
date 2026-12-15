@@ -34,10 +34,18 @@ fn stream<D: Digest>(mut file: impl Read) -> io::Result<String> {
     let mut buffer = [0; 16 * 1024];
     loop {
         match file.read(&mut buffer) {
-            Ok(0) => return Ok(format!("{:x}", digest.finalize())),
+            Ok(0) => break,
             Ok(n) => digest.update(&buffer[..n]),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(e),
         }
     }
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let bytes = digest.finalize();
+    let mut text = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes.iter() {
+        text.push(char::from(HEX[usize::from(byte >> 4)]));
+        text.push(char::from(HEX[usize::from(byte & 15)]));
+    }
+    Ok(text)
 }
