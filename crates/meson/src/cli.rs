@@ -1538,14 +1538,12 @@ fn parse_builtin_cli_option(
 }
 
 fn which_ninja() -> String {
-    for name in &["ninja", "samu", "ninja-build"] {
-        if let Ok(output) = Command::new("which").arg(name).output() {
-            if output.status.success() {
-                return name.to_string();
-            }
-        }
-    }
-    "ninja".to_string()
+    let path = std::env::var_os("PATH");
+    ["ninja", "samu", "ninja-build"]
+        .into_iter()
+        .find(|name| crate::tool_path::find(std::ffi::OsStr::new(name), path.as_deref()).is_some())
+        .unwrap_or("ninja")
+        .to_string()
 }
 
 fn find_meson_files(dir: &str, files: &mut Vec<String>) {
