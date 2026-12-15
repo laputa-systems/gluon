@@ -12,11 +12,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ce377eb4e627636aafc9d60f7b2f8dc12c2b090d
+          ref: 73e5fd4e617a0d9d37086bd5666a981eb39a23b8
           persist-credentials: false
       - run: |
           set -eu
-          test "$(git rev-parse HEAD)" = 'ce377eb4e627636aafc9d60f7b2f8dc12c2b090d'
+          test "$(git rev-parse HEAD)" = '73e5fd4e617a0d9d37086bd5666a981eb39a23b8'
           rustup show
           cargo test --locked --package gluon-meson --test tool_lookup
           cargo test --locked --package meson --test wrap_hash
