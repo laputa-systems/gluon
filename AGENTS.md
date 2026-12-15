@@ -1,5 +1,7 @@
 # AGENTS.md
 
+Read the [Gluon Charter](docs/charter.md) before design or priority decisions.
+
 gluon is a Rust workspace implementing Meson- and Ninja-compatible build
 tools (`meson`, `ninja`, `gluon-build` in `bins/`). Library crates live in
 `crates/`; differential tests in `tests/`. Details:
