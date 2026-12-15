@@ -95,14 +95,9 @@ fn python_find_installation(
                     }
                 }
 
-                // Find the full path
-                let which = std::process::Command::new("which").arg(candidate).output();
-                let path = match which {
-                    Ok(out) if out.status.success() => {
-                        String::from_utf8_lossy(&out.stdout).trim().to_string()
-                    }
-                    _ => candidate.to_string(),
-                };
+                let search = std::env::var_os("PATH");
+                let path = crate::tool_path::find(std::ffi::OsStr::new(candidate), search.as_deref())
+                    .map_or_else(|| candidate.to_string(), |path| path.to_string_lossy().into_owned());
 
                 return Ok(Object::ExternalProgram(ExternalProgramData {
                     name: candidate.to_string(),
