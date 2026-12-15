@@ -1,7 +1,9 @@
 #![cfg(unix)]
 
+#[cfg(target_os = "linux")]
 use std::ffi::OsString;
 use std::fs;
+#[cfg(target_os = "linux")]
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
@@ -37,7 +39,12 @@ fn script(path: &Path, text: &str, mode: u32) {
 fn meson_resolves_ninja_and_python_without_which() {
     let fixture = Fixture::new();
     let source = fixture.0.join("source");
+    // Darwin filesystems may reject raw non-UTF-8 names. Linux exercises
+    // a real directory with those bytes; every target retains a first entry.
+    #[cfg(target_os = "linux")]
     let first = fixture.0.join(OsString::from_vec(b"first-\xff".to_vec()));
+    #[cfg(not(target_os = "linux"))]
+    let first = fixture.0.join("first");
     let second = fixture.0.join("second");
     let third = fixture.0.join("third");
     for dir in [&source, &first, &second, &third] {
