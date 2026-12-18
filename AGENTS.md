@@ -15,6 +15,17 @@ Test and lint: `make test`, `make lint`
 Parity gate: `tests/differential/run.sh` (empty ledger)
 Benchmarks: `tests/benchmarks/run.sh` (needs `perf-gate-ready`); see [benchmarks](docs/benchmarks.md)
 
+## Releasing
+
+Every `main` commit whose `CI` and `lint` runs both passed is released automatically as
+`release-<sha>` by `.github/workflows/release.yml`, with that exact commit as the release commit
+even after `main` has moved on. Buildlib's `release-gate` decides, the Linux archives publish
+first, and a later job adds the Darwin archive and the completed `SHA256SUMS` to the same release,
+failing if the Linux checksums changed. A Darwin failure leaves the Linux release in place; rerun the
+failed jobs of that run to add the Darwin archive. `gh workflow run release.yml` on `main` is the
+exception path for the head of `main` when its release did not start automatically; it needs the
+same passing runs and every other run of that commit passing too. Do not tag releases by hand.
+
 ## Verification
 
 - `make clean` removes the checkout’s Cargo target directory.
