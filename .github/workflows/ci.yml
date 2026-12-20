@@ -30,17 +30,17 @@ jobs:
           persist-credentials: false
       - name: Install Rust toolchain
         run: rustup show
-      - uses: laputa-systems/buildlib/setup@v0.15.0
+      - uses: laputa-systems/buildlib/setup@v0.16.1
         with:
           tools: kache
           lock: .github/tools.lock.json
       - id: repomod-kache
-        uses: laputa-systems/buildlib/kache-restore@v0.15.0
+        uses: laputa-systems/buildlib/kache-restore@v0.16.1
         with:
           target: native
       - name: Test
         run: make test-ci
-      - uses: laputa-systems/buildlib/setup@v0.15.0
+      - uses: laputa-systems/buildlib/setup@v0.16.1
         with:
           tools: cpython
           lock: .github/tools.lock.json
@@ -48,7 +48,7 @@ jobs:
         run: cargo build --release --locked --package gluon-meson --package gluon-ninja
       - name: Test upstream build parity
         run: bash tests/differential/run-macos.sh
-      - uses: laputa-systems/buildlib/kache-save@v0.15.0
+      - uses: laputa-systems/buildlib/kache-save@v0.16.1
         with:
           key: ${{ steps.repomod-kache.outputs.key }}
           cache-hit: ${{ steps.repomod-kache.outputs.cache-hit }}
