@@ -128,6 +128,7 @@ mod tests {
             validations: vec![],
             bindings: HashMap::new(),
             dyndep: None,
+            subninja: None,
         }
     }
 
@@ -170,6 +171,7 @@ mod tests {
                 validations: vec![],
                 bindings: HashMap::new(),
                 dyndep: None,
+                subninja: None,
             },
         ]);
         let order = build_plan(&state, &["top".to_string()]).unwrap();

@@ -1,0 +1,8 @@
+x = child
+y = child
+rule local
+  command = echo "$x $y $z $late" > $out
+build child-local: local
+build child-inherited: show
+subninja grandchild.ninja
+x = child-final

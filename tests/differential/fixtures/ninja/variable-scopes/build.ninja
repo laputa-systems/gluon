@@ -1,0 +1,10 @@
+x = top
+rule show
+  command = echo "$x $y $z" > $out
+include values.ninja
+build top: show
+  y = edge
+subninja child.ninja
+build $name.out: show
+  name = from-edge
+late = set-after-subninja
