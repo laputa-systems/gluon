@@ -40,8 +40,8 @@ fn private_include_precedes_implicit_directories() {
     std::fs::write(dir.join("meson.build"), "project('p', 'c')\nexecutable('app', 'main.c')\nexecutable('noimplicit', 'main.c', implicit_include_directories: false)\n").unwrap();
     std::fs::write(dir.join("main.c"), "int main(void) { return 0; }\n").unwrap();
     setup(&dir);
-    assert_eq!(include_args(&dir, "app"), vec![format!("-I{}/build/app.p", dir.display()), format!("-I{}/build", dir.display()), format!("-I{}", dir.display())]);
-    assert_eq!(include_args(&dir, "noimplicit"), vec![format!("-I{}/build/noimplicit.p", dir.display())]);
+    assert_eq!(include_args(&dir, "app"), ["-Iapp.p", "-I.", "-I.."]);
+    assert_eq!(include_args(&dir, "noimplicit"), ["-Inoimplicit.p"]);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -71,8 +71,8 @@ fn include_directories_accepts_an_array() {
     std::fs::write(dir.join("src/main.c"), "int main(void) { return 0; }\n").unwrap();
     setup(&dir);
     let args: Vec<String> = include_args(&dir, "src/inner").iter().map(|arg| arg.trim_end_matches('/').to_owned()).collect();
-    for expected in [format!("-I{}/build", dir.display()), format!("-I{}", dir.display()), format!("-I{}/include", dir.display())] {
-        assert!(args.contains(&expected), "{expected} missing from {args:?}");
+    for expected in ["-I.", "-I..", "-I../include"] {
+        assert!(args.iter().any(|arg| arg == expected), "{expected} missing from {args:?}");
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -85,10 +85,6 @@ fn subdir_targets_include_only_their_own_directories() {
     std::fs::write(dir.join("sub/meson.build"), "executable('inner', 'main.c')\n").unwrap();
     std::fs::write(dir.join("sub/main.c"), "int main(void) { return 0; }\n").unwrap();
     setup(&dir);
-    assert_eq!(include_args(&dir, "sub/inner"), vec![
-        format!("-I{}/build/sub/inner.p", dir.display()),
-        format!("-I{}/build/sub", dir.display()),
-        format!("-I{}/sub", dir.display()),
-    ]);
+    assert_eq!(include_args(&dir, "sub/inner"), ["-Isub/inner.p", "-Isub", "-I../sub"]);
     std::fs::remove_dir_all(dir).unwrap();
 }

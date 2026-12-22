@@ -4703,7 +4703,10 @@ fn collect_command_parts(
                 subdir: String::new(),
                 is_built: false,
             }));
-            command.push(path);
+            command.push(match path.strip_prefix(&format!("{}/", vm.top_source_root)) {
+                Some(relative) if !command.is_empty() && !f.is_built => format!("@SOURCE_ROOT@/{}", relative),
+                _ => path,
+            });
         }
         Object::ExternalProgram(p) => {
             command.push(p.path.clone());
