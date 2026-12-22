@@ -1961,8 +1961,7 @@ fn builtin_find_program(vm: &mut VM, args: &[CallArg]) -> Result<Object, String>
     let is_feature_disabled = matches!(required_obj, Some(Object::Feature(FeatureState::Disabled)));
     let required = match required_obj {
         Some(Object::Bool(b)) => *b,
-        Some(Object::Feature(FeatureState::Disabled)) => false,
-        Some(Object::Feature(FeatureState::Enabled)) => true,
+        Some(Object::Feature(state)) => *state == FeatureState::Enabled,
         _ => true,
     };
 
@@ -4181,16 +4180,11 @@ fn builtin_get_option(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
     if let Some(val) = vm.options.get(&name) {
         // Apply auto_features override for feature options with Auto value
         if let Object::Feature(FeatureState::Auto) = val {
-            if let Some(auto_feat) = vm.options.get("auto_features") {
-                match auto_feat {
-                    Object::Feature(FeatureState::Disabled) => {
-                        return Ok(Object::Feature(FeatureState::Disabled));
-                    }
-                    Object::Feature(FeatureState::Enabled) => {
-                        return Ok(Object::Feature(FeatureState::Enabled));
-                    }
-                    _ => {}
-                }
+            // A command-line value arrives as a string.
+            match vm.options.get("auto_features").map(|v| v.to_string_value()).as_deref() {
+                Some("disabled") => return Ok(Object::Feature(FeatureState::Disabled)),
+                Some("enabled") => return Ok(Object::Feature(FeatureState::Enabled)),
+                _ => {}
             }
         }
         return Ok(val.clone());
@@ -4466,8 +4460,7 @@ fn builtin_add_languages(vm: &mut VM, args: &[CallArg]) -> Result<Object, String
     let is_feature_disabled = matches!(required_obj, Some(Object::Feature(FeatureState::Disabled)));
     let required = match required_obj {
         Some(Object::Bool(b)) => *b,
-        Some(Object::Feature(FeatureState::Disabled)) => false,
-        Some(Object::Feature(FeatureState::Enabled)) => true,
+        Some(Object::Feature(state)) => *state == FeatureState::Enabled,
         _ => true,
     };
     let _native = VM::get_arg_bool(args, "native", false);

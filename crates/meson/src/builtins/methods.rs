@@ -2353,7 +2353,7 @@ fn subproject_dependency(vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<
 
         let required = match VM::get_arg_value(args, "required") {
             Some(Object::Bool(b)) => *b,
-            Some(Object::Feature(FeatureState::Disabled)) => false,
+            Some(Object::Feature(state)) => *state == FeatureState::Enabled,
             _ => true,
         };
 
