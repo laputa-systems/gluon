@@ -129,7 +129,7 @@ impl NinjaBackend {
             writeln!(
                 out,
                 "  command = {} $ARGS -MD -MQ $out -MF $DEPFILE -o $out -c $in",
-                shell_escape_command(&self.toolchain.c)
+                ninja_command(&self.toolchain.c)
             )
             .unwrap();
             writeln!(out, "  deps = gcc").unwrap();
@@ -176,7 +176,7 @@ impl NinjaBackend {
             writeln!(
                 out,
                 "  command = {} $ARGS -MD -MQ $out -MF $DEPFILE -o $out -c $in",
-                shell_escape_command(&self.toolchain.cpp)
+                ninja_command(&self.toolchain.cpp)
             )
             .unwrap();
             writeln!(out, "  deps = gcc").unwrap();
@@ -234,7 +234,7 @@ impl NinjaBackend {
                 .preprocess_targets
                 .iter()
                 .find(|pp| pp.language == language)
-                .map(|pp| shell_escape_command(&pp.command))
+                .map(|pp| ninja_command(&pp.command))
                 .unwrap_or_default();
             let x_language = preprocess_language_flag(language);
             let display = if language == "cpp" { "C++" } else { "C" };
@@ -256,7 +256,7 @@ impl NinjaBackend {
         writeln!(
             out,
             "  command = {} $ARGS -o $out $in $LINK_ARGS",
-            shell_escape_command(&self.toolchain.c)
+            ninja_command(&self.toolchain.c)
         )
         .unwrap();
         writeln!(out, "  description = Linking target $out").unwrap();
@@ -266,7 +266,7 @@ impl NinjaBackend {
         writeln!(
             out,
             "  command = {} $ARGS -o $out $in $LINK_ARGS",
-            shell_escape_command(&self.toolchain.cpp)
+            ninja_command(&self.toolchain.cpp)
         )
         .unwrap();
         writeln!(out, "  description = Linking target $out").unwrap();
@@ -277,8 +277,8 @@ impl NinjaBackend {
         writeln!(
             out,
             "  command = {} --internal static-link $out -- {} {} $out $in",
-            shell_escape_command(&self.meson_command).replace('$', "$$"),
-            shell_escape_command(&self.toolchain.archiver),
+            ninja_command(&self.meson_command),
+            ninja_command(&self.toolchain.archiver),
             self.toolchain.archiver_args
         )
         .unwrap();
@@ -306,7 +306,7 @@ impl NinjaBackend {
         writeln!(
             out,
             "  command = {} setup --reconfigure {} {}",
-            shell_escape_command(&self.meson_command).replace('$', "$$"),
+            ninja_command(&self.meson_command),
             quote_argument(&self.build_root).replace('$', "$$"),
             quote_argument(&self.source_root).replace('$', "$$")
         )
@@ -455,7 +455,7 @@ impl NinjaBackend {
             writeln!(out).unwrap();
             writeln!(out, "  DEPFILE = {}", depfile).unwrap();
             if !args.is_empty() {
-                writeln!(out, "  ARGS = {}", shell_escape_command(&args)).unwrap();
+                writeln!(out, "  ARGS = {}", ninja_command(&args)).unwrap();
             }
             writeln!(out).unwrap();
 
@@ -498,7 +498,7 @@ impl NinjaBackend {
                 }
                 writeln!(out).unwrap();
                 if !link_args.is_empty() {
-                    writeln!(out, "  LINK_ARGS = {}", link_args.join(" ")).unwrap();
+                    writeln!(out, "  LINK_ARGS = {}", ninja_command(&link_args)).unwrap();
                 }
                 writeln!(out).unwrap();
             }
@@ -546,7 +546,7 @@ impl NinjaBackend {
                 }
                 writeln!(out).unwrap();
                 if !link_args.is_empty() {
-                    writeln!(out, "  LINK_ARGS = {}", link_args.join(" ")).unwrap();
+                    writeln!(out, "  LINK_ARGS = {}", ninja_command(&link_args)).unwrap();
                 }
                 writeln!(out).unwrap();
             }
@@ -737,7 +737,7 @@ impl NinjaBackend {
             argv.push("--".to_string());
         }
         argv.extend(command_parts.iter().cloned());
-        let command_line = shell_escape_command(&argv).replace('$', "$$");
+        let command_line = ninja_command(&argv);
         writeln!(out, "  COMMAND = {}", command_line).unwrap();
         writeln!(out, "  DESC = Generating {}", ct.name).unwrap();
         if let Some(ref depfile) = ct.depfile {
@@ -801,7 +801,7 @@ impl NinjaBackend {
             writeln!(out).unwrap();
             writeln!(out, "  DEPFILE = {}.d", output).unwrap();
             if !args.is_empty() {
-                writeln!(out, "  ARGS = {}", shell_escape_command(&args)).unwrap();
+                writeln!(out, "  ARGS = {}", ninja_command(&args)).unwrap();
             }
             writeln!(out).unwrap();
         }
@@ -954,7 +954,7 @@ impl NinjaBackend {
         writeln!(
             out,
             "  COMMAND = {}",
-            shell_escape_command(&[self.meson_command.as_slice(), &["install".to_string(), "--no-rebuild".to_string()]].concat()).replace('$', "$$")
+            ninja_command(&[self.meson_command.as_slice(), &["install".to_string(), "--no-rebuild".to_string()]].concat())
         )
         .unwrap();
         writeln!(out, "  pool = console").unwrap();
@@ -1334,9 +1334,7 @@ impl NinjaBackend {
         if paths.is_empty() {
             return Vec::new();
         }
-        vec![quote_argument(
-            &format!("-Wl,-rpath,{}", paths.join(":")).replace('$', "$$"),
-        )]
+        vec![format!("-Wl,-rpath,{}", paths.join(":"))]
     }
 
     fn dependency_link_arguments<'a>(
@@ -1899,12 +1897,14 @@ fn option_string_array(options: &HashMap<String, Object>, key: &str) -> Vec<Stri
     }
 }
 
-fn shell_escape_command(parts: &[String]) -> String {
+/// Quotes a command for the shell and escapes it for a Ninja manifest.
+fn ninja_command(parts: &[String]) -> String {
     parts
         .iter()
         .map(|part| quote_argument(part))
         .collect::<Vec<_>>()
         .join(" ")
+        .replace('$', "$$")
 }
 
 /// Write the introspection data files in the build directory

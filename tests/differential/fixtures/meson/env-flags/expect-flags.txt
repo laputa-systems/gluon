@@ -1,3 +1,5 @@
 -DGLUON_CPPFLAG=1
 -DGLUON_CFLAG=1
+'-DGLUON_DOLLAR="$$x"'
 -lm
+'-Wl,-rpath,$$ORIGIN'
