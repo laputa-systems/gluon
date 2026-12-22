@@ -1,0 +1,30 @@
+ninja_required_version = 1.13
+name = né
+rule write
+  command = printf %s '$text' > $out
+rule record
+  command = $
+    printf ok > $out && echo $$$$
+rule copy
+  command = cp $in $out
+rule join
+  command = cat $in > $out
+rule response
+  command = cp $rspfile $out
+  rspfile = $out.rsp
+  rspfile_content = $in $in_newline
+rule compile
+  command = cp $in $out && printf '%s: %s %s\n' dé/obj.o 'source\ é.c' hé.h > $depfile
+  depfile = $out.d
+  deps = gcc
+build pid: record
+build dé/$name: write
+  text = ü $name $$ end
+build with$ space: copy source$ é.c
+build a'quote: copy with$ space
+build a@b,c: copy source$ é.c
+build dollar$$name: copy source$ é.c
+build joined: join with$ space a'quote a@b,c dollar$$name dé/né
+build listed: response with$ space a'quote plain
+build plain: copy source$ é.c
+build dé/obj.o: compile source$ é.c

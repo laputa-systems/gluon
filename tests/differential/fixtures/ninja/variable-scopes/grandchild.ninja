@@ -1,0 +1,2 @@
+y = grandchild
+build grandchild: local

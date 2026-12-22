@@ -59,26 +59,7 @@ pub fn parse(src: &str) -> Depfile {
 /// Collapse `\<newline>` continuations into spaces so the rest of the
 /// parser can work line-by-line.
 fn unfold(src: &str) -> String {
-    let mut out = String::with_capacity(src.len());
-    let bytes = src.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'\\' && i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
-            out.push(' ');
-            i += 2;
-        } else if bytes[i] == b'\\'
-            && i + 2 < bytes.len()
-            && bytes[i + 1] == b'\r'
-            && bytes[i + 2] == b'\n'
-        {
-            out.push(' ');
-            i += 3;
-        } else {
-            out.push(bytes[i] as char);
-            i += 1;
-        }
-    }
-    out
+    src.replace("\\\r\n", " ").replace("\\\n", " ")
 }
 
 fn strip_comment(line: &str) -> &str {
@@ -125,7 +106,7 @@ fn tokenize(side: &str) -> Vec<String> {
                 i += 1;
             }
             b'\\' if i + 1 < bytes.len() && (bytes[i + 1] == b' ' || bytes[i + 1] == b'\t') => {
-                cur.push(bytes[i + 1] as char);
+                cur.push(if bytes[i + 1] == b' ' { ' ' } else { '\t' });
                 i += 2;
             }
             b'$' if i + 1 < bytes.len() && bytes[i + 1] == b'$' => {
@@ -133,8 +114,12 @@ fn tokenize(side: &str) -> Vec<String> {
                 i += 2;
             }
             _ => {
-                cur.push(c as char);
+                let start = i;
                 i += 1;
+                while i < bytes.len() && !matches!(bytes[i], b' ' | b'\t' | b'\\' | b'$') {
+                    i += 1;
+                }
+                cur.push_str(&side[start..i]);
             }
         }
     }
@@ -147,6 +132,12 @@ fn tokenize(side: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn non_ascii_paths() {
+        let d = parse("dé/a.o: é\\ b.c \\\n  hé.h $x\n");
+        assert_eq!(d.targets["dé/a.o"], vec!["é b.c", "hé.h", "$x"]);
+    }
 
     #[test]
     fn simple() {

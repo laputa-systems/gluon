@@ -1,34 +1,11 @@
+use crate::build::edge_binding;
 use crate::graph::{Edge, State};
-use crate::manifest::expand;
-
-fn shell_path(path: &str) -> String {
-    if path.bytes().all(|c| c.is_ascii_alphanumeric() || b"_+-./".contains(&c)) {
-        path.to_owned()
-    } else {
-        format!("'{}'", path.replace('\'', "'\\''"))
-    }
-}
-
-fn expand_edge(state: &State, edge: &Edge, value: &str) -> String {
-    let rule = state.rules.get(&edge.rule);
-    let inputs = edge.inputs.iter().map(|p| shell_path(p)).collect::<Vec<_>>();
-    let outputs = edge.outputs.iter().map(|p| shell_path(p)).collect::<Vec<_>>();
-    expand(value, &|name| match name {
-        "in" => Some(inputs.join(" ")),
-        "in_newline" => Some(inputs.join("\n")),
-        "out" => Some(outputs.join(" ")),
-        _ => edge.bindings.get(name).cloned().or_else(|| {
-            rule.and_then(|r| r.bindings.get(name))
-                .map(|v| expand(v, &|n| state.bindings.get(n).cloned()))
-        }).or_else(|| state.bindings.get(name).cloned()),
-    })
-}
 
 fn binding(state: &State, edge: &Edge, name: &str) -> Option<String> {
-    edge.bindings.get(name).cloned().or_else(|| {
-        state.rules.get(&edge.rule)?.bindings.get(name)
-            .map(|value| expand_edge(state, edge, value))
-    })
+    match state.rules.get(&edge.rule) {
+        Some(rule) => edge_binding(state, edge, rule, name),
+        None => edge.bindings.get(name).cloned(),
+    }
 }
 
 fn command(state: &State, edge: &Edge, expand_rsp: bool) -> String {
