@@ -102,7 +102,7 @@ fn an_unchanged_output_survives_unless_the_edge_has_a_depfile() {
 
 #[test]
 fn a_command_killed_by_a_signal_reports_it() {
-    for (name, code) in [("KILL", 137), ("USR1", 138), ("TERM", 130), ("INT", 130)] {
+    for (name, code) in [("KILL", 137), ("ABRT", 134), ("TERM", 130), ("INT", 130)] {
         let dir = scratch("killed", &format!("rule r\n  command = kill -s {name} $$$$\nbuild a: r\n"));
         let output = start(&dir, "exec \"$0\"").wait_with_output().unwrap();
         assert_eq!(output.status.code(), Some(code), "{name}: {output:?}");

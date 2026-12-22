@@ -10,15 +10,6 @@ Next: 48
 - **Fix with:** reference-parity
 - **Effort:** M
 
-### GLU-47 · P2 · an interrupted build leaves commands running and partial outputs
-
-- **Area:** ninja
-- **Where:** crates/ninja/src/build/runner.rs (`execute`, `execute_console`), crates/ninja/src/build/command.rs
-- **Problem:** Send SIGTERM to `ninja` while a rule runs `printf partial > out && exec sleep 7`. Upstream Ninja 1.13.2 stops the command, deletes `out` and exits 130. gluon installs no signal handler, so it dies with 143, `sleep` keeps running and `out` stays. A SIGINT sent only to `ninja` does the same, and gluon ignores SIGINT when it inherits an ignored disposition, which upstream overrides. Ctrl-C in a terminal reaches the whole process group and hides the first half. bun-build's interrupt tests leaked a process per run this way.
-- **Recommendation:** Handle SIGINT, SIGTERM and SIGHUP as upstream does: start no new edges, signal each running command's process group, wait for them, delete outputs that changed since the command started, and exit 130. Add a differential fixture for exit status, surviving processes and leftover outputs. Workspace code forbids `unsafe`, so pick a safe signal interface first.
-- **Fix with:** reference-parity
-- **Effort:** M
-
 ### GLU-19 · P3 · shared libraries have no symbol-extractor edge
 
 - **Area:** meson
