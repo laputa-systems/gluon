@@ -13,6 +13,7 @@ const JSON_PRETTY: SerializerConfig =
 pub struct NinjaBackend {
     pub source_root: String,
     pub build_root: String,
+    build_to_source: String,
     pub meson_command: Vec<String>,
     pub install_aliases: bool,
     pub toolchain: Toolchain,
@@ -42,6 +43,7 @@ impl NinjaBackend {
         Self {
             source_root: source_root.to_string(),
             build_root: build_root.to_string(),
+            build_to_source: relative_directory(build_root, source_root),
             meson_command: vec!["meson".to_string()],
             install_aliases: false,
             toolchain: Toolchain::default(),
@@ -345,11 +347,7 @@ impl NinjaBackend {
                 if let Some(parent) = Path::new(inner).parent() {
                     let parent = parent.to_string_lossy();
                     if !parent.is_empty() && parent != "." {
-                        if Path::new(parent.as_ref()).is_absolute() {
-                            gen_include_dirs.push(parent.to_string());
-                        } else {
-                            gen_include_dirs.push(format!("{}/{}", self.build_root, parent));
-                        }
+                        gen_include_dirs.push(self.build_relative(&parent));
                     }
                 }
             }
@@ -392,14 +390,14 @@ impl NinjaBackend {
             let file_lang = self.detect_file_language(obj_src, &lang);
             let file_compile_rule = format!("{}_COMPILER", file_lang);
 
-            let mut args = vec![format!("-I{}/{}{}.p", self.build_root, target_dir, target.output_name)];
+            let mut args = vec![format!("-I{}{}.p", target_dir, target.output_name)];
             if target.implicit_include_directories {
                 if target.subdir.is_empty() {
-                    args.push(format!("-I{}", self.build_root));
-                    args.push(format!("-I{}", self.source_root));
+                    args.push("-I.".to_string());
+                    args.push(format!("-I{}", self.build_to_source));
                 } else {
-                    args.push(format!("-I{}/{}", self.build_root, target.subdir));
-                    args.push(format!("-I{}/{}", self.source_root, target.subdir));
+                    args.push(format!("-I{}", target.subdir));
+                    args.push(format!("-I{}/{}", self.build_to_source, target.subdir));
                 }
             }
             for inc in &target.include_dirs {
@@ -448,7 +446,7 @@ impl NinjaBackend {
                 "build {}: {} {}",
                 obj_path,
                 file_compile_rule,
-                self.edge_path(&source_path)
+                self.build_relative(&source_path)
             )
             .unwrap();
             if !gen_order.is_empty() {
@@ -485,7 +483,7 @@ impl NinjaBackend {
                     .collect();
                 implicit.extend(custom_link_inputs.iter().cloned());
                 implicit.extend(absolute_library_inputs(&link_args));
-                implicit.extend(target.link_depends.iter().cloned());
+                implicit.extend(target.link_depends.iter().map(|path| self.build_relative(path)));
 
                 write!(
                     out,
@@ -533,7 +531,7 @@ impl NinjaBackend {
                     .collect();
                 implicit.extend(custom_link_inputs.iter().cloned());
                 implicit.extend(absolute_library_inputs(&link_args));
-                implicit.extend(target.link_depends.iter().cloned());
+                implicit.extend(target.link_depends.iter().map(|path| self.build_relative(path)));
 
                 write!(
                     out,
@@ -576,11 +574,11 @@ impl NinjaBackend {
             .iter()
             .map(|i| {
                 if Path::new(i).is_absolute() {
-                    i.clone()
+                    self.build_relative(i)
                 } else if ct.subdir.is_empty() {
-                    format!("{}/{}", self.source_root, i)
+                    format!("{}/{}", self.build_to_source, i)
                 } else {
-                    format!("{}/{}/{}", self.source_root, ct.subdir, i)
+                    format!("{}/{}/{}", self.build_to_source, ct.subdir, i)
                 }
             })
             .collect();
@@ -601,15 +599,11 @@ impl NinjaBackend {
             let substituted = part
                 .replace("@INPUT@", &inputs.join(" "))
                 .replace("@OUTPUT@", &outputs.join(" "))
-                .replace("@SOURCE_ROOT@", &self.source_root)
-                .replace("@BUILD_ROOT@", &self.build_root)
+                .replace("@SOURCE_ROOT@", &self.build_to_source)
+                .replace("@BUILD_ROOT@", ".")
                 .replace(
                     "@CURRENT_SOURCE_DIR@",
-                    &if ct.subdir.is_empty() {
-                        self.source_root.clone()
-                    } else {
-                        format!("{}/{}", self.source_root, ct.subdir)
-                    },
+                    &format!("{}/{}", self.build_to_source, ct.subdir),
                 )
                 .replace(
                     "@DEPFILE@",
@@ -687,7 +681,7 @@ impl NinjaBackend {
                 }
                 Object::File(f) => {
                     if Path::new(&f.path).is_absolute() {
-                        order_only.push(f.path.clone());
+                        order_only.push(self.build_relative(&f.path));
                     } else if f.is_built {
                         let d = if f.subdir.is_empty() {
                             String::new()
@@ -696,10 +690,10 @@ impl NinjaBackend {
                         };
                         order_only.push(format!("{}{}", d, f.path));
                     } else if f.subdir.is_empty() {
-                        order_only.push(format!("{}/{}", self.source_root, f.path));
+                        order_only.push(format!("{}/{}", self.build_to_source, f.path));
                     } else {
                         order_only
-                            .push(format!("{}/{}/{}", self.source_root, f.subdir, f.path));
+                            .push(format!("{}/{}/{}", self.build_to_source, f.subdir, f.path));
                     }
                 }
                 _ => {}
@@ -711,11 +705,7 @@ impl NinjaBackend {
             "build {}: {} {}",
             outputs.join(" "),
             rule,
-            inputs
-                .iter()
-                .map(|i| self.edge_path(i))
-                .collect::<Vec<_>>()
-                .join(" ")
+            inputs.join(" ")
         )
         .unwrap();
         if !order_only.is_empty() {
@@ -773,12 +763,12 @@ impl NinjaBackend {
             format!("{}/{}.p", pp.subdir, pp.name)
         };
 
-        let mut args = vec![format!("-I{}/{}", self.build_root, private_dir)];
-        args.push(format!("-I{}", self.build_root));
-        args.push(format!("-I{}", self.source_root));
+        let mut args = vec![format!("-I{}", private_dir)];
+        args.push("-I.".to_string());
+        args.push(format!("-I{}", self.build_to_source));
         if !pp.subdir.is_empty() {
-            args.push(format!("-I{}/{}", self.build_root, pp.subdir));
-            args.push(format!("-I{}/{}", self.source_root, pp.subdir));
+            args.push(format!("-I{}", pp.subdir));
+            args.push(format!("-I{}/{}", self.build_to_source, pp.subdir));
         }
         for include in &pp.include_dirs {
             if include.is_empty() {
@@ -804,7 +794,7 @@ impl NinjaBackend {
         let order_only = self.order_only_paths(&pp.depends);
         let rule = format!("{}_PREPROCESSOR", pp.language);
         for (input, output) in pp.inputs.iter().zip(pp.outputs.iter()) {
-            write!(out, "build {}: {} {}", output, rule, self.edge_path(input)).unwrap();
+            write!(out, "build {}: {} {}", output, rule, self.build_relative(input)).unwrap();
             if !order_only.is_empty() {
                 write!(out, " | {}", order_only.join(" ")).unwrap();
             }
@@ -826,11 +816,16 @@ impl NinjaBackend {
             .unwrap_or(source)
     }
 
-    fn edge_path(&self, path: &str) -> String {
-        match path.strip_prefix(&format!("{}/", self.build_root)) {
-            Some(relative) => relative.to_string(),
-            None => path.to_string(),
+    fn build_relative(&self, path: &str) -> String {
+        for (root, base) in [(&self.build_root, ""), (&self.source_root, self.build_to_source.as_str())] {
+            if path == root {
+                return if base.is_empty() { "." } else { base }.to_string();
+            }
+            if let Some(rest) = path.strip_prefix(&format!("{}/", root)) {
+                return if base.is_empty() { rest.to_string() } else { format!("{}/{}", base, rest) };
+            }
         }
+        path.to_string()
     }
 
     fn order_only_paths(&self, depends: &[Object]) -> Vec<String> {
@@ -859,7 +854,7 @@ impl NinjaBackend {
                 }
                 Object::File(f) => {
                     if Path::new(&f.path).is_absolute() {
-                        order_only.push(f.path.clone());
+                        order_only.push(self.build_relative(&f.path));
                     } else if f.is_built {
                         let d = if f.subdir.is_empty() {
                             String::new()
@@ -868,9 +863,9 @@ impl NinjaBackend {
                         };
                         order_only.push(format!("{}{}", d, f.path));
                     } else if f.subdir.is_empty() {
-                        order_only.push(format!("{}/{}", self.source_root, f.path));
+                        order_only.push(format!("{}/{}", self.build_to_source, f.path));
                     } else {
-                        order_only.push(format!("{}/{}/{}", self.source_root, f.subdir, f.path));
+                        order_only.push(format!("{}/{}/{}", self.build_to_source, f.subdir, f.path));
                     }
                 }
                 _ => {}
@@ -887,11 +882,11 @@ impl NinjaBackend {
             }
             if let Some(input) = &cf.input {
                 let path = if Path::new(input).is_absolute() {
-                    input.clone()
+                    self.build_relative(input)
                 } else if cf.subdir.is_empty() {
-                    format!("{}/{}", self.source_root, input)
+                    format!("{}/{}", self.build_to_source, input)
                 } else {
-                    format!("{}/{}/{}", self.source_root, cf.subdir, input)
+                    format!("{}/{}/{}", self.build_to_source, cf.subdir, input)
                 };
                 if !inputs.contains(&path) {
                     inputs.push(path);
@@ -1503,15 +1498,17 @@ impl NinjaBackend {
 
     fn include_arguments(&self, include: &str) -> Vec<String> {
         if include.starts_with('/') {
-            return vec![format!("-I{}", include)];
+            return vec![format!("-I{}", self.build_relative(include))];
         }
         let include = normalize_relative_path(include);
-        let build_dir = format!("{}/{}", self.build_root, include);
-        let mut args = Vec::new();
-        if Path::new(&build_dir).is_dir() {
-            args.push(format!("-I{}", build_dir));
+        if include.is_empty() {
+            return vec!["-I.".to_string(), format!("-I{}", self.build_to_source)];
         }
-        args.push(format!("-I{}/{}", self.source_root, include));
+        let mut args = Vec::new();
+        if Path::new(&self.build_root).join(&include).is_dir() {
+            args.push(format!("-I{}", include));
+        }
+        args.push(format!("-I{}/{}", self.build_to_source, include));
         args
     }
 
@@ -1754,6 +1751,15 @@ fn normalize_relative_path(path: &str) -> String {
         }
     }
     parts.join("/")
+}
+
+fn relative_directory(from: &str, to: &str) -> String {
+    let resolve = |path: &str| {
+        std::fs::canonicalize(path)
+            .map_or_else(|_| path.to_string(), |resolved| resolved.to_string_lossy().into_owned())
+    };
+    let relative = relative_subdir(&resolve(from), &resolve(to));
+    if relative.is_empty() { ".".to_string() } else { relative }
 }
 
 fn relative_subdir(from: &str, to: &str) -> String {
