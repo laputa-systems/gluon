@@ -1,5 +1,5 @@
 Prefix: GLU
-Next: 47
+Next: 48
 
 ### GLU-44 · P2 · run registered tests through meson test
 
@@ -7,6 +7,15 @@ Next: 47
 - **Where:** crates/meson/src/cli.rs (cmd_test), crates/meson/src/backend.rs, release-02d562437eca7cf3b6d353030ea2f846aad62f4f
 - **Problem:** Configure a project with one C executable and test('run', executable). The new Gluon release compiles and runs the executable successfully but meson test and meson test --no-rebuild both try ninja test and fail because the generated graph has no test target.
 - **Recommendation:** Exercise the registered executable through Meson's test command, respect --no-rebuild, and keep a fixture that verifies a passing test and nonzero status on test failure.
+- **Fix with:** reference-parity
+- **Effort:** M
+
+### GLU-47 · P2 · an interrupted build leaves commands running and partial outputs
+
+- **Area:** ninja
+- **Where:** crates/ninja/src/build/runner.rs (`execute`, `execute_console`), crates/ninja/src/build/command.rs
+- **Problem:** Send SIGTERM to `ninja` while a rule runs `printf partial > out && exec sleep 7`. Upstream Ninja 1.13.2 stops the command, deletes `out` and exits 130. gluon installs no signal handler, so it dies with 143, `sleep` keeps running and `out` stays. A SIGINT sent only to `ninja` does the same, and gluon ignores SIGINT when it inherits an ignored disposition, which upstream overrides. Ctrl-C in a terminal reaches the whole process group and hides the first half. bun-build's interrupt tests leaked a process per run this way.
+- **Recommendation:** Handle SIGINT, SIGTERM and SIGHUP as upstream does: start no new edges, signal each running command's process group, wait for them, delete outputs that changed since the command started, and exit 130. Add a differential fixture for exit status, surviving processes and leftover outputs. Workspace code forbids `unsafe`, so pick a safe signal interface first.
 - **Fix with:** reference-parity
 - **Effort:** M
 
