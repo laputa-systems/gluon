@@ -10,11 +10,16 @@
 //! binding) sets `pool = name` is dispatched only while the pool's
 //! in-flight count is below its declared `depth`. The implicit `console`
 //! pool defaults to depth 1.
+//!
+//! SIGINT, SIGTERM and SIGHUP stop the running commands, and the outputs they
+//! had changed are removed.
 
 use super::depfile;
 use super::deps_log::DepsLog;
 use super::dyndep;
+use super::command::{INTERRUPTED, exit_code};
 use super::expand::{edge_binding, expand_in_edge, is_generator, lookup_either};
+use super::interrupt::Watch;
 use super::jobserver::{self, Slot};
 use super::log;
 use super::plan::{build_plan, build_plan_with_producers, resolve_targets};
@@ -367,7 +372,9 @@ fn schedule(
     let mut started = vec![false; plan.len()];
     let mut blocked = vec![false; plan.len()];
     let mut in_flight = 0usize;
-    let (tx, rx) = mpsc::channel::<(EdgeOutcome, SystemTime)>();
+    let (tx, rx) = mpsc::channel::<Event>();
+    let mut watch: Option<Watch> = None;
+    let mut running: HashMap<usize, RunningEdge> = HashMap::new();
     // We treat any non-zero exit as a "failure" and stop launching new
     // edges once `failure_count` reaches the user's `-k N` threshold.
     // The first failure code is preserved as the process exit status.
@@ -630,6 +637,15 @@ fn schedule(
                     complete_slot(slot, &dependents, &mut done, &mut remaining);
                     continue;
                 }
+                if watch.is_none() {
+                    let tx = tx.clone();
+                    watch = Some(Watch::start(move || {
+                        let _ = tx.send(Event::Interrupted);
+                    })?);
+                }
+                if watch.as_ref().is_some_and(Watch::interrupted) {
+                    break;
+                }
                 let acquired_slot = if let Some(c) = jobserver_client.as_mut() {
                     match c.try_acquire() {
                         Some(s) => Some(s),
@@ -664,15 +680,9 @@ fn schedule(
                     .outputs
                     .iter()
                     .chain(&edge.implicit_outputs)
-                    .map(|path| OutputBeforeRun {
-                        path: path.clone(),
-                        mtime: if restat {
-                            BeforeMtime::Observed(mtime_of(path))
-                        } else {
-                            BeforeMtime::Unobserved
-                        },
-                    })
+                    .map(|path| OutputBeforeRun { path: path.clone(), mtime: mtime_of(path) })
                     .collect();
+                running.insert(slot, RunningEdge { outputs, restat, depfile: prepared.depfile.clone() });
                 if is_console_now {
                     status.build_started_console(&prepared.shown);
                 } else {
@@ -688,10 +698,9 @@ fn schedule(
                         shown: prepared.shown,
                         kind,
                         explain: explain_lines,
-                        outputs,
                         command_hash: cmd_hash,
                     };
-                    let _ = tx.send((outcome, command_started));
+                    let _ = tx.send(Event::Finished(outcome, command_started));
                 };
                 if is_console_now {
                     // Console-pool edges run synchronously on the main
@@ -736,12 +745,17 @@ fn schedule(
         // before deciding which dependent edges to dispatch, so a
         // "multiple rules generate X" collision is detected before
         // either consumer commits to running.
-        let mut batch = match rx.recv() {
-            Ok(o) => vec![o],
-            Err(_) => break,
+        let Ok(first) = rx.recv() else {
+            break;
         };
-        while let Ok(more) = rx.try_recv() {
-            batch.push(more);
+        let mut batch = Vec::new();
+        for event in std::iter::once(first).chain(rx.try_iter()) {
+            if let Event::Finished(outcome, command_started) = event {
+                batch.push((outcome, command_started));
+            }
+        }
+        if watch.as_ref().is_some_and(Watch::interrupted) {
+            break;
         }
         // Sort batched completions by plan slot so output ordering is
         // deterministic when several short edges finish nearly
@@ -752,6 +766,7 @@ fn schedule(
         for (outcome, command_started) in batch {
             in_flight -= 1;
             let slot = outcome.slot;
+            let edge_run = running.remove(&slot).expect("a finished edge was running");
             // Release the pool slot this edge held, if any.
             if let Some(name) = pool_for_edge(state, &edges[plan[slot]])
                 && !edges[plan[slot]].is_phony()
@@ -767,12 +782,15 @@ fn schedule(
             {
                 c.release(slot_token);
             }
+            if interrupted {
+                edge_run.discard_outputs();
+                continue;
+            }
             // Update dirty status for the outputs based on restat.
-            let outputs_dirty = outcome.outputs.iter().any(|output| match output.mtime {
-                BeforeMtime::Observed(Some(before)) => mtime_of(&output.path) != Some(before),
-                BeforeMtime::Observed(None) | BeforeMtime::Unobserved => true,
+            let outputs_dirty = edge_run.outputs.iter().any(|output| {
+                !edge_run.restat || output.mtime.is_none() || mtime_of(&output.path) != output.mtime
             });
-            for output in &outcome.outputs {
+            for output in &edge_run.outputs {
                 dirty.insert(output.path.clone(), outputs_dirty);
             }
             // Print any captured explain lines just before the
@@ -794,14 +812,16 @@ fn schedule(
                     }
                     let started_ns = log::mtime_to_ns(Some(command_started));
                     let finished_ns = log::mtime_to_ns(Some(SystemTime::now()));
-                    for output in &outcome.outputs {
+                    for output in &edge_run.outputs {
                         let out = &output.path;
                         let observed = mtime_of(out);
                         let observed_ns = log::mtime_to_ns(observed);
-                        let recorded_ns = match output.mtime {
-                            BeforeMtime::Observed(before) if before == observed => started_ns,
-                            BeforeMtime::Observed(_) => started_ns.max(observed_ns),
-                            BeforeMtime::Unobserved => observed_ns,
+                        let recorded_ns = if !edge_run.restat {
+                            observed_ns
+                        } else if output.mtime == observed {
+                            started_ns
+                        } else {
+                            started_ns.max(observed_ns)
                         };
                         let entry = log::LogEntry {
                             start_ms: (started_ns / 1_000_000) as u64,
@@ -872,9 +892,21 @@ fn schedule(
         any_real_work = visible != 0;
     }
     status.finish();
+    if let Some(watch) = watch.filter(Watch::interrupted) {
+        interrupted = true;
+        watch.wait_for_commands();
+        for edge in running.values() {
+            edge.discard_outputs();
+        }
+        if let Some(c) = jobserver_client.as_mut() {
+            for token in held_slots.iter_mut().filter_map(Option::take) {
+                c.release(token);
+            }
+        }
+    }
     if interrupted {
         println!("ninja: build stopped: interrupted by user.");
-        return Ok((130, any_real_work));
+        return Ok((INTERRUPTED, any_real_work));
     }
     if let Some(msg) = dyndep_failure {
         // Match upstream wording exactly:
@@ -1143,6 +1175,7 @@ struct Prepared {
     command: String,
     shell: super::command::ShellPolicy,
     outputs: String,
+    depfile: Option<String>,
     rspfile: Option<(String, String)>,
 }
 
@@ -1182,10 +1215,10 @@ fn prepare(state: &State, edge: &Edge, opts: &Options) -> Result<Prepared, Strin
     for out in edge.outputs.iter().chain(&edge.implicit_outputs) {
         ensure_parent_dir(out);
     }
-    if let Some(path) = edge_binding(state, edge, rule, "depfile")
-        && !path.is_empty() {
-            ensure_parent_dir(&path);
-        }
+    let depfile = edge_binding(state, edge, rule, "depfile").filter(|path| !path.is_empty());
+    if let Some(path) = &depfile {
+        ensure_parent_dir(path);
+    }
 
     let rspfile = edge_binding(state, edge, rule, "rspfile")
         .filter(|s| !s.is_empty())
@@ -1200,18 +1233,43 @@ fn prepare(state: &State, edge: &Edge, opts: &Options) -> Result<Prepared, Strin
         command,
         shell: super::command::ShellPolicy::from_env(),
         outputs: edge.outputs.join(" "),
+        depfile,
         rspfile,
     })
 }
 
-enum BeforeMtime {
-    Unobserved,
-    Observed(Option<SystemTime>),
-}
-
 struct OutputBeforeRun {
     path: String,
-    mtime: BeforeMtime,
+    mtime: Option<SystemTime>,
+}
+
+struct RunningEdge {
+    outputs: Vec<OutputBeforeRun>,
+    restat: bool,
+    depfile: Option<String>,
+}
+
+impl RunningEdge {
+    /// Removes what an interrupted command may have half written.
+    fn discard_outputs(&self) {
+        let changed = self
+            .outputs
+            .iter()
+            .filter(|output| self.depfile.is_some() || mtime_of(&output.path) != output.mtime)
+            .map(|output| &output.path);
+        for path in changed.chain(&self.depfile) {
+            if let Err(error) = std::fs::remove_file(path)
+                && error.kind() != ErrorKind::NotFound
+            {
+                eprintln!("ninja: error: remove({path}): {error}");
+            }
+        }
+    }
+}
+
+enum Event {
+    Finished(EdgeOutcome, SystemTime),
+    Interrupted,
 }
 
 struct EdgeOutcome {
@@ -1219,7 +1277,6 @@ struct EdgeOutcome {
     shown: String,
     kind: OutcomeKind,
     explain: Vec<String>,
-    outputs: Vec<OutputBeforeRun>,
     /// Hash of the command we ran for this edge. Carried into the
     /// completion handler so it can be appended to `.ninja_log`.
     command_hash: u64,
@@ -1261,8 +1318,8 @@ fn execute(p: &Prepared) -> OutcomeKind {
         return OutcomeKind::Ok { combined };
     }
 
-    let raw = output.status.code().unwrap_or(-1);
-    if raw == 130 {
+    let raw = exit_code(output.status);
+    if raw == i32::from(INTERRUPTED) {
         return OutcomeKind::Interrupted;
     }
     let code: u8 = if !(0..=255).contains(&raw) {
@@ -1309,8 +1366,8 @@ fn execute_console(p: &Prepared) -> OutcomeKind {
         };
     }
 
-    let raw = status.code().unwrap_or(-1);
-    if raw == 130 {
+    let raw = exit_code(status);
+    if raw == i32::from(INTERRUPTED) {
         return OutcomeKind::Interrupted;
     }
     let code: u8 = if !(0..=255).contains(&raw) {
