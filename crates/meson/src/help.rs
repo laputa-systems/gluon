@@ -37,6 +37,13 @@ const ENTRIES: &[Entry] = &[
 
 pub const FOOTER: &str = include_str!("../../../owned-help.txt");
 
+/// Print `version` alone, which callers parse, and add the maintainer footer
+/// only when a person reads it on a terminal.
+pub fn print_version(version: &str) {
+    println!("{version}");
+    if std::io::IsTerminal::is_terminal(&std::io::stdout()) { print!("{FOOTER}"); }
+}
+
 pub enum Page<'a> {
     Primary,
     Embedded,

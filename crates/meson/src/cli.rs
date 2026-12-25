@@ -700,7 +700,7 @@ impl Cli {
             }
             CliCommand::Format(args) => self.cmd_format(args),
             CliCommand::Version => {
-                println!("{}", crate::VERSION);
+                crate::help::print_version(crate::VERSION);
                 0
             }
             CliCommand::Internal(args) => crate::internal::run(args),
