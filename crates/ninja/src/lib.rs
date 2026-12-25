@@ -34,7 +34,7 @@ pub fn main_from(raw: Vec<String>) -> ExitCode {
     }
 
     if opts.show_version {
-        println!("1.13.2");
+        help::print_version("1.13.2");
         return ExitCode::SUCCESS;
     }
 

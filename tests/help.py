@@ -2,6 +2,7 @@
 """Exercise installed-style help without a build tree or external programs."""
 import os
 from pathlib import Path
+import pty
 import subprocess
 import sys
 import tempfile
@@ -35,6 +36,15 @@ with tempfile.TemporaryDirectory(dir=os.environ['TMPDIR']) as directory:
         for tool in ninja_tools if exe in ('ninja', 'gluon-build') else []:
             prefix = 'gluon-build ninja' if exe == 'gluon-build' else 'ninja'
             assert prefix + ' -t ' + tool in top, (exe, tool)
+    for exe, *args in [('meson', '--version'), ('meson', 'version'), ('ninja', '--version'), ('gluon-build', '--version'), ('gluon-build', 'version'), ('gluon-build',)]:
+        line = run(exe, *args)
+        assert line.count('\n') == 1 and line[0].isdigit(), (exe, args, line)
+        primary, secondary = pty.openpty()
+        subprocess.run([str(bindir / exe), *args], cwd=directory, env={'PATH': '', 'HOME': directory}, stdout=secondary, check=True)
+        shown = os.read(primary, 4096).decode().replace('\r\n', '\n')
+        os.close(secondary)
+        os.close(primary)
+        assert shown == line + footer, (exe, args, shown)
     assert run('meson') == run('meson', '--help')
     for command in meson_commands:
         args = command.split()
