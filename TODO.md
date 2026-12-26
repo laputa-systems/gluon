@@ -1,5 +1,15 @@
 Prefix: GLU
-Next: 50
+Next: 51
+
+### GLU-50 · P1 · ninja misses a source edited while its command runs
+
+- **Area:** ninja
+- **Where:** `crates/ninja/src/build/runner.rs` (`recorded_ns`), `bins/ninja/tests/incremental.rs`
+- **Problem:** The build log records the output's own mtime for an edge without `restat`. Ninja 1.13.2 records the time the command started. When a source changes after its command read it and before the command finished, the output is newer than the edit, so gluon says `no work to do` and keeps the stale output, while the reference rebuilds. An edit in the same clock tick as the output is missed the same way, which also makes `gcc_depfile_the_command_never_writes_stays_idle` fail on Linux in about one run of three.
+- **Recommendation:** Record the command's start time, on the clock of the build directory's file system, for every edge as the reference does, and compare inputs with it.
+- **Acceptance:** With `command = cp input tmp && sleep 1 && cp tmp output`, an edit of `input` during the sleep is built by the next run of both tools, a run after that is idle, and 60 runs of the incremental test on Linux pass.
+- **Fix with:** reference-parity
+- **Effort:** M
 
 ### GLU-19 · P3 · shared libraries have no symbol-extractor edge
 
