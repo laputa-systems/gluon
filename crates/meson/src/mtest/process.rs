@@ -263,6 +263,14 @@ mod tests {
     }
 
     #[test]
+    fn a_program_can_clean_up_after_sigterm() {
+        let script = "trap 'echo cleaned; exit 3' TERM; while :; do sleep 0.05; done";
+        let exit = start(shell(script, Some(200))).unwrap().wait();
+        assert_eq!((exit.status, exit.killed), (3, Some(TestResult::Timeout)));
+        assert_eq!(exit.stdout, b"cleaned\n");
+    }
+
+    #[test]
     fn a_program_that_ignores_sigterm_is_killed() {
         let exit = start(shell("trap '' TERM; while :; do sleep 0.05; done", Some(100))).unwrap().wait();
         assert_eq!((exit.status, exit.killed), (-9, Some(TestResult::Timeout)));
