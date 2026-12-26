@@ -156,7 +156,7 @@ pub fn generate(
         plan.files.push(InstallFile {
             source: build_output_path(build_root, &configure.subdir, &configure.output),
             destination: options::join_install_path(&dir, &output),
-            mode: None,
+            mode: first_permission(configure.install_mode.as_deref()),
             kind: "configure".to_string(),
             follow_symlinks: None,
             install_rpath: None,

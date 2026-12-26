@@ -2324,7 +2324,7 @@ fn builtin_custom_target(vm: &mut VM, args: &[CallArg]) -> Result<Object, String
         subdir: subdir.clone(),
     };
 
-    vm.build_data.custom_targets.push(ct);
+    vm.build_data.record_custom_target(ct, vm.source_root.clone());
 
     Ok(Object::CustomTarget(CustomTargetRef {
         name,
@@ -2457,6 +2457,7 @@ fn builtin_configure_file(vm: &mut VM, args: &[CallArg]) -> Result<Object, Strin
             .unwrap_or(false)
     });
     let install_tag = VM::get_arg_str(args, "install_tag", usize::MAX).map(String::from);
+    let install_mode = get_install_mode(args);
     let capture = VM::get_arg_bool(args, "capture", false);
     let depfile = VM::get_arg_str(args, "depfile", usize::MAX).map(String::from);
     let copy = VM::get_arg_bool(args, "copy", false);
@@ -2753,6 +2754,7 @@ fn builtin_configure_file(vm: &mut VM, args: &[CallArg]) -> Result<Object, Strin
         encoding,
         install,
         install_dir,
+        install_mode,
         install_tag,
         capture,
         depfile,

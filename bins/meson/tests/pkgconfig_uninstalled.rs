@@ -1,0 +1,102 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+struct Project(PathBuf);
+impl Project {
+    fn new(name: &str) -> Self {
+        let dir = Self(std::env::temp_dir().join(format!("gluon-uninstalled-pc-{}-{name}", std::process::id())));
+        fs::create_dir_all(dir.0.join("src")).unwrap();
+        dir
+    }
+    fn write(&self, path: &str, text: &str) {
+        let path = self.0.join("src").join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    fn setup(&self) {
+        success(Command::new(env!("CARGO_BIN_EXE_meson")).arg("setup").arg(self.0.join("build")).arg(self.0.join("src")).args(["--prefix=/opt/glu24", "--libdir=lib"]).output().unwrap());
+    }
+    fn pc(&self, name: &str, uninstalled: bool) -> String {
+        let path = if uninstalled { format!("meson-uninstalled/{name}-uninstalled.pc") } else { format!("meson-private/{name}.pc") };
+        fs::read_to_string(self.0.join("build").join(path)).unwrap()
+    }
+}
+impl Drop for Project { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
+
+fn success(output: Output) -> String {
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn field<'a>(pc: &'a str, name: &str) -> &'a str {
+    pc.lines().find_map(|line| line.strip_prefix(name)).unwrap_or_else(|| panic!("missing {name}: {pc}"))
+}
+
+fn build(project: &Path) {
+    success(Command::new("ninja").arg("-C").arg(project.join("build")).output().unwrap());
+}
+
+#[test]
+fn uninstalled_flags_retain_root_relative_and_dependency_includes() {
+    let p = Project::new("nested");
+    p.write("meson.build", "project('uninstalled', 'c', version: '1.0')\nroot_inc = include_directories('include')\ninner_dep = declare_dependency(include_directories: include_directories('depinc'))\nsubdir('helper')\nsubdir('sub')\nimport('pkgconfig').generate(top, filebase: 'glu24', description: 'uninstalled fixture', version: '1.0')\n");
+    p.write("helper/meson.build", "helper = static_library('helper', 'helper.c', include_directories: include_directories('helperinc'), install: true)\n");
+    p.write("sub/meson.build", "top = static_library('top', 'top.c', include_directories: [root_inc, include_directories('localinc')], dependencies: inner_dep, link_with: helper, install: true)\n");
+    p.write("include/top.h", "int top(void);\n");
+    p.write("depinc/dep.h", "#define DEP 7\n");
+    p.write("sub/localinc/local.h", "#define LOCAL 3\n");
+    p.write("helper/helperinc/helper.h", "int helper(void);\n");
+    p.write("helper/helper.c", "int helper(void) { return 32; }\n");
+    p.write("sub/top.c", "#include \"dep.h\"\n#include \"local.h\"\nint helper(void); int top(void) { return helper()+DEP+LOCAL; }\n");
+    p.write("consumer.c", "#include \"top.h\"\n#include \"dep.h\"\n#include \"local.h\"\n#include \"helper.h\"\nint main(void) { return top()==42 && helper()==32 && DEP==7 && LOCAL==3 ? 0 : 1; }\n");
+    p.setup();
+    let installed = p.pc("glu24", false);
+    assert_eq!(installed, "prefix=/opt/glu24\nincludedir=${prefix}/include\nlibdir=${prefix}/lib\n\nName: top\nDescription: uninstalled fixture\nVersion: 1.0\nLibs: -L${libdir} -ltop -lhelper\nCflags: -I${includedir}\n");
+    let pc = p.pc("glu24", true);
+    let cflags = field(&pc, "Cflags: ");
+    assert_eq!(cflags, "-I${prefix}/include -I${srcdir}/include -I${prefix}/sub/localinc -I${srcdir}/sub/localinc -I${prefix}/depinc -I${srcdir}/depinc -I${prefix}/sub -I${srcdir}/sub -I${prefix}/helper/helperinc -I${srcdir}/helper/helperinc -I${prefix}/helper -I${srcdir}/helper");
+    let libs = field(&pc, "Libs: ");
+    assert_eq!(libs, "-L${prefix}/sub -ltop -L${prefix}/helper -lhelper");
+    build(&p.0);
+    // The exact emitted flags are resolved relative to the pc's directories
+    // and used by a real compiler; no additional pkg-config binary is needed
+    // for this regression on the hosted platform.
+    let args = cflags.split_whitespace().chain(libs.split_whitespace()).map(|arg| {
+        arg.replace("${prefix}", p.0.join("build").to_str().unwrap()).replace("${srcdir}", p.0.join("src").to_str().unwrap())
+    });
+    success(Command::new("cc").arg(p.0.join("src/consumer.c")).args(args).arg("-o").arg(p.0.join("consumer")).output().unwrap());
+    success(Command::new(p.0.join("consumer")).output().unwrap());
+}
+
+#[test]
+fn uninstalled_private_library_is_recorded_but_whole_library_is_not() {
+    let p = Project::new("private");
+    p.write("meson.build", "project('whole', 'c', version: '1.0')\nsubdir('hidden')\nsubdir('priv')\nsubdir('main')\nimport('pkgconfig').generate(top, filebase: 'whole', description: 'whole fixture', version: '1.0', libraries_private: priv)\n");
+    p.write("hidden/meson.build", "hidden = static_library('hidden', 'hidden.c', include_directories: include_directories('hinc'), implicit_include_directories: false, install: false)\n");
+    p.write("priv/meson.build", "priv = static_library('priv', 'priv.c', include_directories: include_directories('pinc'), install: true)\n");
+    p.write("main/meson.build", "top = static_library('top', 'main.c', include_directories: include_directories('minc'), link_whole: hidden, implicit_include_directories: false, install: true)\n");
+    for (dir, inc) in [("hidden", "hinc"), ("priv", "pinc"), ("main", "minc")] {
+        p.write(&format!("{dir}/{dir}.c"), &format!("int {dir}_value(void) {{ return 1; }}\n"));
+        p.write(&format!("{dir}/{inc}/header.h"), "\n");
+    }
+    p.setup();
+    let pc = p.pc("whole", true);
+    assert_eq!(field(&pc, "Cflags: "), "-I${prefix}/main/minc -I${srcdir}/main/minc -I${prefix}/main -I${srcdir}/main -I${prefix}/priv/pinc -I${srcdir}/priv/pinc -I${prefix}/priv -I${srcdir}/priv");
+    assert_eq!(field(&pc, "Libs: "), "-L${prefix}/main -ltop");
+    assert_eq!(field(&pc, "Libs.private: "), "-L${prefix}/priv -lpriv");
+    assert_eq!(p.pc("whole", false), "prefix=/opt/glu24\nincludedir=${prefix}/include\nlibdir=${prefix}/lib\n\nName: top\nDescription: whole fixture\nVersion: 1.0\nLibs: -L${libdir} -ltop\nLibs.private: -L${libdir} -lpriv\nCflags: -I${includedir}\n");
+}
+
+#[test]
+fn uninstalled_direct_dependency_preserves_relative_and_absolute_includes() {
+    let p = Project::new("direct");
+    let outside = p.0.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    p.write("include/header.h", "\n");
+    p.write("meson.build", &format!("project('direct', version: '1.0')\ninc = include_directories('include', '{}')\ndep = declare_dependency(include_directories: inc, compile_args: ['-DDIRECT'])\nimport('pkgconfig').generate(name: 'direct', filebase: 'direct', description: 'direct fixture', libraries: dep)\n", outside.display()));
+    p.setup();
+    let pc = p.pc("direct", true);
+    assert_eq!(field(&pc, "Cflags: "), format!("-I${{prefix}}/include -I${{srcdir}}/include -I{0} -I{0} -DDIRECT", outside.display()));
+    assert_eq!(field(&p.pc("direct", false), "Cflags: "), "-I${includedir} -DDIRECT");
+}

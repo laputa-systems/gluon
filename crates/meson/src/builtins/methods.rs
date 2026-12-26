@@ -3502,7 +3502,11 @@ fn compiler_find_library(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result
             return Ok(Object::Dependency(DependencyData::not_found(&name)));
         }
         let dirs = VM::get_arg_string_array(args, "dirs");
-        let result = crate::compilers::find_library(c, &name, &dirs);
+        let static_only = match VM::get_arg_value(args, "static") {
+            Some(Object::Bool(value)) => Some(*value),
+            _ => None,
+        };
+        let result = crate::compilers::find_library_with_mode(c, &name, &dirs, static_only);
         if result.is_none() {
             // Handle disabler: true kwarg
             if VM::get_arg_bool(args, "disabler", false) {

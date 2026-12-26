@@ -1915,6 +1915,54 @@ fn ninja_command(parts: &[String]) -> String {
         .replace('$', "$$")
 }
 
+/// Project the metadata for an explicitly declared custom target whose
+/// outputs the backend hosts in the top-level project's build tree.
+fn custom_target_introspection(
+    target: &CustomTarget,
+    source_root: &str,
+    build_root: &str,
+    install_plan: &crate::install::InstallPlan,
+) -> Result<deser_value::Value, String> {
+    let name = if target.name.is_empty() {
+        target.output.first().cloned().unwrap_or_default()
+    } else {
+        target.name.clone()
+    };
+    let id = if target.subdir.is_empty() {
+        format!("{name}@cus")
+    } else {
+        let hash = crate::file_hash::Algorithm::Sha256.digest(target.subdir.as_bytes())
+            .map_err(|error| format!("Cannot hash custom target subdirectory: {error}"))?;
+        format!("{}@@{name}@cus", &hash[..7])
+    };
+    let filenames = target.output.iter().map(|output| {
+        Path::new(build_root).join(&target.subdir).join(output).to_string_lossy().into_owned()
+    }).collect::<Vec<_>>();
+    let defined_in = Path::new(source_root).join(&target.subdir).join("meson.build")
+        .to_string_lossy().into_owned();
+    let mut record = deser_value::Map::new();
+    record.insert("name", name);
+    record.insert("id", id);
+    record.insert("type", "custom");
+    record.insert("defined_in", defined_in);
+    record.insert("filename", filenames.clone());
+    record.insert("build_by_default", target.build_by_default);
+    record.insert("installed", target.install);
+    if target.install {
+        // Preserve one slot per output. Selective installation may omit an
+        // output; a null reports the absent plan entry without discarding
+        // this target or unrelated introspection records.
+        let install_filenames = filenames.iter().map(|source| {
+            install_plan.files.iter().find(|file| file.kind == "target" && Path::new(&file.source) == Path::new(source))
+                .map_or_else(deser_value::Value::null, |file| {
+                    deser_value::Value::from(crate::install::installed_path(&install_plan.prefix, &file.destination))
+                })
+        }).collect::<Vec<_>>();
+        record.insert("install_filename", install_filenames);
+    }
+    Ok(deser_value::Value::from(record))
+}
+
 /// Write the introspection data files in the build directory
 pub fn write_introspection(
     build_root: &str,
@@ -1940,7 +1988,7 @@ pub fn write_introspection(
     .map_err(|e| format!("Cannot write introspection: {}", e))?;
 
     // intro-targets.json
-    let targets: Vec<deser_value::Value> = build_data
+    let mut targets: Vec<deser_value::Value> = build_data
         .targets
         .iter()
         .map(|t| {
@@ -1956,6 +2004,15 @@ pub fn write_introspection(
             })
         })
         .collect();
+    // Synthetic targets such as vcs_tag and subproject output placement have
+    // separate metadata/graph semantics. Do not invent their public identity.
+    for (index, target) in build_data.custom_targets.iter().enumerate() {
+        if let Some(source_root) = build_data.custom_target_definitions.get(&index)
+            && source_root == &install_plan.source_root
+        {
+            targets.push(custom_target_introspection(target, source_root, build_root, install_plan)?);
+        }
+    }
     std::fs::write(
         format!("{}/intro-targets.json", intro_dir),
         JSON_PRETTY.to_string(&deser_value::Value::from(targets)).unwrap(),
@@ -2033,6 +2090,33 @@ pub fn write_introspection(
 #[cfg(test)]
 mod assertion_tests {
     use super::*;
+
+    #[test]
+    fn custom_target_introspection_keeps_missing_install_slots() {
+        let target = CustomTarget {
+            name: "selective".into(), id: "custom_target:selective@".into(),
+            command: vec![], input: vec![], output: vec!["a".into(), "b".into()],
+            depends: vec![], depend_files: vec![], depfile: None,
+            capture: false, feed: false, install: true,
+            install_dir: vec!["share/two".into()], install_tag: vec![],
+            build_by_default: true, build_always_stale: false,
+            env: HashMap::new(), subdir: String::new(),
+        };
+        let plan = crate::install::InstallPlan {
+            source_root: "/source".into(), prefix: "/prefix".into(),
+            files: vec![crate::install::InstallFile {
+                source: "/build/b".into(), destination: "share/two/b".into(),
+                mode: None, kind: "target".into(), follow_symlinks: None,
+                install_rpath: None, build_rpaths: vec![],
+            }],
+            ..Default::default()
+        };
+        let record = custom_target_introspection(&target, "/source", "/build", &plan).unwrap();
+        let slots = record["install_filename"].as_seq().unwrap();
+        assert_eq!(slots.len(), 2);
+        assert!(slots[0].is_null());
+        assert_eq!(slots[1].as_str(), Some("/prefix/share/two/b"));
+    }
 
     #[test]
     fn cpp_stdlib_assertions_respect_compiler_predefines() {
