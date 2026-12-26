@@ -490,13 +490,14 @@ impl NinjaBackend {
 
         match target.target_type {
             TargetType::Executable => {
-                let link_rule = format!("{}_LINKER", self.link_language(build_data, target, &lang));
+                let link_language = self.link_language(build_data, target, &lang);
+                let link_rule = format!("{link_language}_LINKER");
                 let link_targets = self.collect_link_targets(build_data, target);
                 let custom_link_inputs = self.collect_custom_link_inputs(build_data, target);
                 let link_args = self.link_arguments(
                     target,
                     build_data,
-                    &lang,
+                    &link_language,
                     &link_targets,
                     &custom_link_inputs,
                 );
@@ -538,13 +539,14 @@ impl NinjaBackend {
                 writeln!(out).unwrap();
             }
             TargetType::SharedLibrary | TargetType::SharedModule => {
-                let link_rule = format!("{}_LINKER", self.link_language(build_data, target, &lang));
+                let link_language = self.link_language(build_data, target, &lang);
+                let link_rule = format!("{link_language}_LINKER");
                 let link_targets = self.collect_link_targets(build_data, target);
                 let custom_link_inputs = self.collect_custom_link_inputs(build_data, target);
                 let link_args = self.link_arguments(
                     target,
                     build_data,
-                    &lang,
+                    &link_language,
                     &link_targets,
                     &custom_link_inputs,
                 );
@@ -1266,12 +1268,17 @@ impl NinjaBackend {
         ))
     }
 
+    fn extracted_target<'a>(build_data: &'a BuildData, item: &ExtractedObjects) -> Option<&'a BuildTarget> {
+        build_data.targets.iter().find(|target| {
+            target.id == item.target.id && item.target.outputs.first() == Some(&target.output_name)
+        })
+    }
+
     fn extracted_objects(&self, build_data: &BuildData, extracted: &[ExtractedObjects]) -> Result<Vec<String>, String> {
         let mut objects = Vec::new();
         for item in extracted {
-            let target = build_data.targets.iter().find(|target| {
-                target.id == item.target.id && item.target.outputs.first() == Some(&target.output_name)
-            }).ok_or_else(|| format!("Unknown extracted object target: {}", item.target.id))?;
+            let target = Self::extracted_target(build_data, item)
+                .ok_or_else(|| format!("Unknown extracted object target: {}", item.target.id))?;
             if item.recursive {
                 if target.target_type == TargetType::StaticLibrary {
                     objects.extend(self.absorbed_whole_archive_objects(build_data, target)?);
@@ -1814,7 +1821,22 @@ impl NinjaBackend {
             .collect_link_targets(build_data, target)
             .iter()
             .any(|linked| self.detect_target_language(linked) == "cpp");
-        if links_cpp {
+        let extracts_cpp = target
+            .objects
+            .iter()
+            .filter_map(|item| Self::extracted_target(build_data, item))
+            .any(|producer| {
+                producer.sources.iter().any(|source| {
+                    // Only the immediate producer's own compiled sources contribute
+                    // languages. Recursive extraction can also supply nested objects,
+                    // which do not participate in this choice.
+                    !source.starts_with("<genout:")
+                        && built_object(source).is_none()
+                        && self.target_object_path(producer, source).is_some()
+                        && self.detect_file_language(self.object_source_name(source), "c") == "cpp"
+                })
+            });
+        if links_cpp || extracts_cpp {
             "cpp".to_string()
         } else {
             own.to_string()
