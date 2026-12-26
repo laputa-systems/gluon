@@ -9,6 +9,11 @@ mkdir -p "$scratch/bin" "$scratch/target/release" "$scratch/tests/upstream" \
   "$diff_dir/fixtures/meson" "$diff_dir/fixtures/ninja/one"
 cp "$root/tests/differential/"{run,references,symbols,test-symbols}.sh "$diff_dir/"
 cp "$root/tests/differential/normalize.py" "$diff_dir/"
+# This needs the real tools. Here it only has to run and be believed.
+for comparison in depfiles; do
+  printf 'import os, sys\nsys.exit("%s differ" if os.environ["FAULT"] == "%s" else 0)\n' \
+    "$comparison" "$comparison" >"$diff_dir/$comparison.py"
+done
 cp "$root/tests/upstream/PINS" "$scratch/tests/upstream/"
 export MESON_PIN NINJA_PIN
 MESON_PIN=$(awk -F= '$1 == "MESON_VERSION" { print $2 }' "$scratch/tests/upstream/PINS")
@@ -68,6 +73,7 @@ reject bytes 'artifact bytes differ for ./out'
 reject rebuild 'no-op ran a build edge'
 reject exit 'no-op exit ref=0 cand=7'
 reject build-exit 'build exit expected=0 ref=7 cand=7'
+reject depfiles 'depfiles differ'
 printf '7\n' >"$diff_dir/fixtures/ninja/one/build-exit"
 reject '' 'build exit expected=7 ref=0 cand=0'
 FAULT=build-exit bash "$diff_dir/run.sh" >"$scratch/control.log" 2>&1 || {

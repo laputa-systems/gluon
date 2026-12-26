@@ -1,5 +1,5 @@
 Prefix: GLU
-Next: 48
+Next: 53
 
 ### GLU-44 · P2 · run registered tests through meson test
 
@@ -64,15 +64,6 @@ Next: 48
 - **Fix with:** single-source-of-truth
 - **Effort:** S
 
-### GLU-34 · P3 · Ninja depfile parsing corrupts UTF-8 and escaped hashes
-
-- **Area:** Ninja dependency paths
-- **Where:** crates/state/src/depfile.rs (`unfold`, `strip_comment`)
-- **Problem:** Compile with cc -MMD and deps = gcc while including café.h or name#part.h. Both Gluon builds recompile on a warm invocation. Ninja 1.13.2 stays idle and recompiles after an actual edit. The parser converts UTF-8 a byte at a time and treats the escaped hash as a comment.
-- **Recommendation:** Preserve path bytes and consume Make depfile escapes before interpreting comments. Check a warm no-op and a header edit.
-- **Fix with:** reference-parity
-- **Effort:** M
-
 ### GLU-35 · P3 · Meson target introspection omits custom targets
 
 - **Area:** Meson introspection
@@ -136,3 +127,11 @@ Next: 48
 - **Fix with:** reference-parity
 - **Effort:** M
 
+### GLU-51 · P3 · a generated header known only from a depfile is not built first
+
+- **Area:** Ninja dependency discovery
+- **Where:** crates/ninja/src/build/plan.rs (`build_plan_with_producers`), crates/ninja/src/build/runner.rs (`load_discovered`)
+- **Problem:** Build `out` from an edge whose depfile names `gen.h`, generate `gen.h` from `src`, and declare no dependency between the two edges. After `out` and `gen.h` are built, edit `src` and build `out`. Ninja 1.13.2 adds recorded dependencies to the graph, so it runs both edges. Gluon plans from the manifest alone and reports no work, leaving `out` stale. An order-only input on `gen.h`, which Meson writes, avoids it.
+- **Recommendation:** Load recorded dependencies before planning so that their producers join the plan and its ordering, and report a cycle as Ninja does.
+- **Fix with:** reference-parity
+- **Effort:** M

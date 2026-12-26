@@ -14,7 +14,7 @@
 //! SIGINT, SIGTERM and SIGHUP stop the running commands, and the outputs they
 //! had changed are removed.
 
-use super::depfile;
+use super::depfile::{self, canonical_path};
 use super::deps_log::DepsLog;
 use super::dyndep;
 use super::command::{INTERRUPTED, exit_code};
@@ -24,11 +24,13 @@ use super::jobserver::{self, Slot};
 use super::log;
 use super::plan::{build_plan, build_plan_with_producers, resolve_targets};
 use crate::cli::Options;
-use crate::graph::{Edge, State};
+use crate::graph::{Edge, Rule, State};
 use crate::status::{Mode, Status};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::io::ErrorKind;
+use std::os::unix::ffi::OsStringExt;
 use std::sync::mpsc;
 use std::thread;
 use std::time::SystemTime;
@@ -217,7 +219,7 @@ fn producer_is_ready(
     }
     let plan = build_plan(state, &[path.to_string()])?;
     let mut phony_mtimes = HashMap::new();
-    let mut dirty = HashMap::new();
+    let mut dirty = HashSet::new();
     for index in plan {
         let mut edge = Cow::Borrowed(&state.edges[index]);
         if let Some(path) = edge.dyndep.as_deref() {
@@ -267,7 +269,7 @@ fn producer_is_ready(
             for output in edge.outputs.iter().chain(&edge.implicit_outputs) {
                 phony_mtimes.insert(output.clone(), if file_alias { mtime_of(output) } else { mtime });
                 if missing || (!file_alias && edge.inputs.is_empty() && edge.implicit_inputs.is_empty()) {
-                    dirty.insert(output.clone(), true);
+                    dirty.insert(output.clone());
                 }
             }
             continue;
@@ -284,10 +286,11 @@ fn producer_is_ready(
         {
             return Ok(false);
         }
-        mark_depfile_dirty(state, &edge, deps_log, &mut dirty);
+        let discovered = load_discovered(state, &edge, deps_log)?;
         if edge_needs_run(
             state,
             &edge,
+            discovered.inputs(&edge, deps_log),
             &dirty,
             &phony_mtimes,
             build_log,
@@ -450,7 +453,7 @@ fn schedule(
     //   - everything else starts clean and the dispatch-time
     //      check (combined with each completed edge's
     //     dirty-output update) decides whether downstream work fires.
-    let mut dirty: HashMap<String, bool> = HashMap::new();
+    let mut dirty: HashSet<String> = HashSet::new();
     let mut phony_mtimes = HashMap::new();
     for &edge_idx in plan.iter() {
         let edge = &edges[edge_idx];
@@ -458,14 +461,14 @@ fn schedule(
             && (!is_zero_input_phony(edge) || phony_output_missing(edge))
         {
             for o in edge.outputs.iter().chain(&edge.implicit_outputs) {
-                dirty.insert(o.clone(), true);
+                dirty.insert(o.clone());
             }
         }
     }
 
-    for &edge_idx in plan.iter() {
-        mark_depfile_dirty(state, &edges[edge_idx], &deps_log, &mut dirty);
-    }
+    let discovered = plan.iter()
+        .map(|&edge_idx| load_discovered(state, &edges[edge_idx], &deps_log))
+        .collect::<Result<Vec<_>, _>>()?;
 
     // Compare output times at dispatch, after the dyndep file has supplied
     // any restat binding and additional inputs for the edge.
@@ -481,7 +484,7 @@ fn schedule(
                 .get(out)
                 .is_some_and(|entry| entry.command_hash == new_hash)
             {
-                dirty.insert(out.clone(), true);
+                dirty.insert(out.clone());
             }
         }
     }
@@ -612,12 +615,12 @@ fn schedule(
                         .inputs
                         .iter()
                         .chain(&edge.implicit_inputs)
-                        .any(|input| dirty.get(input) == Some(&true));
+                        .any(|input| dirty.contains(input));
                     for output in edge.outputs.iter().chain(&edge.implicit_outputs) {
                         let mtime = if is_zero_input_phony(&edge) { mtime_of(output) } else { newest_input };
                         phony_mtimes.insert(output.clone(), mtime);
                         if input_dirty {
-                            dirty.insert(output.clone(), true);
+                            dirty.insert(output.clone());
                         }
                     }
                     // Phony "completes" instantly; mark done inline so we
@@ -628,7 +631,7 @@ fn schedule(
                     continue;
                 }
                 let restat = rule_has_restat(state, &edge);
-                let needs = edge_needs_run(state, &edge, &dirty, &phony_mtimes, &prev_log, restat);
+                let needs = edge_needs_run(state, &edge, discovered[slot].inputs(&edge, &deps_log), &dirty, &phony_mtimes, &prev_log, restat);
                 if !needs || opts.dry_run {
                     if needs {
                         let (_, shown) = describe_command(state, &edge, opts)?;
@@ -636,7 +639,11 @@ fn schedule(
                     }
                     started[slot] = true;
                     for o in edge.outputs.iter().chain(&edge.implicit_outputs) {
-                        dirty.insert(o.clone(), needs);
+                        if needs {
+                            dirty.insert(o.clone());
+                        } else {
+                            dirty.remove(o);
+                        }
                     }
                     dyndep_producer_completed_inline |= pending_dyndep_producers.contains(&edge_idx);
                     complete_slot(slot, &dependents, &mut done, &mut remaining);
@@ -674,7 +681,7 @@ fn schedule(
                         .iter()
                         .chain(&edge.implicit_inputs)
                         .chain(&edge.order_only_inputs)
-                        .filter(|i| *dirty.get(i.as_str()).unwrap_or(&false))
+                        .filter(|i| dirty.contains(i.as_str()))
                         .filter(|i| seen.insert((*i).clone()))
                         .map(|i| format!("ninja explain: {i} is dirty"))
                         .collect()
@@ -796,7 +803,11 @@ fn schedule(
                 !edge_run.restat || output.mtime.is_none() || mtime_of(&output.path) != output.mtime
             });
             for output in &edge_run.outputs {
-                dirty.insert(output.path.clone(), outputs_dirty);
+                if outputs_dirty {
+                    dirty.insert(output.path.clone());
+                } else {
+                    dirty.remove(&output.path);
+                }
             }
             // Print any captured explain lines just before the
             // corresponding `[N/T]` status line. Doing it here keeps the
@@ -947,27 +958,46 @@ fn complete_slot(slot: usize, dependents: &[Vec<usize>], done: &mut [bool], rema
 /// Decide whether the edge still needs to run *right now*. An edge
 /// needs to run if any of its outputs is missing on disk, any of its
 /// outputs has been flagged dirty, or any of its inputs is currently
-/// flagged dirty.
+/// flagged dirty. Inputs its depfile reported count like declared ones.
 fn edge_needs_run(
     state: &State,
     edge: &Edge,
-    dirty: &HashMap<String, bool>,
+    discovered: Option<&[OsString]>,
+    dirty: &HashSet<String>,
     phony_mtimes: &HashMap<String, Option<SystemTime>>,
     previous_log: &log::BuildLog,
     restat: bool,
 ) -> bool {
+    let Some(discovered) = discovered else {
+        return true;
+    };
     if edge
         .inputs
         .iter()
         .chain(&edge.implicit_inputs)
-        .any(|input| dirty.get(input) == Some(&true))
+        .any(|input| dirty.contains(input))
     {
         return true;
+    }
+    let mut newest_discovered = None;
+    for input in discovered {
+        if !dirty.is_empty() && input.to_str().is_some_and(|path| dirty.contains(path)) {
+            return true;
+        }
+        let mtime = match mtime_of(input) {
+            Some(mtime) => Some(mtime),
+            // A phony input need not exist: it is as new as its own inputs.
+            None => match input.to_str().and_then(|path| phony_mtimes.get(path)) {
+                Some(mtime) => *mtime,
+                None => return true,
+            },
+        };
+        newest_discovered = newest_discovered.max(mtime);
     }
     let mut newest_input = None;
     let check_observed_mtime = !restat && !is_generator(state, edge);
     for o in edge.outputs.iter().chain(&edge.implicit_outputs) {
-        if dirty.get(o) == Some(&true) {
+        if dirty.contains(o) {
             return true;
         }
         let Some(observed) = mtime_of(o) else {
@@ -984,7 +1014,7 @@ fn edge_needs_run(
             observed_ns
         };
         let input_mtime = *newest_input
-            .get_or_insert_with(|| log::mtime_to_ns(newest_input_mtime(edge, phony_mtimes)));
+            .get_or_insert_with(|| log::mtime_to_ns(newest_input_mtime(edge, phony_mtimes).max(newest_discovered)));
         if output_mtime < input_mtime {
             return true;
         }
@@ -1017,88 +1047,118 @@ fn newest_input_mtime(
         .max()
 }
 
-fn mark_depfile_dirty(
-    state: &State,
-    edge: &Edge,
-    deps_log: &DepsLog,
-    dirty: &mut HashMap<String, bool>,
-) {
-    let Some(rule) = state.rules.get(&edge.rule) else {
-        return;
-    };
-    let uses_deps_cache = matches!(
-        lookup_either(edge, rule, "deps").as_deref(),
-        Some("gcc") | Some("msvc")
-    );
-    let Some(path) = edge_binding(state, edge, rule, "depfile").filter(|path| !path.is_empty()) else {
-        return;
-    };
-    let pending_depfile = uses_deps_cache && std::path::Path::new(&path).exists();
-    let text = (!uses_deps_cache).then(|| std::fs::read_to_string(&path).ok()).flatten();
-    if uses_deps_cache
-        && let Some(out) = edge.outputs.first()
-        && (pending_depfile || !deps_log.records.get(out).is_some_and(|record| {
-            log::mtime_to_ns(mtime_of(out)) <= u128::from(record.mtime_ns)
-        }))
-    {
-        dirty.insert(out.clone(), true);
-    }
-    let parsed = text.as_deref().map(depfile::parse);
-    for out in edge.outputs.iter().chain(&edge.implicit_outputs) {
-        let deps = parsed
-            .as_ref()
-            .and_then(|depfile| depfile.targets.get(out))
-            .map(Vec::as_slice)
-            .or_else(|| {
-                if uses_deps_cache {
-                    deps_log.records.get(out).map(|record| record.deps.as_slice())
-                } else {
-                    None
-                }
-            });
-        if let Some(deps) = deps {
-            let output_mtime = mtime_of(out);
-            if deps.iter().any(|dep| match (mtime_of(dep), output_mtime) {
-                (Some(input), Some(output)) => input > output,
-                _ => true,
-            }) {
-                dirty.insert(out.clone(), true);
+/// The inputs an edge's last run reported through its depfile.
+enum Discovered {
+    /// The edge has no depfile.
+    None,
+    /// The record is missing or stale, so only running the edge can tell.
+    Unknown,
+    /// Read from a depfile that stays on disk between builds.
+    Depfile(Vec<OsString>),
+    /// Held by the deps log under the edge's first output.
+    Logged,
+}
+
+impl Discovered {
+    /// `None` when the inputs are unknown.
+    fn inputs<'a>(&'a self, edge: &Edge, deps_log: &'a DepsLog) -> Option<&'a [OsString]> {
+        match self {
+            Self::None => Some(&[]),
+            Self::Unknown => None,
+            Self::Depfile(inputs) => Some(inputs),
+            Self::Logged => {
+                deps_log.records.get(first_output(edge)?).map(|record| record.deps.as_slice())
             }
         }
     }
 }
 
+fn load_discovered(state: &State, edge: &Edge, deps_log: &DepsLog) -> Result<Discovered, String> {
+    let (Some(rule), Some(out)) = (state.rules.get(&edge.rule), first_output(edge)) else {
+        return Ok(Discovered::None);
+    };
+    let Some(path) = edge_binding(state, edge, rule, "depfile").filter(|path| !path.is_empty()) else {
+        return Ok(Discovered::None);
+    };
+    if uses_deps_log(edge, rule) {
+        // Ninja removes the depfile once it is recorded. One that still has
+        // content was left by a run that could not record it.
+        let pending = std::fs::metadata(&path).is_ok_and(|depfile| depfile.len() > 0);
+        let current = deps_log.records.get(out)
+            .is_some_and(|record| log::mtime_to_ns(mtime_of(out)) <= u128::from(record.mtime_ns));
+        return Ok(if current && !pending { Discovered::Logged } else { Discovered::Unknown });
+    }
+    let Some(content) = read_depfile(&path)? else {
+        return Ok(Discovered::Unknown);
+    };
+    let error = |reason: &str| Err(format!("error: {path}: {reason}"));
+    let parsed = match depfile::parse(&content) {
+        Ok(parsed) => parsed,
+        Err(reason) => return error(&reason.to_string()),
+    };
+    let mut targets = parsed.outs.into_iter();
+    let Some(primary) = targets.next() else {
+        return error("no outputs declared");
+    };
+    if canonical_path(primary) != canonical_path(out.as_bytes().into()) {
+        return Ok(Discovered::Unknown);
+    }
+    if let Some(unknown) = targets.find(|target| {
+        !edge.outputs.iter().chain(&edge.implicit_outputs).any(|output| output.as_bytes() == &**target)
+    }) {
+        let unknown = String::from_utf8_lossy(&unknown);
+        return error(&format!("depfile mentions '{unknown}' as an output, but no such output was declared"));
+    }
+    Ok(Discovered::Depfile(dependency_paths(parsed.ins)))
+}
+
+fn first_output(edge: &Edge) -> Option<&String> {
+    edge.outputs.iter().chain(&edge.implicit_outputs).next()
+}
+
+/// Read a depfile, or `None` if it is missing or empty: Ninja treats both as
+/// a command that reported nothing.
+fn read_depfile(path: &str) -> Result<Option<Vec<u8>>, String> {
+    match std::fs::read(path) {
+        Ok(content) => Ok(Some(content).filter(|content| !content.is_empty())),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("reading depfile '{path}': {error}")),
+    }
+}
+
+fn dependency_paths(paths: Vec<Cow<'_, [u8]>>) -> Vec<OsString> {
+    paths.into_iter().map(|path| OsString::from_vec(canonical_path(path).into_owned())).collect()
+}
+
+fn uses_deps_log(edge: &Edge, rule: &Rule) -> bool {
+    matches!(lookup_either(edge, rule, "deps").as_deref(), Some("gcc") | Some("msvc"))
+}
+
 fn record_cached_deps(state: &State, edge: &Edge, deps_log: &mut DepsLog) -> Result<(), String> {
     let Some(rule) = state.rules.get(&edge.rule) else { return Ok(()); };
-    if !matches!(lookup_either(edge, rule, "deps").as_deref(), Some("gcc") | Some("msvc")) {
+    if !uses_deps_log(edge, rule) {
         return Ok(());
     }
     let Some(path) = edge_binding(state, edge, rule, "depfile").filter(|path| !path.is_empty()) else {
         return Ok(());
     };
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        // Ninja reads a depfile the command did not write as an empty one and
-        // records no dependencies, so the edge is clean on the next run.
-        Err(error) if error.kind() == ErrorKind::NotFound => {
-            for out in edge.outputs.iter().chain(&edge.implicit_outputs) {
-                let mtime_ns = log::mtime_to_ns(mtime_of(out)) as u64;
-                deps_log.record(out, mtime_ns, &[])
-                    .map_err(|error| format!("writing .ninja_deps for '{out}': {error}"))?;
-            }
-            return Ok(());
+    let content = read_depfile(&path)?;
+    let deps = match &content {
+        Some(content) => {
+            let parsed = depfile::parse(content).map_err(|reason| format!("error: {path}: {reason}"))?;
+            dependency_paths(parsed.ins)
         }
-        Err(error) => return Err(format!("reading depfile '{path}': {error}")),
+        None => Vec::new(),
     };
-    let parsed = depfile::parse(&text);
     for out in edge.outputs.iter().chain(&edge.implicit_outputs) {
-        if let Some(deps) = parsed.targets.get(out) {
-            let mtime_ns = log::mtime_to_ns(mtime_of(out)) as u64;
-            deps_log.record(out, mtime_ns, deps)
-                .map_err(|error| format!("writing .ninja_deps for '{out}': {error}"))?;
-        }
+        let mtime_ns = log::mtime_to_ns(mtime_of(out)) as u64;
+        deps_log.record(out, mtime_ns, &deps)
+            .map_err(|error| format!("writing .ninja_deps for '{out}': {error}"))?;
     }
-    std::fs::remove_file(&path).map_err(|error| format!("removing depfile '{path}': {error}"))
+    if content.is_some() {
+        std::fs::remove_file(&path).map_err(|error| format!("removing depfile '{path}': {error}"))?;
+    }
+    Ok(())
 }
 
 fn rule_has_restat(state: &State, edge: &Edge) -> bool {
@@ -1138,7 +1198,7 @@ fn is_console_edge(state: &State, edge: &Edge) -> bool {
     pool_for_edge(state, edge).as_deref() == Some("console")
 }
 
-fn mtime_of(path: &str) -> Option<SystemTime> {
+fn mtime_of(path: impl AsRef<std::path::Path>) -> Option<SystemTime> {
     std::fs::metadata(path).ok().and_then(|m| m.modified().ok())
 }
 

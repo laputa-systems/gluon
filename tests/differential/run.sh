@@ -398,6 +398,8 @@ for d in $ninja_dirs; do
   fi
 done
 
+python3 "$DIFF_DIR/depfiles.py" "$ref_ninja" "$GLUON_NINJA" || overall=1
+
 # ledgered ids must correspond to known fixtures
 if [ -f "$LEDGER" ]; then
   while IFS= read -r line; do
