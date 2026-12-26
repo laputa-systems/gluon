@@ -835,3 +835,34 @@ fn included_files_are_found_from_the_directory_of_the_build() {
     assert_eq!(run(&dir, &[]).status.code(), Some(1));
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_manifest_that_contradicts_itself_is_refused() {
+    let dir = scratch("manifest-conflicts");
+    let rule = "rule copy\n  command = cp $in $out\n";
+    fs::write(dir.join("one"), "one\n").unwrap();
+    fs::write(dir.join("two"), "two\n").unwrap();
+    for (rest, line, message) in [
+        ("build out: copy one\nbuild out: copy two\n", 4, "multiple rules generate out"),
+        ("build out: copy one\nbuild other | ./out: copy two\n", 4, "multiple rules generate out"),
+        ("build out ./out: copy one\n", 3, "out is defined as an output multiple times"),
+        ("rule copy\n  command = cat $in $in > $out\nbuild out: copy one\n", 3, "duplicate rule 'copy'"),
+        ("pool link\n  depth = 1\npool link\n  depth = 9\nbuild out: copy one\n", 5, "duplicate pool 'link'"),
+        ("build out: copy one\n  pool = lnik\n", 3, "unknown pool name 'lnik'"),
+        ("rule empty\n  description = none\nbuild out: empty one\n", 3, "rule 'empty' has no command"),
+    ] {
+        fs::write(dir.join("build.ninja"), format!("{rule}{rest}")).unwrap();
+        let result = run(&dir, &[]);
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        let text = format!("{}{}", String::from_utf8_lossy(&result.stdout), String::from_utf8_lossy(&result.stderr));
+        assert!(text.contains(message) && text.contains(&format!("line {line}:")), "{text}");
+        assert!(!dir.join("out").exists(), "{message}");
+    }
+    // A subninja has its own rules.
+    fs::write(dir.join("sub.ninja"), "rule copy\n  command = cat $in $in > $out\nbuild sub: copy one\n").unwrap();
+    fs::write(dir.join("build.ninja"), format!("{rule}subninja sub.ninja\nbuild out: copy one\n")).unwrap();
+    build(&dir, &[]);
+    assert_eq!(fs::read_to_string(dir.join("sub")).unwrap(), "one\none\n");
+    assert_eq!(fs::read_to_string(dir.join("out")).unwrap(), "one\n");
+    fs::remove_dir_all(dir).unwrap();
+}

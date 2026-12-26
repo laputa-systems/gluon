@@ -93,9 +93,7 @@ fn parse_into(
             .try_simple_build(scope)
             .map_err(|e| with_line(line_no, &e))?
         {
-            let idx = state.edges.len();
-            state.producers.insert(edge.outputs[0].clone(), idx);
-            state.edges.push(edge);
+            add_edge(state, edge).map_err(|e| with_line(line_no, &e))?;
             continue;
         }
         let word = p.word();
@@ -103,6 +101,10 @@ fn parse_into(
             "rule" => {
                 let r = p.parse_rule().map_err(|e| with_line(line_no, &e))?;
                 let key = scope.rule_key(&r.name);
+                // A subninja may define a rule of its own with a known name.
+                if r.name == "phony" || scope.rules.get(&r.name) == Some(&key) {
+                    return Err(with_line(line_no, &format!("duplicate rule '{}'", r.name)));
+                }
                 scope.rules.insert(r.name.clone(), key.clone());
                 state.rules.insert(key, r);
             }
@@ -110,14 +112,7 @@ fn parse_into(
                 let edge = p
                     .parse_build(&*state, scope)
                     .map_err(|e| with_line(line_no, &e))?;
-                let idx = state.edges.len();
-                for o in &edge.outputs {
-                    state.producers.insert(o.clone(), idx);
-                }
-                for o in &edge.implicit_outputs {
-                    state.producers.insert(o.clone(), idx);
-                }
-                state.edges.push(edge);
+                add_edge(state, edge).map_err(|e| with_line(line_no, &e))?;
             }
             "default" => {
                 let mut targets = Vec::new();
@@ -152,10 +147,9 @@ fn parse_into(
                         depth = value.parse().ok();
                     }
                 }
-                if !pool_name.is_empty()
-                    && let Some(d) = depth
-                {
-                    state.pools.insert(pool_name, d);
+                let depth = depth.ok_or_else(|| with_line(line_no, &format!("pool '{pool_name}' needs a depth")))?;
+                if pool_name == "console" || state.pools.insert(pool_name.clone(), depth).is_some() {
+                    return Err(with_line(line_no, &format!("duplicate pool '{pool_name}'")));
                 }
             }
             kw @ ("include" | "subninja") => {
@@ -200,6 +194,20 @@ fn parse_into(
             }
         }
     }
+    Ok(())
+}
+
+/// Add an edge, unless one of its outputs is made already.
+fn add_edge(state: &mut State, edge: Edge) -> Result<(), String> {
+    let index = state.edges.len();
+    for output in edge.outputs.iter().chain(&edge.implicit_outputs) {
+        match state.producers.insert(output.clone(), index) {
+            None => {}
+            Some(other) if other == index => return Err(format!("{output} is defined as an output multiple times")),
+            Some(_) => return Err(format!("multiple rules generate {output}")),
+        }
+    }
+    state.edges.push(edge);
     Ok(())
 }
 
@@ -542,6 +550,12 @@ impl<'a> Parser<'a> {
             self.bump();
             bindings.insert(key, self.read_value());
         }
+        if !bindings.contains_key("command") {
+            return Err(format!("rule '{name}' has no command"));
+        }
+        if bindings.contains_key("rspfile") != bindings.contains_key("rspfile_content") {
+            return Err("rspfile and rspfile_content need to be both specified".into());
+        }
         Ok(Rule { name, bindings })
     }
 
@@ -662,6 +676,18 @@ impl<'a> Parser<'a> {
                 rule_obj.map(|r| &r.bindings),
             ))
         });
+        let pool = bindings
+            .get("pool")
+            .cloned()
+            .or_else(|| rule_obj.and_then(|rule| rule.bindings.get("pool").cloned()))
+            .map(|pool| expand_simple(&pool, &scope.bindings, Some(&bindings), rule_obj.map(|rule| &rule.bindings)));
+        if let Some(pool) = pool
+            && !pool.is_empty()
+            && pool != "console"
+            && !state.pools.contains_key(&pool)
+        {
+            return Err(format!("unknown pool name '{pool}'"));
+        }
         Ok(Edge {
             rule: rule_key,
             outputs: expand_all(outputs),
