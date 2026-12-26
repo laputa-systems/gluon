@@ -1,16 +1,6 @@
 Prefix: GLU
 Next: 68
 
-### GLU-62 · P1 · add_languages() does not write the language's compile rule
-
-- **Area:** meson
-- **Where:** `crates/meson/src/builtins/functions.rs` (`builtin_add_languages`), `crates/meson/src/backend.rs` (`write_rules`)
-- **Problem:** The backend writes rules for the languages in `project()` only. A project that adds C++ later stops at setup with `unknown build rule 'cpp_COMPILER'`, as wayland 1.22.0 does when its tests are on.
-- **Recommendation:** Record the added language in the project.
-- **Acceptance:** wayland builds with its tests, and a differential fixture adds a language after `project()`.
-- **Fix with:** reference-parity
-- **Effort:** S
-
 ### GLU-58 · P2 · No check in this repository builds real projects
 
 - **Area:** tests
