@@ -425,6 +425,7 @@ pub struct ConfigureFile {
     pub encoding: String,
     pub install: bool,
     pub install_dir: Option<String>,
+    pub install_mode: Option<Vec<String>>,
     pub install_tag: Option<String>,
     pub capture: bool,
     pub depfile: Option<String>,
