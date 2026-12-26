@@ -3494,6 +3494,7 @@ fn builtin_subdir(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
     vm.build_data.record_definition_file(subdir_build.clone());
 
     vm.current_subdir = new_subdir;
+    create_build_subdir(vm)?;
 
     // Parse and execute
     let mut lexer = crate::lexer::Lexer::new(&source);
@@ -3519,6 +3520,14 @@ fn builtin_subdir(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
     // Restore
     vm.current_subdir = old_subdir;
     Ok(Object::None)
+}
+
+/// Creates the current directory in the build tree, as Meson does when it enters one. An
+/// `include_directories()` entry adds its build directory to the compile commands only where that
+/// exists, so without this a first setup leaves out the directories of generated headers.
+fn create_build_subdir(vm: &VM) -> Result<(), String> {
+    let dir = Path::new(&vm.build_root).join(&vm.current_subdir);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Cannot create {}: {e}", dir.display()))
 }
 
 /// The `wrap_mode` builtin option (`default` unless the user set it).
@@ -3735,6 +3744,7 @@ fn builtin_subproject(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
         .unwrap_or(&subproject_path)
         .to_string();
     vm.current_subdir = vm.project_subdir.clone();
+    create_build_subdir(vm)?;
     vm.variables = HashMap::new();
     vm.is_subproject = true;
 
