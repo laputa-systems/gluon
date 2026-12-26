@@ -4,6 +4,7 @@
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 struct Project {
@@ -12,8 +13,11 @@ struct Project {
 
 impl Project {
     fn new(files: &[(&str, &[u8])]) -> Self {
+        // Parallel tests can read the same clock value, so count too.
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let dir = std::env::temp_dir().join(format!("gluon-options-{}-{nonce}", std::process::id()));
+        let count = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("gluon-options-{}-{nonce}-{count}", std::process::id()));
         for (path, contents) in files {
             let path = dir.join(path);
             fs::create_dir_all(path.parent().unwrap()).unwrap();

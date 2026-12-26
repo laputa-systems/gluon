@@ -320,6 +320,7 @@ fn logfile_name(options: &TestOptions, plan: &TestPlan) -> String {
 /// One execution of a test.
 struct Run {
     title: String,
+    project: String,
     /// `None` for a cross-built program that this machine can't run.
     argv: Option<Vec<OsString>>,
     /// An argument that the logs leave out, as Meson's do.
@@ -417,6 +418,7 @@ fn prepare(
     let timeout = test.timeout as f64 * multiplier.unwrap_or(1.0);
     Ok(Run {
         title: title(test),
+        project: test.project.clone(),
         argv: (test.machine != Machine::Foreign).then_some(argv),
         gtest_output,
         env,

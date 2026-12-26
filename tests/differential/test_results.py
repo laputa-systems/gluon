@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Print the results in a build directory's testlog.json for comparison.
+"""Print the results in a build directory's test logs for comparison.
 
 Keeps the tests that ran, their results, exit statuses, commands and output.
 Drops times, the environment and the order in which parallel tests finished.
@@ -7,6 +7,7 @@ Drops times, the environment and the order in which parallel tests finished.
 import json
 import pathlib
 import sys
+import xml.etree.ElementTree as et
 
 build = pathlib.Path(sys.argv[1])
 log = build / 'meson-logs' / (sys.argv[2] + '.json')
@@ -39,3 +40,19 @@ for line in log.read_text(encoding='utf-8').splitlines():
         'stderr': stderr,
     }, indent=1)))
 print('\n'.join(sorted(entries)))
+
+
+# The JUnit log: suites, cases and failure counts, without times or output,
+# which the JSON comparison above already covers.
+junit = build / 'meson-logs' / (sys.argv[2] + '.junit.xml')
+if not junit.exists():
+    print('no junit log')
+else:
+    root = et.parse(junit).getroot()
+    print('junit', root.tag, root.get('tests'), root.get('errors'), root.get('failures'))
+    for suite in sorted(root.iter('testsuite'), key=lambda suite: suite.get('name')):
+        print('suite', suite.get('name'), suite.get('tests'), suite.get('errors'),
+              suite.get('failures'), suite.get('skipped'))
+        for case in sorted(suite.iter('testcase'), key=lambda case: (case.get('classname'), case.get('name'))):
+            outcome = [child.tag for child in case if child.tag != 'system-out' and child.tag != 'system-err']
+            print('case', case.get('classname'), case.get('name'), outcome)
