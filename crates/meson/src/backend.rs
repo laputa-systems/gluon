@@ -135,8 +135,15 @@ impl NinjaBackend {
         project: &ProjectInfo,
         build_data: &BuildData,
     ) -> Result<(), String> {
+        // A successful add_languages() (including one in a subproject)
+        // registers its compiler in the build-wide roster. Keep the declared
+        // project languages too, for existing rule selection.
+        let has_language = |language: &str| {
+            project.languages.iter().any(|l| l == language)
+                || build_data.compilers.contains_key(language)
+        };
         // C compiler rule
-        if project.languages.iter().any(|l| l == "c" || l == "objc") {
+        if has_language("c") || has_language("objc") {
             writeln!(out, "rule c_COMPILER").unwrap();
             writeln!(
                 out,
@@ -154,7 +161,7 @@ impl NinjaBackend {
             .targets
             .iter()
             .any(|t| t.sources.iter().any(|s| s.ends_with(".m") || s.ends_with(".mm")));
-        if project.languages.iter().any(|l| l == "objc") || has_objc_sources {
+        if has_language("objc") || has_objc_sources {
             writeln!(out, "rule objc_COMPILER").unwrap();
             writeln!(
                 out,
@@ -179,11 +186,7 @@ impl NinjaBackend {
         }
 
         // C++ compiler rule
-        if project
-            .languages
-            .iter()
-            .any(|l| l == "cpp" || l == "c++" || l == "objcpp")
-        {
+        if has_language("cpp") || has_language("c++") || has_language("objcpp") {
             writeln!(out, "rule cpp_COMPILER").unwrap();
             writeln!(
                 out,
@@ -198,7 +201,7 @@ impl NinjaBackend {
         }
 
         // Rust compiler rule
-        if project.languages.iter().any(|l| l == "rust") {
+        if has_language("rust") {
             writeln!(out, "rule rust_COMPILER").unwrap();
             writeln!(
                 out,
@@ -212,7 +215,7 @@ impl NinjaBackend {
         }
 
         // Fortran compiler rule
-        if project.languages.iter().any(|l| l == "fortran") {
+        if has_language("fortran") {
             writeln!(out, "rule fortran_COMPILER").unwrap();
             writeln!(out, "  command = gfortran $ARGS -o $out -c $in").unwrap();
             writeln!(out, "  description = Compiling Fortran object $out").unwrap();
@@ -220,7 +223,7 @@ impl NinjaBackend {
         }
 
         // D compiler rule
-        if project.languages.iter().any(|l| l == "d") {
+        if has_language("d") {
             writeln!(out, "rule d_COMPILER").unwrap();
             writeln!(out, "  command = ldc2 $ARGS -of=$out -c $in").unwrap();
             writeln!(out, "  description = Compiling D object $out").unwrap();
@@ -228,7 +231,7 @@ impl NinjaBackend {
         }
 
         // Vala compiler rule
-        if project.languages.iter().any(|l| l == "vala") {
+        if has_language("vala") {
             writeln!(out, "rule vala_COMPILER").unwrap();
             writeln!(out, "  command = valac $ARGS -C $in").unwrap();
             writeln!(out, "  description = Compiling Vala source $out").unwrap();

@@ -1,0 +1,7 @@
+project('late-languages')
+assert(add_languages('c', required: true))
+assert(add_languages(['cpp'], required: true))
+assert(add_languages('cpp', required: false))
+test('c', executable('c-program', 'main.c'))
+test('cpp', executable('cpp-program', 'main.cpp'))
+subproject('child')
