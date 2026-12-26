@@ -256,6 +256,8 @@ pub struct DependencyData {
     pub link_whole: Vec<Object>,
     pub sources: Vec<String>,
     pub include_dirs: Vec<String>,
+    /// Uninstalled pkg-config paths when they differ from compiler paths.
+    pub pkgconfig_include_dirs: Option<Vec<String>>,
     pub dependencies: Vec<Object>,
     pub variables: HashMap<String, String>,
     pub version_reqs: Vec<String>,
@@ -278,6 +280,7 @@ impl DependencyData {
             link_whole: Vec::new(),
             sources: Vec::new(),
             include_dirs: Vec::new(),
+            pkgconfig_include_dirs: None,
             dependencies: Vec::new(),
             variables: HashMap::new(),
             version_reqs: Vec::new(),
@@ -389,6 +392,8 @@ impl Default for EnvData {
 #[derive(Debug, Clone)]
 pub struct IncludeDirsData {
     pub dirs: Vec<String>,
+    /// Producer-relative paths for private build directories only.
+    pub pkgconfig_dirs: Option<Vec<String>>,
     pub is_system: bool,
 }
 

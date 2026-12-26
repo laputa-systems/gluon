@@ -73,6 +73,7 @@ fn simd_check(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, St
                     objects: Vec::new(),
                     dependencies: Vec::new(),
                     include_dirs: Vec::new(),
+                    pkgconfig_include_dirs: None,
                     link_with: Vec::new(),
                     link_whole: Vec::new(),
                     link_args: Vec::new(),

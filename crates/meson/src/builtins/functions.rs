@@ -748,7 +748,8 @@ fn build_target_common(
     let build_rpath = VM::get_arg_str(args, "build_rpath", usize::MAX)
         .unwrap_or("")
         .to_string();
-    let include_dirs = target_include_dirs(vm, VM::get_arg_value(args, "include_directories"))?;
+    let (include_dirs, pkgconfig_include_dirs) =
+        target_include_dirs(vm, VM::get_arg_value(args, "include_directories"))?;
     let include_dirs: Vec<String> = include_dirs
         .into_iter()
         .map(|dir| normalize_subdir_path(&dir))
@@ -913,6 +914,9 @@ fn build_target_common(
         objects,
         dependencies,
         include_dirs,
+        pkgconfig_include_dirs: pkgconfig_include_dirs.map(|dirs| {
+            dirs.into_iter().map(|dir| normalize_subdir_path(&dir)).collect()
+        }),
         link_with,
         link_whole,
         link_args,
@@ -1061,16 +1065,35 @@ fn normalize_subdir_path(path: &str) -> String {
     parts.join("/")
 }
 
-fn target_include_dirs(vm: &VM, value: Option<&Object>) -> Result<Vec<String>, String> {
+fn target_include_dirs(
+    vm: &VM,
+    value: Option<&Object>,
+) -> Result<(Vec<String>, Option<Vec<String>>), String> {
     let mut items = Vec::new();
     if let Some(value) = value {
         flatten_objects(value, &mut items);
     }
     let mut dirs = Vec::new();
+    let mut pkgconfig_dirs: Option<Vec<String>> = None;
     for item in items {
         match item {
-            Object::IncludeDirs(d) => dirs.extend(d.dirs.clone()),
-            Object::String(s) => dirs.push(join_subdir(&vm.current_subdir, &s)),
+            Object::IncludeDirs(d) => {
+                if let Some(paths) = &d.pkgconfig_dirs {
+                    pkgconfig_dirs
+                        .get_or_insert_with(|| dirs.clone())
+                        .extend(paths.iter().cloned());
+                } else if let Some(paths) = &mut pkgconfig_dirs {
+                    paths.extend(d.dirs.iter().cloned());
+                }
+                dirs.extend(d.dirs.clone());
+            }
+            Object::String(s) => {
+                let dir = join_subdir(&vm.current_subdir, &s);
+                if let Some(paths) = &mut pkgconfig_dirs {
+                    paths.push(dir.clone());
+                }
+                dirs.push(dir);
+            }
             other => {
                 return Err(format!(
                     "include_directories takes strings or include_directories objects, not {}",
@@ -1079,7 +1102,7 @@ fn target_include_dirs(vm: &VM, value: Option<&Object>) -> Result<Vec<String>, S
             }
         }
     }
-    Ok(dirs)
+    Ok((dirs, pkgconfig_dirs))
 }
 
 fn is_compilable_source(path: &str) -> bool {
@@ -1858,7 +1881,8 @@ fn builtin_declare_dependency(vm: &mut VM, args: &[CallArg]) -> Result<Object, S
     if let Some(value) = VM::get_arg_value(args, "link_whole") {
         flatten_objects(&value, &mut link_whole);
     }
-    let include_dirs = target_include_dirs(vm, VM::get_arg_value(args, "include_directories"))?;
+    let (include_dirs, pkgconfig_include_dirs) =
+        target_include_dirs(vm, VM::get_arg_value(args, "include_directories"))?;
 
     let version = VM::get_arg_str(args, "version", usize::MAX)
         .map(|s| s.to_string())
@@ -1917,6 +1941,7 @@ fn builtin_declare_dependency(vm: &mut VM, args: &[CallArg]) -> Result<Object, S
         link_whole,
         sources,
         include_dirs,
+        pkgconfig_include_dirs,
         dependencies,
         variables,
         version_reqs: Vec::new(),
@@ -4272,7 +4297,7 @@ fn builtin_include_directories(vm: &mut VM, args: &[CallArg]) -> Result<Object, 
         }
     }
 
-    Ok(Object::IncludeDirs(IncludeDirsData { dirs, is_system }))
+    Ok(Object::IncludeDirs(IncludeDirsData { dirs, pkgconfig_dirs: None, is_system }))
 }
 
 fn builtin_import(_vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {

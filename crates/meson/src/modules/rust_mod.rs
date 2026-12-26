@@ -139,6 +139,7 @@ fn rust_proc_macro(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Objec
         objects: Vec::new(),
         dependencies,
         include_dirs: Vec::new(),
+        pkgconfig_include_dirs: None,
         link_with: Vec::new(),
         link_whole: Vec::new(),
         link_args: Vec::new(),
