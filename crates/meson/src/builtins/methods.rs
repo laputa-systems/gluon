@@ -1372,6 +1372,7 @@ fn partial_dependency(dependency: &DependencyData, keep: &PartialDependency) -> 
     // The directories of an external dependency come from its compile arguments.
     if !(if dependency.is_internal { keep.includes } else { keep.compile_args }) {
         partial.include_dirs.clear();
+        partial.include_dir_system = None;
         partial.pkgconfig_include_dirs = None;
     }
     if !keep.sources {
@@ -2455,6 +2456,7 @@ fn subproject_dependency(vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<
                 link_whole: Vec::new(),
                 sources: Vec::new(),
                 include_dirs: Vec::new(),
+                include_dir_system: None,
                 pkgconfig_include_dirs: None,
                 dependencies: Vec::new(),
                 variables: std::collections::HashMap::new(),

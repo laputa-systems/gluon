@@ -256,6 +256,8 @@ pub struct DependencyData {
     pub link_whole: Vec<Object>,
     pub sources: Vec<String>,
     pub include_dirs: Vec<String>,
+    /// System annotations by include_dirs position; absent means ordinary.
+    pub include_dir_system: Option<Vec<bool>>,
     /// Uninstalled pkg-config paths when they differ from compiler paths.
     pub pkgconfig_include_dirs: Option<Vec<String>>,
     pub dependencies: Vec<Object>,
@@ -280,6 +282,7 @@ impl DependencyData {
             link_whole: Vec::new(),
             sources: Vec::new(),
             include_dirs: Vec::new(),
+            include_dir_system: None,
             pkgconfig_include_dirs: None,
             dependencies: Vec::new(),
             variables: HashMap::new(),

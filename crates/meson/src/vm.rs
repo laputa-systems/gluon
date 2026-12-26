@@ -223,6 +223,8 @@ pub struct BuildTarget {
     pub objects: Vec<crate::objects::ExtractedObjects>,
     pub dependencies: Vec<Object>,
     pub include_dirs: Vec<String>,
+    /// System annotations by include_dirs position; absent means ordinary.
+    pub include_dir_system: Option<Vec<bool>>,
     /// Uninstalled pkg-config paths when they differ from compiler paths.
     pub pkgconfig_include_dirs: Option<Vec<String>>,
     pub link_with: Vec<Object>,
