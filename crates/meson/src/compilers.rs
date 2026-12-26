@@ -194,18 +194,20 @@ fn detect_linker(cmd: &str, compiler_id: &str) -> String {
                 .args(["-Wl,--version", "-x", "c", "/dev/null", "-o", "/dev/null"])
                 .output()
             {
-                let text = String::from_utf8_lossy(&output.stderr);
-                if text.contains("GNU ld") {
-                    return "ld.bfd".to_string();
-                }
-                if text.contains("GNU gold") {
-                    return "ld.gold".to_string();
-                }
-                if text.contains("LLD") {
+                // The linker prints its version on standard output; GCC adds its own on the other.
+                let version = String::from_utf8_lossy(&output.stdout);
+                let first = version.lines().next().unwrap_or_default();
+                if first.contains("LLD") {
                     return "ld.lld".to_string();
                 }
-                if text.contains("mold") {
+                if first.starts_with("mold") {
                     return "ld.mold".to_string();
+                }
+                if first.starts_with("GNU gold") {
+                    return "ld.gold".to_string();
+                }
+                if first.contains("GNU") {
+                    return "ld.bfd".to_string();
                 }
             }
             if cfg!(target_os = "macos") {
@@ -337,49 +339,59 @@ fn compiler_command(compiler: &CompilerData) -> Command {
     command
 }
 
-/// Check if a function exists
+/// Check if a function exists: first whether something that is linked has the symbol, then
+/// whether the compiler has a builtin of that name, with or without `__builtin_`.
 pub fn check_function(compiler: &CompilerData, func: &str, args: &[CallArg]) -> bool {
-    let prefix = VM::get_arg_str(args, "prefix", usize::MAX).unwrap_or("");
-
-    // First try: compile test for builtins and macros
-    let compile_code = format!(
-        "{}\n\
-         #ifdef __has_builtin\n\
-         #if __has_builtin ({})\n\
-         int main(void) {{ return 0; }}\n\
-         #else\n\
-         #error \"not a builtin\"\n\
-         #endif\n\
-         #elif defined({})\n\
-         int main(void) {{ return 0; }}\n\
-         #else\n\
-         #error \"not found\"\n\
-         #endif",
-        prefix, func, func
+    let prefix = get_prefix_from_args(args);
+    let has_include = prefix.contains("#include");
+    // glibc has stubs for functions that Linux lacks, which only fail when they are called.
+    let stubs_fail = format!(
+        "#if defined __stub_{func} || defined __stub___{func}\n\
+         fail fail fail this function is not going to work\n\
+         #endif\n"
     );
-    let compile_result = try_compile_code(compiler, &compile_code, &extra_args_from_callargs(args));
-    if compile_result {
-        return true;
-    }
-
-    // Second try: link test
-    let link_code = if prefix.is_empty() {
-        // No prefix: declare the function ourselves and call it
-        // Use extern "C" for C++ compatibility (linker needs C linkage for libc functions)
+    let code = if has_include {
+        // The headers have the prototype. An undeclared name doesn't compile.
         format!(
-            "#ifdef __cplusplus\nextern \"C\"\n#endif\nchar {}(void);\nint main(void) {{ return {}(); }}",
-            func, func
+            "{prefix}\n#include <limits.h>\n{stubs_fail}\
+             int main(void) {{\n\
+             void *a = (void*) &{func};\n\
+             long long b = (long long) a;\n\
+             return (int) b;\n}}\n"
         )
     } else {
-        // With prefix: the function is declared by the prefix header.
-        // Use address-of approach which works because the header provides
-        // the correct declaration (and undeclared names cause compile errors).
+        // Any prototype does. The macro hides one that limits.h or the prefix brings along.
         format!(
-            "{}\nint main(void) {{ void *p = (void *){}; return p == 0; }}",
-            prefix, func
+            "#define {func} meson_disable_define_of_{func}\n{prefix}\n#include <limits.h>\n#undef {func}\n\
+             #ifdef __cplusplus\nextern \"C\"\n#endif\nchar {func} (void);\n{stubs_fail}\
+             int main(void) {{ return {func} (); }}\n"
         )
     };
-    try_link_code(compiler, &link_code, args)
+    if try_link_code(compiler, &code, args) {
+        return true;
+    }
+    if matches!(compiler.id.as_str(), "msvc" | "intel-cl") {
+        return false;
+    }
+    let is_builtin = func.starts_with("__builtin_");
+    let builtin = if is_builtin { func.to_string() } else { format!("__builtin_{func}") };
+    let undefined = if has_include && !is_builtin {
+        format!("#if !defined({func})\n#error \"No definition for {builtin} found in the prefix\"\n#endif\n")
+    } else {
+        String::new()
+    };
+    let code = format!(
+        "{prefix}\nint main(void) {{\n{undefined}\
+         #ifdef __has_builtin\n\
+         #if !__has_builtin({builtin})\n\
+         #error \"{builtin} not found\"\n\
+         #endif\n\
+         #elif ! defined({func})\n\
+         {builtin};\n\
+         #endif\n\
+         return 0;\n}}\n"
+    );
+    try_link_code(compiler, &code, args)
 }
 
 /// Check if a type has a member
@@ -389,29 +401,23 @@ pub fn check_member(
     member: &str,
     args: &[CallArg],
 ) -> bool {
-    let prefix = VM::get_arg_str(args, "prefix", usize::MAX).unwrap_or("");
-    let code = format!(
-        "{}\nint main(void) {{ {} x; (void)x.{}; return 0; }}",
-        prefix, typename, member
-    );
+    let prefix = get_prefix_from_args(args);
+    let code = format!("{prefix}\nvoid bar(void) {{\n{typename} foo;\n(void) ( foo.{member} );\n(void) foo;\n}}\n");
     try_compile_code(compiler, &code, &extra_args_from_callargs(args))
 }
 
 /// Check if a type exists
 pub fn check_type(compiler: &CompilerData, typename: &str, args: &[CallArg]) -> bool {
-    let prefix = VM::get_arg_str(args, "prefix", usize::MAX).unwrap_or("");
-    let code = format!(
-        "{}\nint main(void) {{ {} x; (void)x; return 0; }}",
-        prefix, typename
-    );
-    try_compile_code(compiler, &code, &[])
+    let prefix = get_prefix_from_args(args);
+    let code = format!("{prefix}\nvoid bar(void) {{\n(void) sizeof({typename});\n}}\n");
+    try_compile_code(compiler, &code, &extra_args_from_callargs(args))
 }
 
 /// Get sizeof a type
 pub fn get_sizeof(compiler: &CompilerData, typename: &str, args: &[CallArg]) -> i64 {
-    let prefix = VM::get_arg_str(args, "prefix", usize::MAX).unwrap_or("");
+    let prefix = get_prefix_from_args(args);
     let code = format!(
-        "{}\n#include <stdio.h>\nint main(void) {{ printf(\"%zu\", sizeof({})); return 0; }}",
+        "{}\n#include <stddef.h>\n#include <stdio.h>\nint main(void) {{ printf(\"%ld\", (long)(sizeof({}))); return 0; }}",
         prefix, typename
     );
     match try_run_code(compiler, &code, args) {
@@ -421,15 +427,15 @@ pub fn get_sizeof(compiler: &CompilerData, typename: &str, args: &[CallArg]) -> 
 }
 
 /// Get alignment of a type
-pub fn get_alignment(compiler: &CompilerData, typename: &str) -> i64 {
+pub fn get_alignment(compiler: &CompilerData, typename: &str, args: &[CallArg]) -> Result<i64, String> {
+    let prefix = get_prefix_from_args(args);
     let code = format!(
-        "#include <stddef.h>\n#include <stdio.h>\nstruct __align_test {{ char c; {} x; }};\nint main(void) {{ printf(\"%zu\", offsetof(struct __align_test, x)); return 0; }}",
-        typename
+        "{prefix}\n#include <stdio.h>\n#include <stddef.h>\nstruct tmp {{ char c; {typename} target; }};\n\
+         int main(void) {{ printf(\"%d\", (int)offsetof(struct tmp, target)); return 0; }}\n"
     );
-    match try_run_code(compiler, &code, &[]) {
-        Some(output) => output.parse().unwrap_or(0),
-        None => 0,
-    }
+    try_run_code(compiler, &code, args)
+        .and_then(|output| output.parse().ok())
+        .ok_or_else(|| "Could not compile alignment test.".to_string())
 }
 
 /// Try to compile code
@@ -446,7 +452,7 @@ pub fn try_compile(compiler: &CompilerData, code: &str, args: &[CallArg]) -> boo
 pub fn try_link(compiler: &CompilerData, code: &str, args: &[CallArg]) -> bool {
     let werror = VM::get_arg_bool(args, "werror", false);
     let extra = extra_args_from_callargs(args);
-    let mut link_extra: Vec<String> = Vec::new();
+    let mut link_extra = link_args_from_callargs(args);
     if werror {
         link_extra.push("-Werror".to_string());
     }
@@ -456,11 +462,11 @@ pub fn try_link(compiler: &CompilerData, code: &str, args: &[CallArg]) -> bool {
 /// Try to compile, link, and run code
 pub fn try_run(compiler: &CompilerData, code: &str, args: &[CallArg]) -> RunResultData {
     let werror = VM::get_arg_bool(args, "werror", false);
-    match try_run_code_werror(compiler, code, args, werror) {
-        Some(stdout) => RunResultData {
-            returncode: 0,
-            stdout,
-            stderr: String::new(),
+    match run_code(compiler, code, args, werror) {
+        Some(output) => RunResultData {
+            returncode: exit_code(output.status),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         },
         None => RunResultData {
             returncode: 1,
@@ -470,12 +476,21 @@ pub fn try_run(compiler: &CompilerData, code: &str, args: &[CallArg]) -> RunResu
     }
 }
 
+/// The exit status, or the negative number of the signal that ended the program.
+fn exit_code(status: std::process::ExitStatus) -> i64 {
+    #[cfg(unix)]
+    if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) {
+        return -i64::from(signal);
+    }
+    i64::from(status.code().unwrap_or(1))
+}
+
 /// Check if the compiler supports an argument
 pub fn has_argument(compiler: &CompilerData, arg: &str) -> bool {
     let code = "int main(void) { return 0; }";
     // GCC silently ignores unknown -Wno-* flags, so convert to positive form for testing
     let test_arg = convert_wno_arg(compiler, arg);
-    try_compile_code(compiler, code, &[test_arg, "-Werror".to_string()])
+    takes_arguments(compiler, code, &[test_arg, "-Werror".to_string()])
 }
 
 /// Convert -Wno-foo to -Wfoo for testing (GCC silently ignores unknown -Wno- flags)
@@ -512,7 +527,18 @@ pub fn has_multi_arguments(compiler: &CompilerData, args: &[String]) -> bool {
     let code = "int main(void) { return 0; }";
     let mut all_args: Vec<String> = args.iter().map(|a| convert_wno_arg(compiler, a)).collect();
     all_args.push("-Werror".to_string());
-    try_compile_code(compiler, code, &all_args)
+    takes_arguments(compiler, code, &all_args)
+}
+
+/// GCC only warns about an argument that is valid for another language, even with -Werror.
+fn takes_arguments(compiler: &CompilerData, code: &str, args: &[String]) -> bool {
+    let other = match (compiler.id.as_str(), compiler.language.as_str()) {
+        ("gcc", "c" | "objc") => "is valid for C++/ObjC++",
+        ("gcc", "cpp" | "c++" | "objcpp") => "is valid for C/ObjC",
+        _ => return try_compile_code(compiler, code, args),
+    };
+    let result = compile_code(compiler, code, args);
+    result.is_some_and(|output| output.status.success() && !String::from_utf8_lossy(&output.stderr).contains(other))
 }
 
 /// Check if the linker supports an argument
@@ -830,21 +856,30 @@ pub fn has_function_attribute(compiler: &CompilerData, attr: &str) -> bool {
 
 /// Compute an integer expression
 pub fn compute_int(compiler: &CompilerData, expr: &str, args: &[CallArg]) -> i64 {
-    let prefix = VM::get_arg_str(args, "prefix", usize::MAX).unwrap_or("");
+    let prefix = get_prefix_from_args(args);
     let code = format!(
-        "{}\n#include <stdio.h>\nint main(void) {{ printf(\"%ld\", (long)({})); return 0; }}",
+        "{}\n#include <stddef.h>\n#include <stdio.h>\nint main(void) {{ printf(\"%ld\", (long)({})); return 0; }}",
         prefix, expr
     );
     try_run_code(compiler, &code, args)
         .and_then(|s| s.trim().parse().ok())
-        .unwrap_or(0)
+        .unwrap_or(-1)
 }
 
 // ---- Internal helpers ----
 
 pub fn extra_args_from_callargs(args: &[CallArg]) -> Vec<String> {
+    strings_from_callargs(args, "args")
+}
+
+/// What the dependencies of a check link to, which goes behind the code.
+fn link_args_from_callargs(args: &[CallArg]) -> Vec<String> {
+    strings_from_callargs(args, "link_args")
+}
+
+fn strings_from_callargs(args: &[CallArg], name: &str) -> Vec<String> {
     let mut extra = Vec::new();
-    match VM::get_arg_value(args, "args") {
+    match VM::get_arg_value(args, name) {
         Some(Object::Array(arr)) => {
             for item in arr {
                 extra.push(item.to_string_value());
@@ -932,14 +967,16 @@ fn get_source_suffix(compiler: &CompilerData) -> &str {
 }
 
 fn try_compile_code(compiler: &CompilerData, code: &str, extra_args: &[String]) -> bool {
+    compile_code(compiler, code, extra_args).is_some_and(|output| output.status.success())
+}
+
+fn compile_code(compiler: &CompilerData, code: &str, extra_args: &[String]) -> Option<std::process::Output> {
     let tmpdir = ProbeDir::new();
     let suffix = get_source_suffix(compiler);
     let src_path = tmpdir.path(format!("meson_test{}", suffix));
     let obj_path = tmpdir.path("meson_test.o");
 
-    if std::fs::write(&src_path, code).is_err() {
-        return false;
-    }
+    std::fs::write(&src_path, code).ok()?;
 
     let mut cmd = compiler_command(compiler);
     cmd.arg("-c").arg(&src_path).arg("-o").arg(&obj_path);
@@ -951,7 +988,7 @@ fn try_compile_code(compiler: &CompilerData, code: &str, extra_args: &[String]) 
         cmd.arg(arg);
     }
 
-    let result = cmd.output().map(|o| o.status.success()).unwrap_or(false);
+    let result = cmd.output().ok();
     let _ = std::fs::remove_file(&src_path);
     let _ = std::fs::remove_file(&obj_path);
     result
@@ -959,7 +996,7 @@ fn try_compile_code(compiler: &CompilerData, code: &str, extra_args: &[String]) 
 
 fn try_link_code(compiler: &CompilerData, code: &str, args: &[CallArg]) -> bool {
     let extra = extra_args_from_callargs(args);
-    try_link_code_with_args(compiler, code, &extra, &[])
+    try_link_code_with_args(compiler, code, &extra, &link_args_from_callargs(args))
 }
 
 fn try_link_code_with_args(
@@ -1007,15 +1044,17 @@ fn try_link_code_with_args(
 }
 
 fn try_run_code(compiler: &CompilerData, code: &str, args: &[CallArg]) -> Option<String> {
-    try_run_code_werror(compiler, code, args, false)
+    let output = run_code(compiler, code, args, false)?;
+    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-fn try_run_code_werror(
+/// Compiles, links and runs `code`. None if it doesn't build.
+fn run_code(
     compiler: &CompilerData,
     code: &str,
     args: &[CallArg],
     werror: bool,
-) -> Option<String> {
+) -> Option<std::process::Output> {
     let tmpdir = ProbeDir::new();
     let suffix = get_source_suffix(compiler);
     let src_path = tmpdir.path(format!("meson_test{}", suffix));
@@ -1032,9 +1071,7 @@ fn try_run_code_werror(
     } else {
         cmd.arg("-w");
     }
-    for arg in &extra {
-        cmd.arg(arg);
-    }
+    cmd.args(&extra).args(link_args_from_callargs(args));
 
     let compile_ok = cmd.output().map(|o| o.status.success()).unwrap_or(false);
     if !compile_ok {
@@ -1045,12 +1082,7 @@ fn try_run_code_werror(
     let run_output = Command::new(&exe_path).output().ok()?;
     let _ = std::fs::remove_file(&src_path);
     let _ = std::fs::remove_file(&exe_path);
-
-    if run_output.status.success() {
-        Some(String::from_utf8_lossy(&run_output.stdout).to_string())
-    } else {
-        None
-    }
+    Some(run_output)
 }
 
 #[cfg(test)]

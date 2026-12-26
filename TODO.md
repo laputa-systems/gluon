@@ -1,5 +1,5 @@
 Prefix: GLU
-Next: 63
+Next: 66
 
 ### GLU-59 · P1 · i18n.gettext() ignores the LINGUAS file
 
@@ -48,6 +48,16 @@ Next: 63
 - **Problem:** `dependency('vulkan').partial_dependency(includes: true)` no longer counts as a pkg-config dependency, so `libplacebo.pc` has no `Requires.private: vulkan`.
 - **Recommendation:** Keep the name and the pkg-config origin in the partial dependency, and list it as Meson does.
 - **Acceptance:** The `.pc` files of libplacebo match Meson 1.12.1, and the `pkgconfig-generate` fixture has a partial dependency.
+- **Fix with:** reference-parity
+- **Effort:** S
+
+### GLU-65 · P2 · Linker argument checks use a GNU flag on macOS
+
+- **Area:** meson
+- **Where:** `crates/meson/src/compilers.rs` (`has_link_argument`, `has_multi_link_arguments`)
+- **Problem:** The checks add `-Wl,--fatal-warnings`, which Apple's linker does not know, so on macOS every check should answer no. This is read from the code and was not run on macOS. Meson uses `-Wl,-fatal_warnings` there, and does not add `-Werror`.
+- **Recommendation:** Use the flag of the detected linker, as `fatal_warnings()` in `mesonbuild/linkers/linkers.py` does.
+- **Acceptance:** The `compiler-checks` fixture compares link argument checks, on Linux and on macOS.
 - **Fix with:** reference-parity
 - **Effort:** S
 
@@ -158,5 +168,15 @@ Next: 63
 - **Problem:** The second and third elements of `install_mode` name the owner and the group of the installed file. gluon reads only the permissions. Meson calls `chown` for them.
 - **Recommendation:** Record the owner and the group in the install plan and set them as `set_mode` in `minstall.py` does, or refuse them.
 - **Acceptance:** An install as root with an owner and a group gives the same ownership as Meson 1.12.1.
+- **Fix with:** reference-parity
+- **Effort:** S
+
+### GLU-64 · P3 · configure_file() writes other text than Meson and rewrites equal files
+
+- **Area:** meson
+- **Where:** `crates/meson/src/builtins/functions.rs` (`builtin_configure_file`)
+- **Problem:** Without `input:`, Meson puts a blank line after each entry and the `description:` of a value above it as a comment; gluon writes neither. gluon also writes the output when nothing changed, so a regeneration compiles every reader of a config.h again. Meson keeps the old file.
+- **Recommendation:** Follow `_dump_c_header()` and `replace_if_different()` in `mesonbuild/utils/universal.py`, for every form of configure_file().
+- **Acceptance:** A differential fixture compares the bytes of a header with descriptions, and a regeneration that changes no value leaves the next build idle.
 - **Fix with:** reference-parity
 - **Effort:** S
