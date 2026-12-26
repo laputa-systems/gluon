@@ -817,3 +817,21 @@ fn a_manifest_named_with_a_leading_dot_is_still_regenerated() {
     assert_eq!(fs::read_to_string(dir.join("output")).unwrap(), "new\n");
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn included_files_are_found_from_the_directory_of_the_build() {
+    let dir = scratch("include-path");
+    fs::create_dir(dir.join("sub")).unwrap();
+    let rule = "rule echo\n  command = echo $text > $out\n";
+    fs::write(dir.join("build.ninja"), "subninja sub/targets.ninja\n").unwrap();
+    fs::write(dir.join("sub/targets.ninja"), format!("{rule}include values.ninja\nbuild output: echo\n")).unwrap();
+    fs::write(dir.join("values.ninja"), "text = here\n").unwrap();
+    fs::write(dir.join("sub/values.ninja"), "text = beside the file\n").unwrap();
+    build(&dir, &[]);
+    assert_eq!(fs::read_to_string(dir.join("output")).unwrap(), "here\n");
+    build(&dir, &["-f", "sub/targets.ninja"]);
+    assert_eq!(fs::read_to_string(dir.join("output")).unwrap(), "here\n");
+    fs::remove_file(dir.join("values.ninja")).unwrap();
+    assert_eq!(run(&dir, &[]).status.code(), Some(1));
+    fs::remove_dir_all(dir).unwrap();
+}

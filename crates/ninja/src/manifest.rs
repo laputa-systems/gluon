@@ -55,34 +55,29 @@ impl Scope {
 pub fn parse(src: &str) -> Result<State, String> {
     let mut state = State::default();
     let mut scope = Scope::top_level();
-    parse_into(&mut state, &mut scope, src, std::path::Path::new("."))?;
+    parse_into(&mut state, &mut scope, src)?;
     state.bindings = scope.bindings;
     Ok(state)
 }
 
-/// Read and parse a manifest from disk. Recursively follows
-/// `include` / `subninja` directives relative to the file’s parent
-/// directory — enough for CMake-generated trees that split rules
-/// across `CMakeFiles/rules.ninja`.
+/// Read and parse a manifest from disk, with the files that `include` and
+/// `subninja` name. As in Ninja, those paths are relative to the directory the
+/// build runs in, wherever the file that names them is.
 pub fn parse_file(path: &str) -> Result<State, String> {
     let mut state = State::default();
-    let p = std::path::Path::new(path);
-    let base = p.parent().unwrap_or_else(|| std::path::Path::new("."));
     let src = std::fs::read_to_string(path).map_err(|e| format!("loading '{path}': {e}"))?;
     let mut scope = Scope::top_level();
-    parse_into(&mut state, &mut scope, &src, base)?;
+    parse_into(&mut state, &mut scope, &src)?;
     state.bindings = scope.bindings;
     Ok(state)
 }
 
-/// Parse `src` (the contents of a manifest file located in `base_dir`)
-/// into the existing `state` and `scope`. Splits out from `parse` so that
-/// `include` / `subninja` can recurse with a new `base_dir`.
+/// Parse `src` into the existing `state` and `scope`. Splits out from `parse`
+/// so that `include` / `subninja` can recurse.
 fn parse_into(
     state: &mut State,
     scope: &mut Scope,
     src: &str,
-    base_dir: &std::path::Path,
 ) -> Result<(), String> {
     let builds = count_build_stmts(src);
     state.edges.reserve(builds);
@@ -164,32 +159,21 @@ fn parse_into(
                 }
             }
             kw @ ("include" | "subninja") => {
-                // Resolve the include target against the *current*
-                // file’s directory (gcc/CMake-generated trees rely on
-                // this — `include CMakeFiles/rules.ninja` from a
-                // `build.ninja` in `build/` must read
-                // `build/CMakeFiles/rules.ninja`).
                 let raw = p.read_value();
-                let path_str = expand_simple(raw.trim(), &scope.bindings, None, None);
-                let nested_path = base_dir.join(&path_str);
-                let nested_base = nested_path
-                    .parent()
-                    .unwrap_or_else(|| std::path::Path::new("."))
-                    .to_path_buf();
-                let nested_src = std::fs::read_to_string(&nested_path).map_err(|e| {
-                    with_line(line_no, &format!("{kw} '{}' - {e}", nested_path.display()))
-                })?;
+                let path = expand_simple(raw.trim(), &scope.bindings, None, None);
+                let nested = std::fs::read_to_string(&path)
+                    .map_err(|e| with_line(line_no, &format!("{kw} '{path}' - {e}")))?;
                 if kw == "include" {
                     // `include` extends the current scope in place: rules
                     // and variables it declares stay visible here.
-                    parse_into(state, scope, &nested_src, &nested_base)?;
+                    parse_into(state, scope, &nested)?;
                 } else {
                     // `subninja` opens a child scope that inherits the
                     // current one. Definitions made inside stay in the
                     // child; the parent scope is left untouched.
                     let mut child = scope.child(state.subninjas.len());
                     state.subninjas.push(Subninja { parent: scope.subninja, bindings: HashMap::new() });
-                    parse_into(state, &mut child, &nested_src, &nested_base)?;
+                    parse_into(state, &mut child, &nested)?;
                 }
             }
             "" => {
