@@ -20,16 +20,6 @@ Next: 72
 - **Fix with:** reference-parity
 - **Effort:** M
 
-### GLU-66 · P2 · The gettext targets for translators make nothing that runs
-
-- **Area:** meson
-- **Where:** `crates/meson/src/modules/i18n.rs`, `crates/meson/src/backend.rs` (`write_introspection`)
-- **Problem:** `i18n.gettext()` writes custom targets with commands that cannot work for `NAME-pot` and `NAME-update-po`, no `NAME-gmo`, and returns nothing for the first two. `intro-targets.json` also lacks every `run_target()` and `alias_target()`.
-- **Recommendation:** Make them with `run_target()` and `alias_target()`, on an internal `gettext` command as in `mesonbuild/scripts/gettext.py`, and list both kinds of target in the introspection.
-- **Acceptance:** A differential fixture runs the three targets with both tools and compares the files that they write, and the names and types in `intro-targets.json` match.
-- **Fix with:** reference-parity
-- **Effort:** M
-
 ### GLU-68 · P2 · CC_LD and CXX_LD are ignored
 
 - **Area:** meson
@@ -68,12 +58,13 @@ Next: 72
 - **Fix with:** reference-parity
 - **Effort:** M
 
-### GLU-24 · P3 · uninstalled pkgconfig file is approximate
+### GLU-24 · P3 · uninstalled pkgconfig include graph parity is incomplete
 
 - **Area:** meson
-- **Where:** `crates/meson/src/modules/pkgconfig.rs`
-- **Problem:** the `meson-uninstalled/*-uninstalled.pc` Cflags are derived from each target's `include_directories` plus subdir. Meson builds them from `IncludeDirs.incdirs` plus `extra_build_dirs` for every processed library and nested link target, so paths that come from implicit or dependency include directories can be missing.
-- **Recommendation:** Record the uninstalled include directories while processing the dependency graph, as `DependenciesHelper._add_uninstalled_incdirs` does.
+- **Where:** `crates/meson/src/modules/pkgconfig.rs` (`note_target_uninstalled_dirs`, `process_libs`, `add_dependency_graph`)
+- **Problem:** Relative and absolute declarations, private build directory provenance, selected implicit and nested internal dependencies, and external pkg-config `Requires` no longer produce the previously observed missing or duplicate paths in the qualified fixtures. Gluon still flattens these declarations to path lists; full parity with Meson's `IncludeDirs.incdirs` and `extra_build_dirs` over every processed library, nested link target and provider is not established.
+- **Recommendation:** Use pinned Meson comparisons to identify remaining implicit, extra-build-directory and dependency/provider graph cases, then preserve the needed declaration provenance while processing the graph without changing compiler flags or installed pkg-config metadata.
+- **Acceptance:** Real differential fixtures cover the remaining graph/provider cases with exact ordered uninstalled `.pc` contents, unchanged installed contents and working compiled consumers.
 - **Fix with:** reference-parity
 - **Effort:** S
 
@@ -141,36 +132,25 @@ Next: 72
 - **Fix with:** reference-parity
 - **Effort:** M
 
-### GLU-56 · P3 · install_mode owner and group are ignored
+### GLU-56 · P3 · install_mode owner and group are not supported
 
 - **Area:** meson
 - **Where:** `crates/meson/src/install.rs`, `crates/meson/src/builtins/functions.rs` (`get_install_mode`)
-- **Problem:** The second and third elements of `install_mode` name the owner and the group of the installed file. gluon reads only the permissions. Meson calls `chown` for them.
-- **Recommendation:** Record the owner and the group in the install plan and set them as `set_mode` in `minstall.py` does, or refuse them.
+- **Problem:** Installed entries now refuse explicit owner or group values during setup instead of silently ignoring them; false placeholders leave the setting unchanged. The install plan still records permissions only. Meson can apply owner and group changes.
+- **Recommendation:** If ownership support is needed, record the owner and group in the install plan and set them as `set_mode` in `minstall.py` does; retain explicit refusal unless supported.
 - **Acceptance:** An install as root with an owner and a group gives the same ownership as Meson 1.12.1.
 - **Fix with:** reference-parity
 - **Effort:** S
 
-### GLU-64 · P3 · configure_file() writes other text than Meson and rewrites equal files
+### GLU-64 · P3 · keep configure_file() byte and idleness parity in the differential gate
 
-- **Area:** meson
-- **Where:** `crates/meson/src/builtins/functions.rs` (`builtin_configure_file`)
-- **Problem:** Without `input:`, Meson puts a blank line after each entry and the `description:` of a value above it as a comment; gluon writes neither. gluon also writes the output when nothing changed, so a regeneration compiles every reader of a config.h again. Meson keeps the old file.
-- **Recommendation:** Follow `_dump_c_header()` and `replace_if_different()` in `mesonbuild/utils/universal.py`, for every form of configure_file().
+- **Area:** tests
+- **Where:** `bins/meson/tests/configure_file_idleness.rs`, `crates/meson/src/builtins/functions.rs` (`builtin_configure_file`), `tests/differential/fixtures/meson`
+- **Problem:** Qualified C and NASM descriptions, blank lines, and unchanged output idleness now match pinned Meson in eight independently compared forms, with a committed native regression for exact bytes, timestamps and rebuilds. The ordinary pinned differential harness does not yet contain that paired header-byte and same-value regeneration fixture.
+- **Recommendation:** Add a persistent differential fixture for header descriptions and same-value regeneration, preserving the native negative/changed-value controls and upstream direct-command rewrite behavior.
 - **Acceptance:** A differential fixture compares the bytes of a header with descriptions, and a regeneration that changes no value leaves the next build idle.
 - **Fix with:** reference-parity
 - **Effort:** S
-
-### GLU-67 · P3 · A generated file with a space in its name is written unescaped
-
-- **Area:** meson
-- **Where:** `crates/meson/src/backend.rs` (`write_custom_command`, `order_only_paths`, `write_aliases`)
-- **Problem:** `custom_target(output: 'a b')` writes `build a b:`, and everything that uses it writes `a b` too. The build works only because both sides are wrong in the same way, and `ninja 'a b'` fails.
-- **Recommendation:** Escape every path on a build line with `escape_build_path`, at the places that write generated names together.
-- **Acceptance:** A differential fixture builds such a file by name and uses it as an input, in `depends:` and in an install.
-- **Fix with:** reference-parity
-- **Effort:** S
-
 ### GLU-70 · P3 · System include directories are searched as ordinary ones
 
 - **Area:** meson
