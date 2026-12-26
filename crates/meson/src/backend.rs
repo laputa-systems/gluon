@@ -874,40 +874,20 @@ impl NinjaBackend {
         order_only
     }
 
+    /// Regenerate `build.ninja` when a file that setup read changes.
     fn write_regeneration(&self, out: &mut String, build_data: &BuildData) {
-        let definitions = build_data.definition_files.iter()
-            .map(|path| self.build_relative(path)).collect::<Vec<_>>();
-        let mut inputs = definitions.clone();
-        for cf in &build_data.configure_files {
-            if cf.command.is_empty() {
-                continue;
-            }
-            if let Some(input) = &cf.input {
-                let path = if Path::new(input).is_absolute() {
-                    self.build_relative(input)
-                } else if cf.subdir.is_empty() {
-                    format!("{}/{}", self.build_to_source, input)
-                } else {
-                    format!("{}/{}/{}", self.build_to_source, cf.subdir, input)
-                };
-                if !inputs.contains(&path) {
-                    inputs.push(path);
-                }
-            }
+        if build_data.definition_files.is_empty() {
+            return;
         }
-        if !inputs.is_empty() {
-            let escape = |path: &String| path.replace('$', "$$").replace(' ', "$ ").replace(':', "$:");
-            let inputs = inputs.iter().map(escape).collect::<Vec<_>>().join(" ");
-            writeln!(out, "build build.ninja: REGENERATE_BUILD {}", inputs).unwrap();
-            writeln!(out).unwrap();
-            // A changed parent definition may remove a child definition or its
-            // options; allow the regeneration command to decide whether the
-            // missing file is still required instead of Ninja refusing first.
-            for path in &definitions {
-                writeln!(out, "build {}: phony", escape(path)).unwrap();
-            }
-            writeln!(out).unwrap();
-        }
+        let files = build_data.definition_files.iter().map(|path| {
+            self.build_relative(path).replace('$', "$$").replace(' ', "$ ").replace(':', "$:")
+        }).collect::<Vec<_>>().join(" ");
+        writeln!(out, "build build.ninja: REGENERATE_BUILD {files}").unwrap();
+        writeln!(out, "  pool = console").unwrap();
+        writeln!(out).unwrap();
+        // Without a rule for them, Ninja stops when one of these is deleted.
+        writeln!(out, "build {files}: phony").unwrap();
+        writeln!(out).unwrap();
     }
 
     fn write_aliases(&self, out: &mut String, build_data: &BuildData) -> Result<(), String> {

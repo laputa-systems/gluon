@@ -1,5 +1,6 @@
 /// All built-in global functions available in meson.build.
 use std::collections::HashMap;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::Command;
 
@@ -323,6 +324,7 @@ fn builtin_project(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
                         } else {
                             format!("{}/{}/{}", vm.source_root, f.subdir, f.path)
                         };
+                        vm.add_definition_file(&file_path);
                         match std::fs::read_to_string(&file_path) {
                             Ok(s) => s.trim().to_string(),
                             Err(e) => {
@@ -342,6 +344,7 @@ fn builtin_project(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
                     } else {
                         format!("{}/{}/{}", vm.source_root, f.subdir, f.path)
                     };
+                    vm.add_definition_file(&file_path);
                     match std::fs::read_to_string(&file_path) {
                         Ok(s) => s.trim().to_string(),
                         Err(e) => {
@@ -437,7 +440,7 @@ fn builtin_project(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
     };
     let opts_source = opts_path.and_then(|path| {
         let src = std::fs::read_to_string(&path).ok()?;
-        vm.build_data.record_definition_file(path);
+        vm.add_definition_file(path);
         Some(src)
     });
     if let Some(ref src) = opts_source {
@@ -2491,6 +2494,9 @@ fn builtin_configure_file(vm: &mut VM, args: &[CallArg]) -> Result<Object, Strin
             })
             .collect()
     };
+    for path in &input_paths {
+        vm.add_definition_file(path);
+    }
     let output = if input_paths.is_empty() {
         output
     } else {
@@ -2717,6 +2723,7 @@ fn builtin_configure_file(vm: &mut VM, args: &[CallArg]) -> Result<Object, Strin
             resolved_command.push(s);
         }
         if !resolved_command.is_empty() {
+            vm.add_command_definition_files(&resolved_command, Path::new(&build_subdir));
             let (cmd, cmd_args) = crate::builtins::functions::resolve_script_interp(
                 resolved_command[0].clone(),
                 resolved_command[1..].to_vec(),
@@ -2739,6 +2746,17 @@ fn builtin_configure_file(vm: &mut VM, args: &[CallArg]) -> Result<Object, Strin
             if capture {
                 std::fs::write(&output_path, &result.stdout)
                     .map_err(|e| format!("configure_file: cannot write {output_path}: {e}"))?;
+            }
+            if let Some(dep) = &depfile {
+                let path = format!("{build_subdir}/{dep}");
+                let content = std::fs::read(&path)
+                    .map_err(|e| format!("configure_file: cannot read depfile {path}: {e}"))?;
+                let reported = ninja::build::depfile::parse(&content)
+                    .map_err(|e| format!("configure_file: {path}: {e}"))?;
+                for input in reported.ins {
+                    let input = std::ffi::OsStr::from_bytes(&input);
+                    vm.add_definition_file(Path::new(&build_subdir).join(input));
+                }
             }
         }
     }
@@ -3315,7 +3333,7 @@ fn builtin_subdir(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
     let subdir_build = format!("{}/{}/meson.build", vm.source_root, new_subdir);
     let source = std::fs::read_to_string(&subdir_build)
         .map_err(|e| format!("Cannot read {}: {}", subdir_build, e))?;
-    vm.build_data.record_definition_file(subdir_build.clone());
+    vm.add_definition_file(&subdir_build);
 
     vm.current_subdir = new_subdir;
 
@@ -3610,7 +3628,7 @@ fn builtin_subproject(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
         None
     };
     if let Some(path) = opts_path && let Ok(src) = std::fs::read_to_string(&path) {
-        vm.build_data.record_definition_file(path);
+        vm.add_definition_file(path);
         let defs = crate::options::parse_options_file_defs(&src);
         for def in defs {
             if def.yield_to_parent {
@@ -3760,7 +3778,7 @@ fn builtin_subproject(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
 
     let source = std::fs::read_to_string(&build_file)
         .map_err(|e| format!("Cannot read {}: {}", build_file, e))?;
-    vm.build_data.record_definition_file(build_file.clone());
+    vm.add_definition_file(&build_file);
     let mut lexer = crate::lexer::Lexer::new(&source);
     let tokens = lexer.tokenize()?;
     let mut parser = crate::parser::Parser::new(tokens);
@@ -3868,6 +3886,9 @@ fn builtin_run_command(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> 
             }
         }
     }
+
+    let current_source_dir = Path::new(&vm.source_root).join(&vm.current_subdir);
+    vm.add_command_definition_files(&cmd_parts, &current_source_dir);
 
     // Python scripts need to be run with python3
     if cmd_parts[0].ends_with(".py") {
