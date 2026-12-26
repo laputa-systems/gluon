@@ -120,16 +120,6 @@ Next: 57
 - **Fix with:** reference-parity
 - **Effort:** M
 
-### GLU-49 · P3 · the valgrind dependency links Valgrind's static libraries
-
-- **Area:** meson
-- **Where:** `crates/meson/src/dependencies.rs`
-- **Problem:** `dependency('valgrind')` passes the `Libs` of valgrind.pc to the linker. Meson 1.12.1 keeps only the compile arguments of that dependency. With Ubuntu 24.04's valgrind package installed, libdrm 2.4.125 fails to link `libdrm.so` (`relocation R_X86_64_32S ... recompile with -fPIC` from `libcoregrind-amd64-linux.a`), while the reference builds it.
-- **Recommendation:** Drop the link arguments of the valgrind dependency, as Meson's `ValgrindDependency` does.
-- **Acceptance:** A fixture with a local valgrind.pc that names a missing library builds with both tools.
-- **Fix with:** reference-parity
-- **Effort:** S
-
 ### GLU-56 · P3 · install_mode owner and group are ignored
 
 - **Area:** meson
@@ -139,4 +129,3 @@ Next: 57
 - **Acceptance:** An install as root with an owner and a group gives the same ownership as Meson 1.12.1.
 - **Fix with:** reference-parity
 - **Effort:** S
-
