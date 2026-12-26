@@ -106,12 +106,14 @@ pub struct VM {
     pub iter_stack: Vec<IterState>,
     pub arg_names: Vec<Option<String>>,
     pub testcase_stack: Vec<TestcaseContext>,
-    /// Source directory for the current project
+    /// Top-level source directory
     pub source_root: String,
-    /// Build directory
+    /// Top-level build directory
     pub build_root: String,
-    /// Current subdir relative to source root
+    /// The directory of the meson.build being run, relative to `source_root`
     pub current_subdir: String,
+    /// The directory of the current project, relative to `source_root`; empty in the main project
+    pub project_subdir: String,
     /// Callback for subdir() processing
     pub subdir_handler: Option<Box<dyn FnMut(&mut VM, &str) -> Result<(), String>>>,
     /// Collected build targets, tests, install data, etc.
@@ -126,10 +128,6 @@ pub struct VM {
     pub is_subproject: bool,
     /// The name given to subproject(), empty in the main project
     pub subproject_name: String,
-    /// Top-level source root (for resolving subprojects)
-    pub top_source_root: String,
-    /// Top-level build root
-    pub top_build_root: String,
     /// Top-level subproject directory name
     pub top_subproject_dir: String,
     /// Option keys explicitly set by the caller of subproject() (to prevent subproject own defaults from overriding them)
@@ -158,9 +156,8 @@ pub struct BuildData {
     pub definition_files: Vec<String>,
     pub targets: Vec<BuildTarget>,
     pub custom_targets: Vec<CustomTarget>,
-    /// Source root of explicit custom_target declarations, keyed by their
-    /// append-only owning custom_targets index. Synthetic targets have no entry.
-    pub custom_target_definitions: HashMap<usize, String>,
+    /// The indexes in `custom_targets` of explicit custom_target declarations.
+    pub custom_target_definitions: HashSet<usize>,
     pub preprocess_targets: Vec<PreprocessTarget>,
     pub tests: Vec<TestDef>,
     pub benchmarks: Vec<TestDef>,
@@ -198,8 +195,8 @@ pub struct BuildData {
 }
 
 impl BuildData {
-    pub(crate) fn record_custom_target(&mut self, target: CustomTarget, source_root: String) {
-        self.custom_target_definitions.insert(self.custom_targets.len(), source_root);
+    pub(crate) fn record_custom_target(&mut self, target: CustomTarget) {
+        self.custom_target_definitions.insert(self.custom_targets.len());
         self.custom_targets.push(target);
     }
 
@@ -535,7 +532,20 @@ fn glob_match(pattern: &str, text: &str) -> bool {
     !(!pattern.ends_with('*') && pos != text.len())
 }
 
+fn directory(root: &str, subdir: &str) -> String {
+    if subdir.is_empty() { root.to_string() } else { format!("{root}/{subdir}") }
+}
+
 impl VM {
+    /// The source directory of the project being run, which may be a subproject.
+    pub fn project_source_dir(&self) -> String {
+        directory(&self.source_root, &self.project_subdir)
+    }
+
+    pub fn project_build_dir(&self) -> String {
+        directory(&self.build_root, &self.project_subdir)
+    }
+
     pub fn new() -> Self {
         Self {
             stack: Vec::new(),
@@ -549,6 +559,7 @@ impl VM {
             source_root: String::new(),
             build_root: String::new(),
             current_subdir: String::new(),
+            project_subdir: String::new(),
             subdir_handler: None,
             build_data: BuildData::default(),
             project: None,
@@ -556,8 +567,6 @@ impl VM {
             summary: Vec::new(),
             is_subproject: false,
             subproject_name: String::new(),
-            top_source_root: String::new(),
-            top_build_root: String::new(),
             top_subproject_dir: "subprojects".to_string(),
             caller_option_keys: HashSet::new(),
             native_properties: HashMap::new(),

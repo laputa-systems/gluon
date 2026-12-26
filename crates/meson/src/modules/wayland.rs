@@ -145,7 +145,6 @@ fn wayland_find_protocol(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result
     Ok(Object::File(FileData {
         path: path.to_string_lossy().to_string(),
         subdir: String::new(),
-        root: vm.source_root.clone(),
         is_built: false,
     }))
 }

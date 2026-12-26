@@ -1,3 +1,4 @@
+use crate::builtins::functions::{collect_input_parts, resolved_file_path, target_output_path};
 use crate::objects::*;
 use crate::vm::*;
 /// Methods on built-in types (str, list, dict, bool, int, etc.)
@@ -1427,7 +1428,7 @@ fn target_private_dir_include(
         let output = t.outputs.first().ok_or("build target has no output")?;
         // The backend puts the target's private objects and generated files
         // in <subdir>/<output>.p under the backend's top build root.
-        let path = std::path::Path::new(&vm.top_build_root).join(&t.subdir).join(format!("{output}.p"));
+        let path = std::path::Path::new(&vm.build_root).join(&t.subdir).join(format!("{output}.p"));
         Ok(Object::IncludeDirs(IncludeDirsData {
             dirs: vec![path.to_string_lossy().into_owned()],
             is_system: false,
@@ -1857,11 +1858,11 @@ fn meson_project_license_files(
 }
 
 fn meson_source_root(vm: &mut VM, _obj: &Object, _args: &[CallArg]) -> Result<Object, String> {
-    Ok(Object::String(vm.source_root.clone()))
+    Ok(Object::String(vm.project_source_dir()))
 }
 
 fn meson_build_root(vm: &mut VM, _obj: &Object, _args: &[CallArg]) -> Result<Object, String> {
-    Ok(Object::String(vm.build_root.clone()))
+    Ok(Object::String(vm.project_build_dir()))
 }
 
 fn meson_global_source_root(
@@ -1869,7 +1870,7 @@ fn meson_global_source_root(
     _obj: &Object,
     _args: &[CallArg],
 ) -> Result<Object, String> {
-    Ok(Object::String(vm.top_source_root.clone()))
+    Ok(Object::String(vm.source_root.clone()))
 }
 
 fn meson_global_build_root(
@@ -1877,7 +1878,7 @@ fn meson_global_build_root(
     _obj: &Object,
     _args: &[CallArg],
 ) -> Result<Object, String> {
-    Ok(Object::String(vm.top_build_root.clone()))
+    Ok(Object::String(vm.build_root.clone()))
 }
 
 fn meson_current_source_dir(
@@ -2059,7 +2060,7 @@ fn script_program_command(vm: &VM, program: &Object) -> Result<Vec<String>, Stri
             crate::builtins::functions::script_command_from_path(&program.path)
         }
         Object::File(file) => {
-            let path = crate::builtins::functions::resolved_file_path(vm, file);
+            let path = resolved_file_path(vm, file);
             crate::builtins::functions::script_command_from_path(&path)
         }
         Object::BuildTarget(target) => {
@@ -2091,7 +2092,7 @@ fn append_script_arguments(vm: &VM, value: &Object, out: &mut Vec<String>) -> Re
             if file.is_built {
                 out.push(script_target_argument(&file.subdir, &file.path));
             } else {
-                out.push(crate::builtins::functions::resolved_file_path(vm, file));
+                out.push(resolved_file_path(vm, file));
             }
         }
         Object::BuildTarget(target) => {
@@ -2451,16 +2452,7 @@ fn generator_process(vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Obje
         let positional = VM::get_positional_args(args);
         let mut sources = Vec::new();
         for arg in &positional {
-            match arg {
-                Object::String(s) => sources.push(s.clone()),
-                Object::File(f) => sources.push(f.path.clone()),
-                Object::Array(arr) => {
-                    for item in arr {
-                        sources.push(item.to_string_value());
-                    }
-                }
-                _ => {}
-            }
+            collect_input_parts(vm, arg, &mut sources)?;
         }
         let extra_args = VM::get_arg_string_array(args, "extra_args");
         let preserve_path_from =
@@ -2479,11 +2471,7 @@ fn generator_process(vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Obje
 
         if let Some(ref base_dir) = preserve_path_from {
             for source in &sources {
-                let full_source = if vm.current_subdir.is_empty() {
-                    format!("{}/{}", vm.source_root, source)
-                } else {
-                    format!("{}/{}/{}", vm.source_root, vm.current_subdir, source)
-                };
+                let full_source = target_output_path(&vm.source_root, &vm.current_subdir, source);
                 let base = std::path::Path::new(base_dir);
                 let src = std::path::Path::new(&full_source);
                 if !src.starts_with(base) {
@@ -2498,7 +2486,7 @@ fn generator_process(vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Obje
         };
         let exe_str = match &exe_obj {
             Object::ExternalProgram(p) => p.path.clone(),
-            Object::File(f) => f.path.clone(),
+            Object::File(f) => resolved_file_path(vm, f),
             other => other.to_string_value(),
         };
         let mut outputs: Vec<String> = Vec::new();
@@ -2615,16 +2603,7 @@ fn both_libs_name(_vm: &mut VM, obj: &Object, _args: &[CallArg]) -> Result<Objec
 
 fn file_full_path(vm: &mut VM, obj: &Object, _args: &[CallArg]) -> Result<Object, String> {
     if let Object::File(f) = obj {
-        if f.is_built {
-            Ok(Object::String(format!("{}/{}", vm.build_root, f.path)))
-        } else if f.subdir.is_empty() {
-            Ok(Object::String(format!("{}/{}", vm.source_root, f.path)))
-        } else {
-            Ok(Object::String(format!(
-                "{}/{}/{}",
-                vm.source_root, f.subdir, f.path
-            )))
-        }
+        Ok(Object::String(resolved_file_path(vm, f)))
     } else {
         Err("Not a file".to_string())
     }
@@ -3196,32 +3175,30 @@ fn compiler_alignment(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Ob
     }
 }
 
+/// The code that a compiler check gets, as a string or as a file.
+fn checked_code(vm: &VM, code: Option<&Object>) -> Result<String, String> {
+    let code = match code {
+        // files() returns an array.
+        Some(Object::Array(items)) => items.first(),
+        other => other,
+    };
+    match code {
+        Some(Object::File(file)) => {
+            let path = resolved_file_path(vm, file);
+            std::fs::read_to_string(&path).map_err(|error| format!("Cannot read {path}: {error}"))
+        }
+        Some(other) => Ok(other.to_string_value()),
+        None => Ok(Object::None.to_string_value()),
+    }
+}
+
 fn compiler_compiles(vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, String> {
     if let Object::Compiler(c) = obj {
         if let Some(result) = check_required_disabled(args, "compiler.compiles") {
             return result;
         }
         let positional = VM::get_positional_args(args);
-        let first = positional.first().unwrap_or(&&Object::None);
-        // Handle files() returning Array of File objects
-        let resolved_first = match first {
-            Object::Array(arr) => arr.first().unwrap_or(&Object::None),
-            other => other,
-        };
-        let code = match resolved_first {
-            Object::File(f) => {
-                // Read code from file - resolve relative to source dir
-                let path = if std::path::Path::new(&f.path).is_absolute() {
-                    f.path.clone()
-                } else if vm.current_subdir.is_empty() {
-                    format!("{}/{}", vm.source_root, f.path)
-                } else {
-                    format!("{}/{}/{}", vm.source_root, vm.current_subdir, f.path)
-                };
-                std::fs::read_to_string(&path).unwrap_or_default()
-            }
-            other => other.to_string_value(),
-        };
+        let code = checked_code(vm, positional.first().copied())?;
         // Resolve include_directories to -I flags and add as extra args
         let inc_args = resolve_include_dirs(vm, args)?;
         let mut augmented_args: Vec<CallArg> = args.to_vec();
@@ -3250,25 +3227,7 @@ fn compiler_links(vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object,
             return result;
         }
         let positional = VM::get_positional_args(args);
-        let first = positional.first().unwrap_or(&&Object::None);
-        // Handle files() returning Array of File objects
-        let resolved_first = match first {
-            Object::Array(arr) => arr.first().unwrap_or(&Object::None),
-            other => other,
-        };
-        let code = match resolved_first {
-            Object::File(f) => {
-                let path = if std::path::Path::new(&f.path).is_absolute() {
-                    f.path.clone()
-                } else if vm.current_subdir.is_empty() {
-                    format!("{}/{}", vm.source_root, f.path)
-                } else {
-                    format!("{}/{}/{}", vm.source_root, vm.current_subdir, f.path)
-                };
-                std::fs::read_to_string(&path).unwrap_or_default()
-            }
-            other => other.to_string_value(),
-        };
+        let code = checked_code(vm, positional.first().copied())?;
         let result = crate::compilers::try_link(c, &code, args);
         let check_name = VM::get_arg_str(args, "name", usize::MAX).unwrap_or("code");
         check_required_result(args, result, &format!("Could not link {}", check_name))
@@ -3288,25 +3247,7 @@ fn compiler_runs(vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, 
             }));
         }
         let positional = VM::get_positional_args(args);
-        let first = positional.first().unwrap_or(&&Object::None);
-        // Handle files() returning Array of File objects
-        let resolved_first = match first {
-            Object::Array(arr) => arr.first().unwrap_or(&Object::None),
-            other => other,
-        };
-        let code = match resolved_first {
-            Object::File(f) => {
-                let path = if std::path::Path::new(&f.path).is_absolute() {
-                    f.path.clone()
-                } else if vm.current_subdir.is_empty() {
-                    format!("{}/{}", vm.source_root, f.path)
-                } else {
-                    format!("{}/{}/{}", vm.source_root, vm.current_subdir, f.path)
-                };
-                std::fs::read_to_string(&path).unwrap_or_default()
-            }
-            other => other.to_string_value(),
-        };
+        let code = checked_code(vm, positional.first().copied())?;
         let result = crate::compilers::try_run(c, &code, args);
         let required = VM::get_arg_value(args, "required");
         if result.returncode != 0 {
@@ -3884,25 +3825,7 @@ fn compiler_run(vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, S
             }));
         }
         let positional = VM::get_positional_args(args);
-        let first = positional.first().unwrap_or(&&Object::None);
-        // Handle files() returning Array of File objects
-        let resolved_first = match first {
-            Object::Array(arr) => arr.first().unwrap_or(&Object::None),
-            other => other,
-        };
-        let code = match resolved_first {
-            Object::File(f) => {
-                let path = if std::path::Path::new(&f.path).is_absolute() {
-                    f.path.clone()
-                } else if vm.current_subdir.is_empty() {
-                    format!("{}/{}", vm.source_root, f.path)
-                } else {
-                    format!("{}/{}/{}", vm.source_root, vm.current_subdir, f.path)
-                };
-                std::fs::read_to_string(&path).unwrap_or_default()
-            }
-            other => other.to_string_value(),
-        };
+        let code = checked_code(vm, positional.first().copied())?;
         let result = crate::compilers::try_run(c, &code, args);
         let required = VM::get_arg_value(args, "required");
         if result.returncode != 0 {
