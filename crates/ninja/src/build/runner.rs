@@ -1156,16 +1156,11 @@ fn record_cached_deps(state: &State, edge: &Edge, deps_log: &mut DepsLog) -> Res
     Ok(())
 }
 
+/// As in Ninja, any value but an empty one turns `restat` on, `0` too.
 fn rule_has_restat(state: &State, edge: &Edge) -> bool {
-    if let Some(v) = edge.bindings.get("restat") {
-        return matches!(v.as_str(), "1" | "true");
-    }
-    if let Some(rule) = state.rules.get(&edge.rule)
-        && let Some(v) = rule.bindings.get("restat")
-    {
-        return matches!(v.as_str(), "1" | "true");
-    }
-    false
+    edge.bindings.get("restat")
+        .or_else(|| state.rules.get(&edge.rule)?.bindings.get("restat"))
+        .is_some_and(|value| !value.is_empty())
 }
 
 /// Resolve the pool name for an edge by walking the standard binding
