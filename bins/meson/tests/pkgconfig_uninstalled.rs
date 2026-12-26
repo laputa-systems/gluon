@@ -100,3 +100,42 @@ fn uninstalled_direct_dependency_preserves_relative_and_absolute_includes() {
     assert_eq!(field(&pc, "Cflags: "), format!("-I${{prefix}}/include -I${{srcdir}}/include -I{0} -I{0} -DDIRECT", outside.display()));
     assert_eq!(field(&p.pc("direct", false), "Cflags: "), "-I${includedir} -DDIRECT");
 }
+
+#[test]
+fn private_dir_include_uses_the_producing_targets_build_directory() {
+    for (name, include) in [("private-dir-direct", "include_directories: own"), ("private-dir-dep", "dependencies: declare_dependency(include_directories: own)")] {
+        let p = Project::new(name);
+        p.write("meson.build", &format!("project('private-dir', 'c', version: '1.0')\nsubdir('sub')\nown = helper.private_dir_include()\nconsumer = static_library('consumer', 'library.c', {include}, install: true)\nimport('pkgconfig').generate(consumer, filebase: 'consumer')\n"));
+        p.write("sub/meson.build", "helper = static_library('helper', 'helper.c')\n");
+        p.write("sub/helper.c", "int helper(void) { return 1; }\n");
+        p.write("library.c", "#include \"private.h\"\nint consumer(void) { return PRIVATE; }\n");
+        p.write("consumer.c", "#include \"private.h\"\nint consumer(void);\nint main(void) { return consumer() != PRIVATE; }\n");
+        // A source-tree directory with the same relative path is not the
+        // producer's private build directory and must not be searched.
+        p.write("sub/libhelper.a.p/private.h", "#error private header came from the source tree\n");
+        p.setup();
+        // The CLI preserves the absolute build path supplied to setup.
+        let build_root = p.0.join("build");
+        let private_dir = build_root.join("sub/libhelper.a.p");
+        // Simulate a generated header in the producer's actual private output.
+        fs::create_dir_all(&private_dir).unwrap();
+        fs::write(private_dir.join("private.h"), "#define PRIVATE 42\n").unwrap();
+        build(&p.0);
+        let manifest = fs::read_to_string(build_root.join("build.ninja")).unwrap();
+        let edge = manifest.lines().skip_while(|line| !line.starts_with("build libconsumer.a.p/library.c.o:"))
+            .find(|line| line.trim_start().starts_with("ARGS = ")).unwrap();
+        assert!(edge.split_whitespace().any(|arg| arg == "-Isub/libhelper.a.p"), "{edge}");
+        assert!(!edge.contains("../src/sub/libhelper.a.p"), "{edge}");
+        let pc = p.pc("consumer", true);
+        let cflags = field(&pc, "Cflags: ");
+        assert!(cflags.split_whitespace().any(|arg| arg == format!("-I{}", private_dir.display())), "{cflags}");
+        assert!(!cflags.contains("@private"), "{cflags}");
+        assert_eq!(field(&p.pc("consumer", false), "Cflags: "), "-I${includedir}");
+        let libs = field(&pc, "Libs: ");
+        let args = cflags.split_whitespace().chain(libs.split_whitespace()).map(|arg| {
+            arg.replace("${prefix}", build_root.to_str().unwrap()).replace("${srcdir}", p.0.join("src").to_str().unwrap())
+        });
+        success(Command::new("cc").arg(p.0.join("src/consumer.c")).args(args).arg("-o").arg(p.0.join("consumer")).output().unwrap());
+        success(Command::new(p.0.join("consumer")).output().unwrap());
+    }
+}
