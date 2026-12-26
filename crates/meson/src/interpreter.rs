@@ -71,7 +71,7 @@ impl Interpreter {
 
         if let Some(path) = path {
             if let Ok(source) = std::fs::read_to_string(&path) {
-                self.vm.build_data.record_definition_file(path);
+                self.vm.add_definition_file(&path);
                 options::parse_options_file(&source, &mut self.vm.options);
             }
         }

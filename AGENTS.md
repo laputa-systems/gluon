@@ -45,13 +45,16 @@ same passing runs and every other run of that commit passing too. Do not tag rel
   `incremental::missing_dependency_record_rebuilds_the_output` checks missing
   dependency records.
 - Depfiles: `incremental::recorded_header_changes_rebuild_the_output` checks
-  persisted header dependencies; `state::depfile` tests cover parsing. Dyndep
+  persisted header dependencies; `bins/ninja/tests/depfile.rs` checks header names
+  and depfile spellings; `state::depfile` tests cover parsing. Dyndep
   readiness and dry runs have incremental tests and differential fixtures.
 - CLI exits: `tests/differential/test-ninja-observables.sh` checks failure and
   no-op status accounting; Meson `cli::tests` check test-command failures.
 - Meson subset: differential fixtures compare setup and artifacts;
   `crates/meson/tests/configure_file.rs` checks failed `configure_file` inputs
   and commands.
+- Regeneration: `bins/build/tests/regeneration.rs` checks that definition edits
+  rewrite `build.ninja` once and keep the first setup's compiler and flags.
 - Crate unit tests and engine equivalence cover public Rust behavior and generated
   Ninja manifests. Install and introspection JSON have CLI and install fixtures.
 - FFmpeg-build, Laputa and Play are [consumers](docs/testing.md#consumer-checks).

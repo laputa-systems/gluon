@@ -120,6 +120,7 @@ fn cmake_configure_package_config_file(
             .join(&input)
     };
 
+    vm.add_definition_file(&input_path);
     let template = std::fs::read_to_string(&input_path)
         .unwrap_or_else(|_| format!("# CMake config for {}\n", name));
 

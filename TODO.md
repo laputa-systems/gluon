@@ -1,5 +1,5 @@
 Prefix: GLU
-Next: 48
+Next: 53
 
 ### GLU-44 · P2 · run registered tests through meson test
 
@@ -64,15 +64,6 @@ Next: 48
 - **Fix with:** single-source-of-truth
 - **Effort:** S
 
-### GLU-34 · P3 · Ninja depfile parsing corrupts UTF-8 and escaped hashes
-
-- **Area:** Ninja dependency paths
-- **Where:** crates/state/src/depfile.rs (`unfold`, `strip_comment`)
-- **Problem:** Compile with cc -MMD and deps = gcc while including café.h or name#part.h. Both Gluon builds recompile on a warm invocation. Ninja 1.13.2 stays idle and recompiles after an actual edit. The parser converts UTF-8 a byte at a time and treats the escaped hash as a comment.
-- **Recommendation:** Preserve path bytes and consume Make depfile escapes before interpreting comments. Check a warm no-op and a header edit.
-- **Fix with:** reference-parity
-- **Effort:** M
-
 ### GLU-35 · P3 · Meson target introspection omits custom targets
 
 - **Area:** Meson introspection
@@ -118,15 +109,6 @@ Next: 48
 - **Fix with:** bench-pyramid
 - **Effort:** M
 
-### GLU-40 · P3 · meson.build changes do not regenerate build.ninja
-
-- **Area:** meson · backend
-- **Where:** crates/meson/src/backend.rs regeneration edge
-- **Problem:** The regeneration edge depends only on command-based configure_file inputs, so editing meson.build does not rerun setup on the next ninja invocation. Meson regenerates when any build definition file changes.
-- **Recommendation:** Add the processed meson.build and meson_options files to the regeneration edge inputs and test that editing meson.build regenerates once and then idles.
-- **Fix with:** reference-parity
-- **Effort:** S
-
 ### GLU-41 · P3 · Run Muon as an independent Meson oracle
 
 - **Area:** Tests · Meson semantics
@@ -136,3 +118,20 @@ Next: 48
 - **Fix with:** reference-parity
 - **Effort:** M
 
+### GLU-51 · P3 · a generated header known only from a depfile is not built first
+
+- **Area:** Ninja dependency discovery
+- **Where:** crates/ninja/src/build/plan.rs (`build_plan_with_producers`), crates/ninja/src/build/runner.rs (`load_discovered`)
+- **Problem:** Build `out` from an edge whose depfile names `gen.h`, generate `gen.h` from `src`, and declare no dependency between the two edges. After `out` and `gen.h` are built, edit `src` and build `out`. Ninja 1.13.2 adds recorded dependencies to the graph, so it runs both edges. Gluon plans from the manifest alone and reports no work, leaving `out` stale. An order-only input on `gen.h`, which Meson writes, avoids it.
+- **Recommendation:** Load recorded dependencies before planning so that their producers join the plan and its ordering, and report a cycle as Ninja does.
+- **Fix with:** reference-parity
+- **Effort:** M
+
+### GLU-52 · P3 · reconfiguring takes a new option default that Meson ignores
+
+- **Area:** Meson options
+- **Where:** crates/meson/src/cli.rs (`reconfigure`), crates/meson/src/builtins/functions.rs (project option loading)
+- **Problem:** Set up a project with `option('o', type: 'string', value: 'x')`, change the default to `'y'` and reconfigure, or build, which regenerates. Meson 1.12.1 stores option values and `get_option('o')` stays `x`. Gluon stores only the command line and evaluates the option files again, so it becomes `y`.
+- **Recommendation:** Store the resolved project option values and reuse one while its definition still accepts it, as `OptionStore.update_project_options` does.
+- **Fix with:** reference-parity
+- **Effort:** M
