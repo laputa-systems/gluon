@@ -47,15 +47,6 @@ Next: 57
 - **Fix with:** single-source-of-truth
 - **Effort:** S
 
-### GLU-36 · P3 · Meson setup silently accepts malformed option files
-
-- **Area:** Meson option parsing
-- **Where:** crates/meson/src/options.rs (`parse_options_file`), crates/meson/src/builtins/functions.rs (project option loading)
-- **Problem:** Use project('m') in meson.build and an unterminated option( in meson.options. Gluon setup exits zero. Meson 1.12.1 exits one and reports the unexpected end at meson.options:1:8.
-- **Recommendation:** Surface read and syntax failures with file and position. Preserve optional and valid option files.
-- **Fix with:** error-model
-- **Effort:** S
-
 ### GLU-37 · P3 · decide whether to retire unused deps log recompaction API
 
 - **Area:** Needs owner · state public API

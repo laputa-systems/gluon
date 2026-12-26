@@ -56,27 +56,6 @@ impl Interpreter {
         }
     }
 
-    pub fn load_options_file(&mut self, source_root: &str) {
-        // Try meson.options first, then meson_options.txt
-        let options_file = format!("{}/meson.options", source_root);
-        let legacy_options = format!("{}/meson_options.txt", source_root);
-
-        let path = if Path::new(&options_file).exists() {
-            Some(options_file)
-        } else if Path::new(&legacy_options).exists() {
-            Some(legacy_options)
-        } else {
-            None
-        };
-
-        if let Some(path) = path {
-            if let Ok(source) = std::fs::read_to_string(&path) {
-                self.vm.build_data.record_definition_file(path);
-                options::parse_options_file(&source, &mut self.vm.options);
-            }
-        }
-    }
-
     pub fn run(&mut self, source: &str) -> Result<(), String> {
         let mut lexer = Lexer::new(source);
         let tokens = lexer.tokenize()?;
