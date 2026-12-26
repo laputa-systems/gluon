@@ -135,8 +135,15 @@ impl NinjaBackend {
         project: &ProjectInfo,
         build_data: &BuildData,
     ) -> Result<(), String> {
+        // A successful add_languages() (including one in a subproject)
+        // registers its compiler in the build-wide roster. Keep the declared
+        // project languages too, for existing rule selection.
+        let has_language = |language: &str| {
+            project.languages.iter().any(|l| l == language)
+                || build_data.compilers.contains_key(language)
+        };
         // C compiler rule
-        if project.languages.iter().any(|l| l == "c" || l == "objc") {
+        if has_language("c") || has_language("objc") {
             writeln!(out, "rule c_COMPILER").unwrap();
             writeln!(
                 out,
@@ -154,7 +161,7 @@ impl NinjaBackend {
             .targets
             .iter()
             .any(|t| t.sources.iter().any(|s| s.ends_with(".m") || s.ends_with(".mm")));
-        if project.languages.iter().any(|l| l == "objc") || has_objc_sources {
+        if has_language("objc") || has_objc_sources {
             writeln!(out, "rule objc_COMPILER").unwrap();
             writeln!(
                 out,
@@ -179,11 +186,7 @@ impl NinjaBackend {
         }
 
         // C++ compiler rule
-        if project
-            .languages
-            .iter()
-            .any(|l| l == "cpp" || l == "c++" || l == "objcpp")
-        {
+        if has_language("cpp") || has_language("c++") || has_language("objcpp") {
             writeln!(out, "rule cpp_COMPILER").unwrap();
             writeln!(
                 out,
@@ -198,7 +201,7 @@ impl NinjaBackend {
         }
 
         // Rust compiler rule
-        if project.languages.iter().any(|l| l == "rust") {
+        if has_language("rust") {
             writeln!(out, "rule rust_COMPILER").unwrap();
             writeln!(
                 out,
@@ -212,7 +215,7 @@ impl NinjaBackend {
         }
 
         // Fortran compiler rule
-        if project.languages.iter().any(|l| l == "fortran") {
+        if has_language("fortran") {
             writeln!(out, "rule fortran_COMPILER").unwrap();
             writeln!(out, "  command = gfortran $ARGS -o $out -c $in").unwrap();
             writeln!(out, "  description = Compiling Fortran object $out").unwrap();
@@ -220,7 +223,7 @@ impl NinjaBackend {
         }
 
         // D compiler rule
-        if project.languages.iter().any(|l| l == "d") {
+        if has_language("d") {
             writeln!(out, "rule d_COMPILER").unwrap();
             writeln!(out, "  command = ldc2 $ARGS -of=$out -c $in").unwrap();
             writeln!(out, "  description = Compiling D object $out").unwrap();
@@ -228,7 +231,7 @@ impl NinjaBackend {
         }
 
         // Vala compiler rule
-        if project.languages.iter().any(|l| l == "vala") {
+        if has_language("vala") {
             writeln!(out, "rule vala_COMPILER").unwrap();
             writeln!(out, "  command = valac $ARGS -C $in").unwrap();
             writeln!(out, "  description = Compiling Vala source $out").unwrap();
@@ -487,13 +490,14 @@ impl NinjaBackend {
 
         match target.target_type {
             TargetType::Executable => {
-                let link_rule = format!("{}_LINKER", self.link_language(build_data, target, &lang));
+                let link_language = self.link_language(build_data, target, &lang);
+                let link_rule = format!("{link_language}_LINKER");
                 let link_targets = self.collect_link_targets(build_data, target);
                 let custom_link_inputs = self.collect_custom_link_inputs(build_data, target);
                 let link_args = self.link_arguments(
                     target,
                     build_data,
-                    &lang,
+                    &link_language,
                     &link_targets,
                     &custom_link_inputs,
                 );
@@ -535,13 +539,14 @@ impl NinjaBackend {
                 writeln!(out).unwrap();
             }
             TargetType::SharedLibrary | TargetType::SharedModule => {
-                let link_rule = format!("{}_LINKER", self.link_language(build_data, target, &lang));
+                let link_language = self.link_language(build_data, target, &lang);
+                let link_rule = format!("{link_language}_LINKER");
                 let link_targets = self.collect_link_targets(build_data, target);
                 let custom_link_inputs = self.collect_custom_link_inputs(build_data, target);
                 let link_args = self.link_arguments(
                     target,
                     build_data,
-                    &lang,
+                    &link_language,
                     &link_targets,
                     &custom_link_inputs,
                 );
@@ -1263,12 +1268,17 @@ impl NinjaBackend {
         ))
     }
 
+    fn extracted_target<'a>(build_data: &'a BuildData, item: &ExtractedObjects) -> Option<&'a BuildTarget> {
+        build_data.targets.iter().find(|target| {
+            target.id == item.target.id && item.target.outputs.first() == Some(&target.output_name)
+        })
+    }
+
     fn extracted_objects(&self, build_data: &BuildData, extracted: &[ExtractedObjects]) -> Result<Vec<String>, String> {
         let mut objects = Vec::new();
         for item in extracted {
-            let target = build_data.targets.iter().find(|target| {
-                target.id == item.target.id && item.target.outputs.first() == Some(&target.output_name)
-            }).ok_or_else(|| format!("Unknown extracted object target: {}", item.target.id))?;
+            let target = Self::extracted_target(build_data, item)
+                .ok_or_else(|| format!("Unknown extracted object target: {}", item.target.id))?;
             if item.recursive {
                 if target.target_type == TargetType::StaticLibrary {
                     objects.extend(self.absorbed_whole_archive_objects(build_data, target)?);
@@ -1811,7 +1821,22 @@ impl NinjaBackend {
             .collect_link_targets(build_data, target)
             .iter()
             .any(|linked| self.detect_target_language(linked) == "cpp");
-        if links_cpp {
+        let extracts_cpp = target
+            .objects
+            .iter()
+            .filter_map(|item| Self::extracted_target(build_data, item))
+            .any(|producer| {
+                producer.sources.iter().any(|source| {
+                    // Only the immediate producer's own compiled sources contribute
+                    // languages. Recursive extraction can also supply nested objects,
+                    // which do not participate in this choice.
+                    !source.starts_with("<genout:")
+                        && built_object(source).is_none()
+                        && self.target_object_path(producer, source).is_some()
+                        && self.detect_file_language(self.object_source_name(source), "c") == "cpp"
+                })
+            });
+        if links_cpp || extracts_cpp {
             "cpp".to_string()
         } else {
             own.to_string()

@@ -1,0 +1,2 @@
+--prefix=/usr
+-Dlocaledir=share/probe-locale

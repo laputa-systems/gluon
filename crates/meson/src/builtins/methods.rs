@@ -1341,6 +1341,12 @@ fn dep_partial_dependency(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Resul
         let mut pd = DependencyData::not_found(&d.name);
         pd.found = d.found;
         pd.version = d.version.clone();
+        // A partial pkg-config dependency still names the same package and
+        // version requirements; only its selected usage flags are filtered.
+        if d.kind == "pkgconfig" {
+            pd.kind = d.kind.clone();
+            pd.version_reqs = d.version_reqs.clone();
+        }
         if compile_args {
             pd.compile_args = d.compile_args.clone();
         }

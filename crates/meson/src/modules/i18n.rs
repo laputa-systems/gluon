@@ -2,6 +2,9 @@
 use crate::builtins::functions::resolved_file_path;
 use crate::objects::*;
 use crate::vm::*;
+use std::ffi::OsStr;
+use std::io::ErrorKind;
+use std::path::Path;
 
 pub fn register(vm: &mut VM) {
     vm.method_registry.insert(
@@ -101,14 +104,50 @@ fn i18n_gettext(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, 
         _ => return Err("i18n.gettext: first argument must be a package name".to_string()),
     };
 
+    let source_dir = Path::new(&vm.source_root).join(&vm.current_subdir);
+    let msgfmt = crate::tool_path::find(OsStr::new("msgfmt"), std::env::var_os("PATH").as_deref());
+    let Some(msgfmt) = msgfmt else {
+        eprintln!("WARNING: Gettext not found, all translation (po) targets will be ignored.");
+        return Ok(Object::None);
+    };
+    let msgfmt = std::path::absolute(&msgfmt)
+        .map_err(|error| format!("i18n.gettext: cannot resolve msgfmt: {error}"))?;
+    let msgfmt = msgfmt.to_str().ok_or("i18n.gettext: msgfmt path is not UTF-8")?;
     let args_list = VM::get_arg_string_array(args, "args");
+    let msgfmt_args = VM::get_arg_string_array(args, "msgfmt_args");
     let _data_dirs = VM::get_arg_string_array(args, "data_dirs");
-    let languages = VM::get_arg_string_array(args, "languages");
+    let mut languages = VM::get_arg_string_array(args, "languages");
+    if languages.is_empty() {
+        let linguas = source_dir.join("LINGUAS");
+        match std::fs::read_to_string(&linguas) {
+            Ok(text) => {
+                languages = text.lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty() && !line.starts_with('#'))
+                    .flat_map(str::split_whitespace)
+                    .map(str::to_string)
+                    .collect();
+            }
+            Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::PermissionDenied) => {
+                eprintln!("Could not find file LINGUAS in {}", source_dir.display());
+            }
+            Err(error) => return Err(format!("i18n.gettext: cannot read {}: {error}", linguas.display())),
+        }
+    }
     let install = VM::get_arg_bool(args, "install", true);
     let install_dir = VM::get_arg_str(args, "install_dir", 99)
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| "share/locale".to_string());
+        .filter(|dir| !dir.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| crate::options::builtin_string(&vm.options, "localedir"));
     let _preset = VM::get_arg_str(args, "preset", 99).map(|s| s.to_string());
+
+    // The locale and domain become path components in both the build and
+    // install trees. Refuse path-like names instead of making a new path.
+    for name in std::iter::once(&package_name).chain(languages.iter()) {
+        if name.is_empty() || name == "." || name == ".." || name.contains('/') || name.contains('\\') {
+            return Err(format!("i18n.gettext: unsupported locale or domain name {name:?}"));
+        }
+    }
 
     // Create pot file target
     let pot_file = format!("{}.pot", package_name);
@@ -176,33 +215,42 @@ fn i18n_gettext(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, 
 
     // For each language, compile .mo files
     for lang in &languages {
-        let mo_file = format!("{}/{}/LC_MESSAGES/{}.mo", install_dir, lang, package_name);
+        let po_file = source_dir.join(format!("{lang}.po"));
+        if !po_file.is_file() {
+            return Err(format!("i18n.gettext: file {} does not exist", po_file.display()));
+        }
+        let input = po_file.to_str().ok_or("i18n.gettext: translation path is not UTF-8")?;
+        let locale_dir = format!("{lang}/LC_MESSAGES");
+        let subdir = if vm.current_subdir.is_empty() {
+            locale_dir.clone()
+        } else {
+            format!("{}/{}", vm.current_subdir, locale_dir)
+        };
+        // Separate build directories let every installed file use the gettext
+        // domain name, even when several languages belong to the same domain.
+        let mut command = vec![msgfmt.to_string(), "-o".to_string(), "@OUTPUT@".to_string(), "@INPUT@".to_string()];
+        command.extend(msgfmt_args.iter().cloned());
         let mo_id = format!("i18n_mo_{}_{}", package_name, lang);
         vm.build_data.custom_targets.push(CustomTarget {
             name: format!("{}-{}.mo", package_name, lang),
             id: mo_id,
-            command: vec![
-                "msgfmt".to_string(),
-                "@INPUT@".to_string(),
-                "-o".to_string(),
-                "@OUTPUT@".to_string(),
-            ],
-            input: vec![format!("{}.po", lang)],
-            output: vec![format!("{}.mo", lang)],
+            command,
+            input: vec![input.to_string()],
+            output: vec![format!("{package_name}.mo")],
             depends: Vec::new(),
             depend_files: Vec::new(),
             depfile: None,
             capture: false,
             feed: false,
             install,
-            install_dir: vec![format!("{}/{}/LC_MESSAGES", install_dir, lang)],
+            install_dir: vec![crate::options::join_install_path(&install_dir, &locale_dir)],
             install_mode: None,
             install_tag: vec![Some("i18n".to_string())],
             subproject: vm.subproject_name.clone(),
             build_by_default: true,
             build_always_stale: false,
             env: std::collections::HashMap::new(),
-            subdir: vm.current_subdir.clone(),
+            subdir,
         });
     }
 
