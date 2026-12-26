@@ -262,7 +262,8 @@ fn external_dependency_includes_are_not_uninstalled_declarations() {
         let installed_libs = if linked { " -lhelper" } else { "" };
         let uninstalled_libs = if linked { " -L${prefix}/nested -lhelper" } else { "" };
         let common = format!("Name: consumer\nDescription: residual: consumer\nVersion: 1.0\n{requires}");
-        assert_eq!(p.pc("consumer", true), format!("prefix={}\nincludedir=${{prefix}}/include\nlibdir=${{prefix}}/lib\nsrcdir={}\n\n{common}Libs: -L${{prefix}} -lconsumer{uninstalled_libs}\nCflags: {cflags}\n", build_root.display(), src.display()), "{name}");
+        // Setup canonicalizes the source directory, but preserves the supplied build path.
+        assert_eq!(p.pc("consumer", true), format!("prefix={}\nincludedir=${{prefix}}/include\nlibdir=${{prefix}}/lib\nsrcdir={}\n\n{common}Libs: -L${{prefix}} -lconsumer{uninstalled_libs}\nCflags: {cflags}\n", build_root.display(), fs::canonicalize(&src).unwrap().display()), "{name}");
         assert_eq!(p.pc("consumer", false), format!("prefix=/opt/glu24\nincludedir=${{prefix}}/include\nlibdir=${{prefix}}/lib\n\n{common}Libs: -L${{libdir}} -lconsumer{installed_libs}\nCflags: -I${{includedir}}\n"), "{name}");
         build(&p.0);
         // Shared-library implementation includes are not consumer headers.
