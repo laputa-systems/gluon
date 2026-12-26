@@ -43,3 +43,11 @@ pkg.generate(
   version: '2.3.4',
   libraries: shared_only,
 )
+
+# A partial pkg-config dependency retains its package requirement and version.
+pkg.generate(
+  name: 'pkgconfig-generate-partial',
+  description: 'partial dependency keeps its pkgconfig origin',
+  version: '2.3.4',
+  requires_private: zlib.partial_dependency(includes: true),
+)
