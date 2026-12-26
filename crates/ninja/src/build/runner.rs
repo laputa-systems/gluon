@@ -879,6 +879,9 @@ fn schedule(
                     }
                 }
                 OutcomeKind::Failed { code, combined } => {
+                    if let Some(writer) = &mut log_writer {
+                        writer.record(&edge_run.changed_outputs(), &log::LogEntry::FAILED);
+                    }
                     // A failed edge never releases its dependents. Mark the
                     // subtree as blocked as well, so blocked dyndep producers
                     // do not prevent independent metadata from being loaded.
@@ -1029,7 +1032,13 @@ fn edge_needs_run(
         let Some(observed) = files.mtime_of(o) else {
             return true;
         };
-        let built_ns = built_ns(previous_log.entries.get(o), observed, restat, generator);
+        let entry = previous_log.entries.get(o);
+        // An edge that a dyndep file or `generator` spares the comparison of
+        // commands still has to notice this.
+        if entry == Some(&log::LogEntry::FAILED) {
+            return true;
+        }
+        let built_ns = built_ns(entry, observed, restat, generator);
         let input_mtime = *newest_input
             .get_or_insert_with(|| log::mtime_to_ns(newest_input_mtime(edge, phony_mtimes, files).max(newest_discovered)));
         if built_ns < input_mtime {
@@ -1351,6 +1360,15 @@ impl RunningEdge {
             newest = newest.max(mtime);
         }
         newest
+    }
+
+    /// What a failed command may have half written.
+    fn changed_outputs(&self) -> Vec<String> {
+        self.outputs
+            .iter()
+            .filter(|output| read_mtime(output.path.as_ref()) != output.mtime)
+            .map(|output| output.path.clone())
+            .collect()
     }
 
     /// Removes what an interrupted command may have half written.

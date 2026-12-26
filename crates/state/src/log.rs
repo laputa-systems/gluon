@@ -35,7 +35,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub const CURRENT_VERSION: u32 = 6;
 
 /// One per-output entry in the on-disk log.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogEntry {
     pub start_ms: u64,
     pub end_ms: u64,
@@ -44,6 +44,12 @@ pub struct LogEntry {
     /// the newest output's mtime. `0` means unknown.
     pub mtime_ns: u128,
     pub command_hash: u64,
+}
+
+impl LogEntry {
+    /// Logged for an output that a failed command wrote, so that the next
+    /// build does not take it for a finished one. No command has this hash.
+    pub const FAILED: Self = Self { start_ms: 0, end_ms: 0, mtime_ns: 0, command_hash: 0 };
 }
 
 /// In-memory view of a parsed `.ninja_log`.
