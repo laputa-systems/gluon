@@ -2642,35 +2642,43 @@ fn module_found(_vm: &mut VM, obj: &Object, _args: &[CallArg]) -> Result<Object,
 // ---- Compiler methods (registered separately) ----
 
 /// Resolve include_directories and dependencies kwargs to -I flags
-fn resolve_include_dirs(vm: &VM, args: &[CallArg]) -> Vec<String> {
+fn resolve_include_dirs(vm: &VM, args: &[CallArg]) -> Result<Vec<String>, String> {
     let mut result = Vec::new();
     let inc_value = VM::get_arg_value(args, "include_directories");
 
-    let process_dirs = |data: &IncludeDirsData, result: &mut Vec<String>| {
-        for dir in &data.dirs {
-            if std::path::Path::new(dir).is_absolute() {
-                result.push(format!("-I{dir}"));
-            } else {
-                // The declaration already includes its subdirectory. Direct
-                // compiler include arguments search source before build.
-                result.push(format!("-I{}/{dir}", vm.source_root));
-                result.push(format!("-I{}/{dir}", vm.build_root));
-            }
+    let process_dir = |dir: &str, result: &mut Vec<String>| {
+        if std::path::Path::new(dir).is_absolute() {
+            result.push(format!("-I{dir}"));
+        } else {
+            // The declaration already includes its subdirectory. Direct
+            // compiler include arguments search source before build.
+            result.push(format!("-I{}/{dir}", vm.source_root));
+            result.push(format!("-I{}/{dir}", vm.build_root));
         }
     };
 
-    match inc_value {
-        Some(Object::Array(arr)) => {
-            for item in arr {
-                if let Object::IncludeDirs(data) = item {
-                    process_dirs(data, &mut result);
+    if let Some(value) = inc_value {
+        // Listify nested arrays in order, but reject rather than coerce or
+        // silently drop an invalid element.
+        let mut pending = vec![value];
+        while let Some(item) = pending.pop() {
+            match item {
+                Object::Array(items) => pending.extend(items.iter().rev()),
+                Object::IncludeDirs(data) => {
+                    for dir in &data.dirs {
+                        process_dir(dir, &mut result);
+                    }
                 }
+                Object::String(s) => {
+                    let dir = super::functions::raw_probe_include_dir(vm, s)?;
+                    process_dir(&dir, &mut result);
+                }
+                other => return Err(format!(
+                    "include_directories takes strings or include_directories objects, not {}",
+                    other.type_name()
+                )),
             }
         }
-        Some(Object::IncludeDirs(data)) => {
-            process_dirs(data, &mut result);
-        }
-        _ => {}
     }
 
     // Also resolve include dirs from dependencies kwarg
@@ -2703,7 +2711,7 @@ fn resolve_include_dirs(vm: &VM, args: &[CallArg]) -> Vec<String> {
         _ => {}
     }
 
-    result
+    Ok(result)
 }
 
 /// Flatten positional arguments into a list of strings.
@@ -2958,7 +2966,7 @@ fn compiler_has_header_symbol(
             .map(|v| v.to_string_value())
             .unwrap_or_default();
         // Resolve include_directories and dependencies kwargs into -I flags
-        let inc_args = resolve_include_dirs(vm, args);
+        let inc_args = resolve_include_dirs(vm, args)?;
         let augmented_args = if !inc_args.is_empty() {
             let mut extra = crate::compilers::extra_args_from_callargs(args);
             extra.extend(inc_args);
@@ -3211,7 +3219,7 @@ fn compiler_compiles(vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Obje
             other => other.to_string_value(),
         };
         // Resolve include_directories to -I flags and add as extra args
-        let inc_args = resolve_include_dirs(vm, args);
+        let inc_args = resolve_include_dirs(vm, args)?;
         let mut augmented_args: Vec<CallArg> = args.to_vec();
         if !inc_args.is_empty() {
             // Merge include dir flags into the "args" kwarg
@@ -3469,7 +3477,7 @@ fn compiler_get_define(vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Ob
             .map(|v| v.to_string_value())
             .unwrap_or_default();
         // Resolve include_directories to -I flags and merge into args
-        let inc_args = resolve_include_dirs(vm, args);
+        let inc_args = resolve_include_dirs(vm, args)?;
         let augmented_args = if !inc_args.is_empty() {
             let mut extra = crate::compilers::extra_args_from_callargs(args);
             extra.extend(inc_args);

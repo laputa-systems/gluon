@@ -4124,29 +4124,7 @@ fn run_command_push_arg(vm: &VM, arg: &Object, cmd_parts: &mut Vec<String>) {
     }
 }
 
-fn builtin_include_directories(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
-    // Meson flattens the positional arguments, so include_directories(['a', 'b'])
-    // names both directories.
-    let mut positional = Vec::new();
-    for arg in VM::get_positional_args(args) {
-        flatten_objects(arg, &mut positional);
-    }
-    let is_system = VM::get_arg_bool(args, "is_system", false);
-
-    let mut dirs = Vec::new();
-    for arg in &positional {
-        if let Object::String(s) = arg {
-            // Reject absolute paths that point inside the source tree
-            if s.starts_with('/') {
-                let source_root_prefix = format!("{}/", vm.source_root);
-                let top_source_root_prefix = format!("{}/", vm.top_source_root);
-                if s == &vm.source_root
-                    || s.starts_with(&source_root_prefix)
-                    || s == &vm.top_source_root
-                    || s.starts_with(&top_source_root_prefix)
-                {
-                    return Err(format!(
-                        "Tried to form an absolute path to a dir in the source tree.
+const SOURCE_INCLUDE_ERROR: &str = "Tried to form an absolute path to a dir in the source tree.
 You should not do that but use relative paths instead, for
 directories that are part of your project.
 
@@ -4166,16 +4144,55 @@ different subdirectory.
 
 Note that this error message can also be triggered by
 external dependencies being installed within your source
-tree - it's not recommended to do this."
-                    ));
-                }
-            }
-            let full = if s.starts_with('/') || vm.current_subdir.is_empty() {
-                s.clone()
-            } else {
-                format!("{}/{}", vm.current_subdir, s)
-            };
-            dirs.push(full);
+tree - it's not recommended to do this.";
+
+fn declared_include_dir(vm: &VM, s: &str) -> Result<String, String> {
+    // Retain the declaration's existing refusal and subdirectory handling.
+    if s.starts_with('/') {
+        let source_root_prefix = format!("{}/", vm.source_root);
+        let top_source_root_prefix = format!("{}/", vm.top_source_root);
+        if s == vm.source_root.as_str()
+            || s.starts_with(&source_root_prefix)
+            || s == vm.top_source_root.as_str()
+            || s.starts_with(&top_source_root_prefix)
+        {
+            return Err(SOURCE_INCLUDE_ERROR.to_string());
+        }
+    }
+    Ok(join_subdir(&vm.current_subdir, s))
+}
+
+pub(crate) fn raw_probe_include_dir(vm: &VM, s: &str) -> Result<String, String> {
+    let path = Path::new(s);
+    // Meson's raw include declaration checks lexical path components; no
+    // canonicalization is needed, and the existing typed values stay intact.
+    if path.is_absolute()
+        && (path.starts_with(&vm.source_root) || path.starts_with(&vm.top_source_root))
+    {
+        return Err(SOURCE_INCLUDE_ERROR.to_string());
+    }
+    let dir = declared_include_dir(vm, s)?;
+    if !Path::new(&vm.source_root).join(&dir).is_dir()
+        && !Path::new(&vm.build_root).join(&dir).is_dir()
+    {
+        return Err(format!("Include dir {s} does not exist."));
+    }
+    Ok(dir)
+}
+
+fn builtin_include_directories(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
+    // Meson flattens the positional arguments, so include_directories(['a', 'b'])
+    // names both directories.
+    let mut positional = Vec::new();
+    for arg in VM::get_positional_args(args) {
+        flatten_objects(arg, &mut positional);
+    }
+    let is_system = VM::get_arg_bool(args, "is_system", false);
+
+    let mut dirs = Vec::new();
+    for arg in &positional {
+        if let Object::String(s) = arg {
+            dirs.push(declared_include_dir(vm, s)?);
         }
     }
 
