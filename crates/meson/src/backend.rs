@@ -2,7 +2,7 @@ use crate::mtest::plan::{Machine, Test, TestPlan};
 use crate::objects::*;
 use crate::vm::*;
 /// Ninja backend: generates build.ninja from the interpreter's build data.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 use std::path::Path;
 
@@ -26,6 +26,18 @@ pub struct Toolchain {
     pub cpp: Vec<String>,
     pub archiver: Vec<String>,
     pub archiver_args: String,
+}
+
+/// The libraries that a target names to link to.
+fn linked_references(target: &BuildTarget) -> impl Iterator<Item = &BuildTargetRef> {
+    target.link_with.iter().chain(target.link_whole.iter()).filter_map(|object| match object {
+        Object::BuildTarget(reference) => Some(reference),
+        Object::BothLibraries(shared, _) => match &**shared {
+            Object::BuildTarget(reference) => Some(reference),
+            _ => None,
+        },
+        _ => None,
+    })
 }
 
 impl Default for Toolchain {
@@ -84,8 +96,9 @@ impl NinjaBackend {
         self.write_rules(&mut out, project, build_data)?;
 
         // Build edges for each target
+        let linked_files = self.linked_generated_files(build_data);
         for target in &build_data.targets {
-            self.write_target(&mut out, target, build_data)?;
+            self.write_target(&mut out, target, build_data, &linked_files)?;
         }
 
         for pp in &build_data.preprocess_targets {
@@ -322,6 +335,7 @@ impl NinjaBackend {
         out: &mut String,
         target: &BuildTarget,
         build_data: &BuildData,
+        linked_files: &HashMap<&str, Vec<&str>>,
     ) -> Result<(), String> {
         let target_dir = if target.subdir.is_empty() {
             String::new()
@@ -353,6 +367,13 @@ impl NinjaBackend {
         }
         gen_include_dirs.sort();
         gen_include_dirs.dedup();
+        for reference in linked_references(target) {
+            for file in linked_files.get(reference.id.as_str()).into_iter().flatten() {
+                if !gen_order.iter().any(|known| known == file) {
+                    gen_order.push(file.to_string());
+                }
+            }
+        }
 
         for source in &target.sources {
             if source.starts_with("<generated:") || source.starts_with("<orderonly:") {
@@ -553,6 +574,24 @@ impl NinjaBackend {
         }
 
         Ok(())
+    }
+
+    /// For each target, the generated files that a compile of anything that links to it has to
+    /// wait for, because a header of the library may include them: its own and those of the
+    /// libraries that it links to. Meson does this only for the outputs of a generator(), so with
+    /// it a clean build that needs the header of a custom_target() depends on the schedule.
+    ///
+    /// This can't close a cycle: a target only names what the build files define before it.
+    fn linked_generated_files<'a>(&self, build_data: &'a BuildData) -> HashMap<&'a str, Vec<&'a str>> {
+        let mut files: HashMap<&str, Vec<&str>> = HashMap::new();
+        for target in &build_data.targets {
+            let own = target.sources.iter().filter_map(|source| source.strip_prefix("<orderonly:")?.strip_suffix('>'));
+            let linked = linked_references(target).filter_map(|reference| files.get(reference.id.as_str())).flatten().copied();
+            let mut seen = HashSet::new();
+            let all = own.chain(linked).filter(|path| seen.insert(*path)).collect();
+            files.insert(&target.id, all);
+        }
+        files
     }
 
     fn write_custom_target(&self, out: &mut String, ct: &CustomTarget) -> Result<(), String> {
