@@ -36,6 +36,7 @@ impl Project {
             .arg(self.0.join("build"))
             .arg(self.0.join("src"))
             .env("PKG_CONFIG_PATH", self.0.join("pc"))
+            .env("PATH", format!("{}:{}", self.0.join("bin").display(), std::env::var("PATH").unwrap()))
             .output()
             .unwrap()
     }
@@ -144,6 +145,24 @@ assert(not find_program('suffix', version: ['>=1.0', '<1.2'], required: false).f
 subproject('tools')
 assert(find_program('gluon-ours', version: '>=3').found())
 assert(not find_program('gluon-ours', version: '>=9', required: false).found())
+"#,
+    );
+}
+
+#[test]
+fn a_config_tool_is_tried_when_cmake_gives_no_version() {
+    let project = Project::new("config-tool");
+    project.program("bin/cmake", "exit 0");
+    project.program(
+        "bin/gluonpkg-config",
+        "case $1 in --version) echo 1.5 ;; --libs) echo -lgluonpkg ;; esac",
+    );
+    project.check(
+        r#"project('config-tool')
+assert(dependency('gluonpkg', version: ['>=1.2', '<2']).version() == '1.5')
+assert(not dependency('gluonpkg', version: '>=2', required: false).found())
+assert(not dependency('gluoncmake', version: '>=1', method: 'cmake', required: false).found())
+assert(dependency('gluoncmake', method: 'cmake').found())
 "#,
     );
 }

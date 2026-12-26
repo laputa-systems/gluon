@@ -403,6 +403,11 @@ fn find_cmake(
     version_reqs: &[String],
     components: &[String],
 ) -> Option<Object> {
+    // This search gives no version, so it can meet no requirement. Another
+    // method still can.
+    if !version_reqs.is_empty() {
+        return None;
+    }
     let probe_dir = std::path::Path::new(&vm.build_root)
         .join("meson-private")
         .join(format!("cmake_{}", name));
