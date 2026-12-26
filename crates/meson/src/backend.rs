@@ -2027,8 +2027,7 @@ fn ninja_command(parts: &[String]) -> String {
         .replace('$', "$$")
 }
 
-/// Project the metadata for an explicitly declared custom target whose
-/// outputs the backend hosts in the top-level project's build tree.
+/// Project the metadata for an explicitly declared custom target.
 fn custom_target_introspection(
     target: &CustomTarget,
     source_root: &str,
@@ -2116,13 +2115,11 @@ pub fn write_introspection(
             })
         })
         .collect();
-    // Synthetic targets such as vcs_tag and subproject output placement have
-    // separate metadata/graph semantics. Do not invent their public identity.
+    // Synthetic targets such as vcs_tag have separate metadata/graph
+    // semantics. Do not invent their public identity.
     for (index, target) in build_data.custom_targets.iter().enumerate() {
-        if let Some(source_root) = build_data.custom_target_definitions.get(&index)
-            && source_root == &install_plan.source_root
-        {
-            targets.push(custom_target_introspection(target, source_root, build_root, install_plan)?);
+        if build_data.custom_target_definitions.contains(&index) {
+            targets.push(custom_target_introspection(target, &install_plan.source_root, build_root, install_plan)?);
         }
     }
     std::fs::write(

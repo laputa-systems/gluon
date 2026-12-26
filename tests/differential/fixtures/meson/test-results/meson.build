@@ -39,6 +39,9 @@ test('library', needs_lib)
 test('library path', probe, depends: needs_lib)
 test('script', find_program('check.sh'), args: [files('probe.c'), probe])
 test('plain script', find_program('plain.sh'), args: ['x'])
+# files() is an array, which test() flattens.
+test('script from files', files('plain.sh'), args: ['x'])
+test('script from an array', [files('plain.sh')], args: ['x'])
 
 made = custom_target('made', input: 'check.sh', output: ['made.sh', 'made.txt'],
   command: [find_program('sh'), '-c', 'cp "$0" "$1" && chmod +x "$1" && : >"$2"', '@INPUT@', '@OUTPUT@'])

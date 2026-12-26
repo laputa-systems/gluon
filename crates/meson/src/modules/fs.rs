@@ -455,7 +455,9 @@ fn fs_relative_to(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object
     let base = std::path::Path::new(&base_str);
 
     // Try to strip the base prefix
-    if let Ok(rel) = path.strip_prefix(base) {
+    if path == base {
+        Ok(Object::String(".".to_string()))
+    } else if let Ok(rel) = path.strip_prefix(base) {
         Ok(Object::String(rel.to_string_lossy().to_string()))
     } else {
         // Compute relative path manually

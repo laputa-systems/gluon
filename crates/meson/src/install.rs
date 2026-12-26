@@ -1198,7 +1198,7 @@ fn introspect_command() -> String {
     format!("{} introspect", invocation.iter().map(|arg| shell_quote(arg)).collect::<Vec<_>>().join(" "))
 }
 
-fn script_environment(source_root: &str, build_root: &str) -> Vec<(&'static str, String)> {
+pub(crate) fn script_environment(source_root: &str, build_root: &str) -> Vec<(&'static str, String)> {
     vec![
         ("MESON_SOURCE_ROOT", source_root.to_string()),
         ("MESON_BUILD_ROOT", build_root.to_string()),

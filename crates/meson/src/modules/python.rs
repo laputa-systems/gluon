@@ -1,4 +1,5 @@
 /// Python module: find_installation, extension_module.
+use crate::builtins::functions::resolved_file_path;
 use crate::objects::*;
 use crate::vm::*;
 
@@ -139,7 +140,7 @@ fn python_extension_module(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Resu
         .skip(1)
         .filter_map(|o| match o {
             Object::String(s) => Some(s.clone()),
-            Object::File(f) => Some(f.path.clone()),
+            Object::File(f) => Some(resolved_file_path(vm, f)),
             _ => None,
         })
         .collect();

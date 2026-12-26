@@ -1,4 +1,5 @@
 /// Key-value file parsing module: load.
+use crate::builtins::functions::resolved_file_path;
 use crate::objects::*;
 use crate::vm::*;
 
@@ -14,7 +15,7 @@ fn keyval_load(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, S
 
     let path_str = match positional.first() {
         Some(Object::String(s)) => s.clone(),
-        Some(Object::File(f)) => f.path.clone(),
+        Some(Object::File(f)) => resolved_file_path(vm, f),
         _ => return Err("keyval.load: first argument must be a file path".to_string()),
     };
 

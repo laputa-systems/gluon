@@ -1,16 +1,6 @@
 Prefix: GLU
 Next: 57
 
-### GLU-55 · P1 · subproject targets compile the parent project's sources
-
-- **Area:** meson
-- **Where:** `crates/meson/src/backend.rs` (target source paths and output directories)
-- **Problem:** A target of a subproject resolves plain string sources against the top source directory. `executable('b', 'main.c')` in `subprojects/sub/meson.build` compiles the parent's `main.c` when that file exists, without a warning, and otherwise fails with a missing file. `custom_target` inputs do the same. `files('main.c')` works. The targets are also built in the top build directory, not in `subprojects/sub`, so two projects with a target of the same name collide.
-- **Recommendation:** Resolve sources and outputs of a target from its own subproject, as Meson 1.12.1 does, and compare a parent and a subproject that have the same source and target names with the reference.
-- **Acceptance:** A differential fixture in which a parent and a subproject both have `main.c` and a target with the same name builds the same outputs as Meson 1.12.1 and fails on the current main.
-- **Fix with:** reference-parity
-- **Effort:** M
-
 ### GLU-19 · P3 · shared libraries have no symbol-extractor edge
 
 - **Area:** meson

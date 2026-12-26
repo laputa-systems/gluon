@@ -401,7 +401,7 @@ fn find_cmake(
     version_req: Option<&str>,
     components: &[String],
 ) -> Option<Object> {
-    let probe_dir = std::path::Path::new(&vm.top_build_root)
+    let probe_dir = std::path::Path::new(&vm.build_root)
         .join("meson-private")
         .join(format!("cmake_{}", name));
     std::fs::create_dir_all(&probe_dir).ok()?;

@@ -1,5 +1,6 @@
 /// CMake integration module: write_basic_package_version_file,
 /// configure_package_config_file, subproject.
+use crate::builtins::functions::resolved_file_path;
 use crate::objects::*;
 use crate::vm::*;
 
@@ -90,7 +91,7 @@ fn cmake_configure_package_config_file(
         .to_string();
     let input = match positional.first() {
         Some(Object::String(s)) => s.clone(),
-        Some(Object::File(f)) => f.path.clone(),
+        Some(Object::File(f)) => resolved_file_path(vm, f),
         _ => VM::get_arg_str(args, "input", 0)
             .ok_or("cmake.configure_package_config_file: 'input' is required")?
             .to_string(),
@@ -159,7 +160,7 @@ fn cmake_subproject(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Obje
         .map(|p| p.subproject_dir.clone())
         .unwrap_or_else(|| "subprojects".to_string());
 
-    let subproject_path = std::path::Path::new(&vm.source_root)
+    let subproject_path = std::path::Path::new(&vm.project_source_dir())
         .join(&subproject_dir)
         .join(&name);
 

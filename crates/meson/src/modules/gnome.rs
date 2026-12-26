@@ -1,4 +1,5 @@
 /// GNOME/GLib helpers: compile_resources, generate_gir, compile_schemas, etc.
+use crate::builtins::functions::resolved_file_path;
 use crate::objects::*;
 use crate::vm::*;
 
@@ -47,7 +48,7 @@ fn gnome_compile_resources(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Resu
     };
     let input = match positional.get(1) {
         Some(Object::String(s)) => s.clone(),
-        Some(Object::File(f)) => f.path.clone(),
+        Some(Object::File(f)) => resolved_file_path(vm, f),
         _ => return Err("gnome.compile_resources: second arg must be gresource xml".to_string()),
     };
 
@@ -229,7 +230,7 @@ fn gnome_gdbus_codegen(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<O
 
     let sources = match positional.get(1) {
         Some(Object::String(s)) => vec![s.clone()],
-        Some(Object::File(f)) => vec![f.path.clone()],
+        Some(Object::File(f)) => vec![resolved_file_path(vm, f)],
         _ => VM::get_arg_string_array(args, "sources"),
     };
 
