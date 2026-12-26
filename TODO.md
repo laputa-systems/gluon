@@ -1,5 +1,5 @@
 Prefix: GLU
-Next: 54
+Next: 55
 
 ### GLU-44 · P2 · run registered tests through meson test
 
@@ -127,11 +127,11 @@ Next: 54
 - **Fix with:** reference-parity
 - **Effort:** M
 
-### GLU-53 · P3 · a no-op build stats a shared header once for every file that includes it
+### GLU-54 · P2 · edges do not wait for what a dyndep file written in the same build adds
 
-- **Area:** Ninja build performance
-- **Where:** crates/ninja/src/build/runner.rs (`edge_needs_run`, `mtime_of`)
-- **Problem:** Build 1,500 outputs whose recorded depfiles each name 200 of 3,000 headers, then build again. Ninja 1.13.2 makes 4,501 stat calls and takes 12.9 ms. Gluon makes 306,008 and takes 134 ms. With 5 headers for each output, Gluon takes 11.8 ms.
-- **Recommendation:** Stat each path once in a build, as Ninja's nodes do, and drop a path's time when a command writes it or a dyndep file adds it as an output. Measure both shapes above.
-- **Fix with:** make-it-fast
+- **Area:** Ninja dyndep
+- **Where:** crates/ninja/src/build/runner.rs (`schedule`, `merge_dyndep`)
+- **Problem:** Generate `y` and the dyndep file `dd` in one build, where `dd` says that `a` reads `y`. Ninja 1.13.2 builds `dd`, `y`, then `a`. Gluon with `-j1` runs `a` before `y`, and a clean build fails because `y` is missing. After an edit that rewrites both, `a` keeps the old `y` until the next build. An output that `dd` adds has the same problem for readers that only name it in a depfile.
+- **Recommendation:** When a dyndep file is loaded, add its inputs and outputs to the scheduler's ordering and check the readers of its new outputs again, as `Plan::DyndepsLoaded` does.
+- **Fix with:** reference-parity
 - **Effort:** M
