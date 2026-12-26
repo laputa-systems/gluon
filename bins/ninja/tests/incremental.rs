@@ -866,3 +866,29 @@ fn a_manifest_that_contradicts_itself_is_refused() {
     assert_eq!(fs::read_to_string(dir.join("out")).unwrap(), "one\n");
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn build_records_are_kept_in_builddir() {
+    let dir = scratch("builddir");
+    fs::write(
+        dir.join("build.ninja"),
+        "root = out\nbuilddir = $root/state\nrule compile\n  command = cp source $out && echo '$out: source' > $out.d\n  depfile = $out.d\n  deps = gcc\nbuild output: compile\n",
+    )
+    .unwrap();
+    fs::write(dir.join("source"), "one\n").unwrap();
+    build(&dir, &["-n"]);
+    assert!(!dir.join("out").exists());
+    build(&dir, &[]);
+    for record in [".ninja_log", ".ninja_deps"] {
+        assert!(dir.join("out/state").join(record).exists(), "{record}");
+        assert!(!dir.join(record).exists(), "{record}");
+    }
+    assert_eq!(ran(&run(&dir, &[])), Vec::<String>::new());
+    std::thread::sleep(Duration::from_millis(20));
+    fs::write(dir.join("source"), "two\n").unwrap();
+    build(&dir, &[]);
+    assert_eq!(fs::read_to_string(dir.join("output")).unwrap(), "two\n");
+    fs::remove_dir_all(dir.join("out")).unwrap();
+    assert_eq!(ran(&run(&dir, &[])).len(), 1);
+    fs::remove_dir_all(dir).unwrap();
+}

@@ -99,7 +99,7 @@ pub(crate) fn run_selection(
         }
     }
 
-    let plan = validate_plan(state, &targets, DepsLog::load(".ninja_deps"))?;
+    let plan = validate_plan(state, &targets, DepsLog::load(&state.record_path(".ninja_deps")))?;
     if plan.edges.order.is_empty() {
         if !opts.quiet && announce_no_work {
             println!("ninja: no work to do.");
@@ -206,7 +206,7 @@ fn validate_plan<'a>(state: &'a State, targets: &[String], deps_log: DepsLog) ->
         let mut ready = None;
         for path in dyndeps.pending(|index| planned[index]) {
             if inspected.insert(path.to_string()) && is_file(path) {
-                let build_log = previous_log.get_or_insert_with(|| log::load(".ninja_log"));
+                let build_log = previous_log.get_or_insert_with(|| log::load(&state.record_path(".ninja_log")));
                 if producer_is_ready(&state, path, &dyndeps, build_log, &deps_log, &mut files, &mut HashSet::new())? {
                     ready = Some(path.to_string());
                     break;
@@ -439,8 +439,12 @@ fn schedule(
     // last run wrote so a header touch (or command change) two builds ago
     // still triggers a rebuild today, then keep a writer open to append
     // fresh entries as edges complete.
-    let prev_log = log::load(".ninja_log");
-    let mut log_writer = (!opts.dry_run).then(|| log::Writer::new(".ninja_log"));
+    let log_path = state.record_path(".ninja_log");
+    if !opts.dry_run {
+        ensure_parent_dir(&log_path);
+    }
+    let prev_log = log::load(&log_path);
+    let mut log_writer = (!opts.dry_run).then(|| log::Writer::new(&log_path));
 
     // Nodes start clean, apart from the few that `mark_dirty` finds. The check
     // at dispatch, after the dyndep file has supplied any `restat` binding and
