@@ -161,9 +161,9 @@ fn gcc_depfile_preserves_utf8_and_escaped_hash_headers() {
             .unwrap()
             .set_times(FileTimes::new().set_modified(newer))
             .unwrap();
-        if let Ok(delay) = newer.duration_since(SystemTime::now()) {
-            std::thread::sleep(delay + Duration::from_millis(2));
-        }
+        // The next command must start in a later tick of the file clock.
+        let delay = newer.duration_since(SystemTime::now()).unwrap_or_default();
+        std::thread::sleep(delay + Duration::from_millis(20));
         build(&dir, &[]);
         assert_eq!(Command::new(dir.join("app")).status().unwrap().code(), Some(expected));
         let idle = run(&dir, &[]);
@@ -249,9 +249,9 @@ fn gcc_depfile_the_command_never_writes_stays_idle() {
         .set_times(FileTimes::new().set_modified(newer))
         .unwrap();
     assert!(fs::metadata(dir.join("input")).unwrap().modified().unwrap() > output_time);
-    if let Ok(delay) = newer.duration_since(SystemTime::now()) {
-        std::thread::sleep(delay + Duration::from_millis(2));
-    }
+    // The next command must start in a later tick of the file clock.
+    let delay = newer.duration_since(SystemTime::now()).unwrap_or_default();
+    std::thread::sleep(delay + Duration::from_millis(20));
     let rebuilt = run(&dir, &[]);
     assert!(rebuilt.status.success(), "{rebuilt:?}");
     assert_ne!(rebuilt.stdout, b"ninja: no work to do.\n");

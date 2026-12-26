@@ -13,6 +13,9 @@ For successful Ninja fixtures, the harness compares file contents. After
 each successful Meson or Ninja build, the second Ninja invocation must
 exit successfully without executing an edge. `make test-ci` exercises
 the file and idle checks with injected failures.
+`tests/differential/edits.py REFERENCE CANDIDATE` edits an input while the
+command that read it still runs, and compares which commands the next
+builds run.
 For linked binaries and archives compared by symbols, the harness reads
 defined global symbols in portable `nm` format. Archive member headings
 are ignored, and an extraction error fails the fixture.
@@ -36,6 +39,18 @@ wayland-client, wayland-protocols and the Wayland scanner. The Alpine
 3.24.2 run used `zlib-dev`, `wayland-dev` and `wayland-protocols`.
 Check `.work/tmp/diff/results.log` for skips before recording full
 coverage.
+
+A Meson fixture with a `test-commands` file also runs its tests. Each line is
+`EXIT TOOL ARGS...`, where `meson` stands for `meson test -C BUILD` and `ninja`
+for `ninja -C BUILD`. Both sides must exit with that status and must agree on
+which tests ran, their results, exit statuses, commands and output, which the
+harness reads from `testlog.json`. For `--list` it compares what was printed.
+Files in the fixture's `test-edit` directory replace the sources after the
+build, so that the first command sees a stale binary.
+
+Pass fixture names, such as `meson/test-results`, to `run.sh` to run only those.
+On Debian and its derivatives the reference picks a multiarch `libdir`, so the
+install fixtures differ there; use another system for a full run.
 
 The macOS CI job builds both release binaries and runs
 `bash tests/differential/run-macos.sh`. The script verifies the pinned

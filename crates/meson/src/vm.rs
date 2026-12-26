@@ -1,5 +1,6 @@
 use crate::compiler::{Chunk, Constant, OpCode};
 use crate::objects::Object;
+use crate::mtest::plan::{EnvChanges, Protocol, TestSetup};
 use crate::objects::{ConfigData, EnvData};
 use std::cell::RefCell;
 /// Stack-based virtual machine for executing Meson bytecode.
@@ -123,6 +124,8 @@ pub struct VM {
     pub summary: Vec<(String, Vec<(String, String)>)>,
     /// Whether we are currently inside a subproject
     pub is_subproject: bool,
+    /// The name given to subproject(), empty in the main project
+    pub subproject_name: String,
     /// Top-level source root (for resolving subprojects)
     pub top_source_root: String,
     /// Top-level build root
@@ -155,9 +158,15 @@ pub struct BuildData {
     pub definition_files: Vec<String>,
     pub targets: Vec<BuildTarget>,
     pub custom_targets: Vec<CustomTarget>,
+    /// Source root of explicit custom_target declarations, keyed by their
+    /// append-only owning custom_targets index. Synthetic targets have no entry.
+    pub custom_target_definitions: HashMap<usize, String>,
     pub preprocess_targets: Vec<PreprocessTarget>,
     pub tests: Vec<TestDef>,
     pub benchmarks: Vec<TestDef>,
+    pub test_setups: Vec<TestSetup>,
+    /// The `project:name` of the setup marked `is_default`.
+    pub default_test_setup: Option<String>,
     pub install_headers: Vec<InstallData>,
     pub install_data: Vec<InstallData>,
     pub install_man: Vec<InstallData>,
@@ -189,6 +198,11 @@ pub struct BuildData {
 }
 
 impl BuildData {
+    pub(crate) fn record_custom_target(&mut self, target: CustomTarget, source_root: String) {
+        self.custom_target_definitions.insert(self.custom_targets.len(), source_root);
+        self.custom_targets.push(target);
+    }
+
     pub(crate) fn record_definition_file(&mut self, path: String) {
         if !self.definition_files.contains(&path) {
             self.definition_files.push(path);
@@ -371,15 +385,23 @@ pub struct PreprocessTarget {
 #[derive(Debug, Clone)]
 pub struct TestDef {
     pub name: String,
+    /// The project's name, or the subproject's directory name.
+    pub project: String,
     pub exe: Object,
+    /// The test runs a program of the host machine, or gets one as argument.
+    pub for_host: bool,
+    pub command: Vec<String>,
     pub args: Vec<String>,
-    pub env: HashMap<String, String>,
-    pub should_fail: bool,
+    pub env: EnvChanges,
+    pub expected_fail: bool,
+    pub expected_exitcode: Option<i64>,
     pub timeout: i64,
     pub workdir: Option<String>,
-    pub protocol: String,
+    pub protocol: Protocol,
     pub priority: i64,
+    /// `project` or `project:suite`, never empty.
     pub suite: Vec<String>,
+    /// The targets that the test runs, passes as arguments or lists.
     pub depends: Vec<Object>,
     pub is_parallel: bool,
     pub verbose: bool,
@@ -417,6 +439,7 @@ pub struct ConfigureFile {
     pub encoding: String,
     pub install: bool,
     pub install_dir: Option<String>,
+    pub install_mode: Option<Vec<String>>,
     pub install_tag: Option<String>,
     pub capture: bool,
     pub depfile: Option<String>,
@@ -490,6 +513,7 @@ impl VM {
             options: HashMap::new(),
             summary: Vec::new(),
             is_subproject: false,
+            subproject_name: String::new(),
             top_source_root: String::new(),
             top_build_root: String::new(),
             top_subproject_dir: "subprojects".to_string(),

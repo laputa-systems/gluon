@@ -1419,13 +1419,17 @@ fn target_extract_all_objects(
 }
 
 fn target_private_dir_include(
-    _vm: &mut VM,
+    vm: &mut VM,
     obj: &Object,
     _args: &[CallArg],
 ) -> Result<Object, String> {
     if let Object::BuildTarget(t) = obj {
+        let output = t.outputs.first().ok_or("build target has no output")?;
+        // The backend puts the target's private objects and generated files
+        // in <subdir>/<output>.p under the backend's top build root.
+        let path = std::path::Path::new(&vm.top_build_root).join(&t.subdir).join(format!("{output}.p"));
         Ok(Object::IncludeDirs(IncludeDirsData {
-            dirs: vec![format!("{}@private", t.id)],
+            dirs: vec![path.to_string_lossy().into_owned()],
             is_system: false,
         }))
     } else {
@@ -1682,10 +1686,15 @@ fn env_set(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, Strin
             .first()
             .map(|v| v.to_string_value())
             .unwrap_or_default();
+        let sep = VM::get_arg_str(args, "separator", usize::MAX)
+            .unwrap_or(":")
+            .to_string();
         let value = positional
-            .get(1)
+            .iter()
+            .skip(1)
             .map(|v| v.to_string_value())
-            .unwrap_or_default();
+            .collect::<Vec<_>>()
+            .join(&sep);
         // Check if the variable was previously unset
         let values = env.values.borrow();
         let was_unset = values
@@ -1712,10 +1721,15 @@ fn env_prepend(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, S
             .first()
             .map(|v| v.to_string_value())
             .unwrap_or_default();
+        let sep = VM::get_arg_str(args, "separator", usize::MAX)
+            .unwrap_or(":")
+            .to_string();
         let value = positional
-            .get(1)
+            .iter()
+            .skip(1)
             .map(|v| v.to_string_value())
-            .unwrap_or_default();
+            .collect::<Vec<_>>()
+            .join(&sep);
         // Check if the variable was previously unset
         let values = env.values.borrow();
         let was_unset = values
@@ -1725,9 +1739,6 @@ fn env_prepend(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, S
         if was_unset {
             return Err(format!("You cannot prepend to unset variable '{}'", key));
         }
-        let sep = VM::get_arg_str(args, "separator", usize::MAX)
-            .unwrap_or(":")
-            .to_string();
         env.values
             .borrow_mut()
             .push((key, EnvOp::Prepend(value, sep)));
@@ -1744,10 +1755,15 @@ fn env_append(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, St
             .first()
             .map(|v| v.to_string_value())
             .unwrap_or_default();
+        let sep = VM::get_arg_str(args, "separator", usize::MAX)
+            .unwrap_or(":")
+            .to_string();
         let value = positional
-            .get(1)
+            .iter()
+            .skip(1)
             .map(|v| v.to_string_value())
-            .unwrap_or_default();
+            .collect::<Vec<_>>()
+            .join(&sep);
         // Check if the variable was previously unset
         let values = env.values.borrow();
         let was_unset = values
@@ -1757,9 +1773,6 @@ fn env_append(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, St
         if was_unset {
             return Err(format!("You cannot append to unset variable '{}'", key));
         }
-        let sep = VM::get_arg_str(args, "separator", usize::MAX)
-            .unwrap_or(":")
-            .to_string();
         env.values
             .borrow_mut()
             .push((key, EnvOp::Append(value, sep)));
@@ -2635,19 +2648,14 @@ fn resolve_include_dirs(vm: &VM, args: &[CallArg]) -> Vec<String> {
 
     let process_dirs = |data: &IncludeDirsData, result: &mut Vec<String>| {
         for dir in &data.dirs {
-            // Add both source and build directory variants
-            let source_dir = if vm.current_subdir.is_empty() {
-                format!("{}/{}", vm.source_root, dir)
+            if std::path::Path::new(dir).is_absolute() {
+                result.push(format!("-I{dir}"));
             } else {
-                format!("{}/{}/{}", vm.source_root, vm.current_subdir, dir)
-            };
-            let build_dir = if vm.current_subdir.is_empty() {
-                format!("{}/{}", vm.build_root, dir)
-            } else {
-                format!("{}/{}/{}", vm.build_root, vm.current_subdir, dir)
-            };
-            result.push(format!("-I{}", source_dir));
-            result.push(format!("-I{}", build_dir));
+                // The declaration already includes its subdirectory. Direct
+                // compiler include arguments search source before build.
+                result.push(format!("-I{}/{dir}", vm.source_root));
+                result.push(format!("-I{}/{dir}", vm.build_root));
+            }
         }
     };
 
@@ -2673,8 +2681,12 @@ fn resolve_include_dirs(vm: &VM, args: &[CallArg]) -> Vec<String> {
                 if std::path::Path::new(dir).is_absolute() {
                     result.push(format!("-I{}", dir));
                 } else {
-                    // Relative paths need to be resolved against the source root
-                    result.push(format!("-I{}/{}", vm.source_root, dir));
+                    // Internal dependency include directories follow Meson's
+                    // dependency compile arguments: build before source.
+                    if d.is_internal {
+                        result.push(format!("-I{}/{dir}", vm.build_root));
+                    }
+                    result.push(format!("-I{}/{dir}", vm.source_root));
                 }
             }
         }
@@ -3502,7 +3514,11 @@ fn compiler_find_library(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result
             return Ok(Object::Dependency(DependencyData::not_found(&name)));
         }
         let dirs = VM::get_arg_string_array(args, "dirs");
-        let result = crate::compilers::find_library(c, &name, &dirs);
+        let static_only = match VM::get_arg_value(args, "static") {
+            Some(Object::Bool(value)) => Some(*value),
+            _ => None,
+        };
+        let result = crate::compilers::find_library_with_mode(c, &name, &dirs, static_only);
         if result.is_none() {
             // Handle disabler: true kwarg
             if VM::get_arg_bool(args, "disabler", false) {

@@ -156,7 +156,7 @@ pub fn generate(
         plan.files.push(InstallFile {
             source: build_output_path(build_root, &configure.subdir, &configure.output),
             destination: options::join_install_path(&dir, &output),
-            mode: None,
+            mode: first_permission(configure.install_mode.as_deref()),
             kind: "configure".to_string(),
             follow_symlinks: None,
             install_rpath: None,
@@ -726,7 +726,7 @@ pub fn execute(
     run_install_scripts(plan, build_dir, &destdir, tags, quiet)
 }
 
-fn shell_quote(value: &str) -> String {
+pub(crate) fn shell_quote(value: &str) -> String {
     let safe = !value.is_empty()
         && value.bytes().all(|byte| {
             byte.is_ascii_alphanumeric() || b"_@%+=:,./-".contains(&byte)

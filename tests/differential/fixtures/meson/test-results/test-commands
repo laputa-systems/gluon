@@ -1,0 +1,16 @@
+1 meson
+1 meson --no-stdsplit --print-errorlogs
+1 meson -v -j1
+1 meson -q --num-processes=3
+0 meson pass skip library script
+0 meson --repeat 3 pass
+0 meson pass --test-args 0
+1 meson pass --test-args=5
+0 meson pass --wrapper=env
+1 meson pass --wrapper=missing-wrapper
+1 meson pass -q -v
+1 meson --benchmark
+0 meson --benchmark speed
+1 ninja test
+1 ninja benchmark
+2 meson --not-an-option

@@ -13,6 +13,7 @@ TMPBASE="$ROOT/.work/tmp/diff"
 PIN_FILE="$ROOT/tests/upstream/PINS"
 GLUON_MESON="$ROOT/target/release/meson"
 GLUON_NINJA="$ROOT/target/release/ninja"
+CAND_BIN="$ROOT/target/release"
 
 export LC_ALL=C
 export TZ=UTC
@@ -59,6 +60,26 @@ ledger_cause() {
 meson_dirs=$(find "$FIX_DIR/meson" -mindepth 1 -maxdepth 1 -type d | LC_ALL=C sort)
 ninja_dirs=$(find "$FIX_DIR/ninja" -mindepth 1 -maxdepth 1 -type d | LC_ALL=C sort)
 
+# With arguments, such as meson/trivial, run only those fixtures.
+if [ $# -gt 0 ]; then
+  for id in "$@"; do
+    case "$id" in
+      meson/?*|ninja/?*) [ -d "$FIX_DIR/$id" ] && continue ;;
+    esac
+    echo "error: no fixture $id" >&2
+    exit 1
+  done
+  only() {
+    local prefix="$FIX_DIR/$1" id
+    shift
+    for id in "$@"; do
+      case "$FIX_DIR/$id" in "$prefix"/*) printf '%s\n' "$FIX_DIR/$id" ;; esac
+    done
+  }
+  meson_dirs=$(only meson "$@")
+  ninja_dirs=$(only ninja "$@")
+fi
+
 rm -rf "$TMPBASE"
 mkdir -p "$TMPBASE"
 
@@ -88,6 +109,68 @@ check_step_exit() {
   fi
   if [ "$reference" != "$expected" ] || [ "$candidate" != "$expected" ]; then
     printf 'FAIL %s %s exit expected=%s ref=%s cand=%s\n' "$id" "$stage" "$expected" "$reference" "$candidate" >>"$TMPBASE/results.log"
+    return 1
+  fi
+  return 0
+}
+
+# Runs each line of the fixture's test-commands file, `EXIT TOOL ARGS...`, in
+# both build directories. TOOL is meson, for `meson test -C BUILD ARGS`, or
+# ninja, for `ninja -C BUILD ARGS`. Compares the exit status, the tests that ran
+# with their results and output, and for --list what was printed.
+compare_test_commands() {
+  local id=$1 src=$2 ref_build=$3 cand_build=$4 work=$5 src_copy=$6
+  local expected tool rest ref_exit cand_exit step=0 logbase
+  local -a args
+  if [ -d "$src/test-edit" ]; then
+    cp -R "$src/test-edit/." "$src_copy/"
+  fi
+  while IFS=' ' read -r expected tool rest; do
+    [ -z "$expected" ] && continue
+    IFS=' ' read -r -a args <<<"$rest"
+    step=$((step+1))
+    rm -rf "$ref_build/meson-logs" "$cand_build/meson-logs"
+    mkdir "$ref_build/meson-logs" "$cand_build/meson-logs"
+    case "$tool" in
+      meson)
+        NINJA="$ref_ninja" "$ref_meson" test -C "$ref_build" ${args[@]+"${args[@]}"} >"$work/test$step.log" 2>"$work/test$step.err" </dev/null
+        ref_exit=$?
+        PATH="$CAND_BIN:$PATH" "$GLUON_MESON" test -C "$cand_build" ${args[@]+"${args[@]}"} >"$work/cand_test$step.log" 2>"$work/cand_test$step.err" </dev/null
+        cand_exit=$?
+        ;;
+      ninja)
+        "$ref_ninja" -C "$ref_build" "${args[@]}" >"$work/test$step.log" 2>"$work/test$step.err" </dev/null
+        ref_exit=$?
+        "$GLUON_NINJA" -C "$cand_build" "${args[@]}" >"$work/cand_test$step.log" 2>"$work/cand_test$step.err" </dev/null
+        cand_exit=$?
+        ;;
+      *)
+        printf 'FAIL %s test-commands names an unknown tool: %s\n' "$id" "$tool" >>"$TMPBASE/results.log"
+        return 1
+        ;;
+    esac
+    if [ "$ref_exit" != "$expected" ] || [ "$cand_exit" != "$expected" ]; then
+      printf 'FAIL %s "%s %s" exit expected=%s ref=%s cand=%s\n' "$id" "$tool" "${args[*]}" "$expected" "$ref_exit" "$cand_exit" >>"$TMPBASE/results.log"
+      return 1
+    fi
+    logbase=testlog
+    [ "${args[0]-}" = benchmark ] && logbase=benchmarklog
+    python3 "$DIFF_DIR/test_results.py" "$ref_build" "$logbase" >"$work/results$step.txt" || return 1
+    python3 "$DIFF_DIR/test_results.py" "$cand_build" "$logbase" >"$work/cand_results$step.txt" || return 1
+    case "$expected ${args[*]-} " in
+      '0 --list '* | '0 '*' --list '*)
+        cat "$work/test$step.log" >>"$work/results$step.txt"
+        cat "$work/cand_test$step.log" >>"$work/cand_results$step.txt"
+        ;;
+    esac
+    if ! cmp -s "$work/results$step.txt" "$work/cand_results$step.txt"; then
+      printf 'FAIL %s "%s %s" test results differ\n' "$id" "$tool" "${args[*]}" >>"$TMPBASE/results.log"
+      diff "$work/results$step.txt" "$work/cand_results$step.txt" >>"$TMPBASE/results.log"
+      return 1
+    fi
+  done <"$src/test-commands"
+  if [ "$step" = 0 ]; then
+    printf 'FAIL %s test-commands is empty\n' "$id" >>"$TMPBASE/results.log"
     return 1
   fi
   return 0
@@ -267,6 +350,9 @@ run_compare_meson() {
       fi
     fi
   fi
+  if [ -f "$src/test-commands" ]; then
+    compare_test_commands "$id" "$src" "$ref_build" "$cand_build" "$work" "$src_copy" || return 1
+  fi
   printf 'PASS %s\n' "$id" >>"$TMPBASE/results.log"
   return 0
 }
@@ -397,6 +483,8 @@ for d in $ninja_dirs; do
     echo "PASS $id"
   fi
 done
+
+python3 "$DIFF_DIR/edits.py" "$ref_ninja" "$GLUON_NINJA" || overall=1
 
 # ledgered ids must correspond to known fixtures
 if [ -f "$LEDGER" ]; then
