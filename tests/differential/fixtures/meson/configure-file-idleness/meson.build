@@ -1,0 +1,12 @@
+project('configure-file-idleness', 'c')
+value = 42
+cdata = configuration_data()
+cdata.set('B_TRUE', true, description: 'first line\nsecond line')
+cdata.set('A_FALSE', false, description: 'disabled')
+cdata.set('VALUE', value, description: 'numeric description')
+cdata.set_quoted('Z_TEXT', 'quoted', description: 'text description')
+header = configure_file(output: 'config.h', configuration: cdata)
+assembly = configure_file(output: 'config.asm', output_format: 'nasm', configuration: cdata)
+app = executable('app', 'main.c', header)
+custom_target('asm-copy', input: assembly, output: 'asm.out', command: [find_program('cp'), '@INPUT@', '@OUTPUT@'], build_by_default: true)
+test('configure file bytes and rebuilds', find_program('check.py'), args: [meson.current_source_dir(), meson.current_build_dir()])
