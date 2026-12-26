@@ -142,4 +142,3 @@ Next: 63
 - **Acceptance:** An install as root with an owner and a group gives the same ownership as Meson 1.12.1.
 - **Fix with:** reference-parity
 - **Effort:** S
-
