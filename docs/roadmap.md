@@ -31,7 +31,6 @@ The [defect ledger](../TODO.md) holds the details and acceptance criteria.
 - GLU-33: Repair the pinned musl build environment.
 - GLU-34: Preserve UTF-8 and escaped hashes in Ninja depfiles.
 - GLU-35: Include custom targets in Meson introspection.
-- GLU-36: Report malformed Meson option files.
 - GLU-37: Decide whether to retire the unused deps log recompaction API.
 - GLU-38: Measure verified end-to-end build journeys after DSLP-11.
 - GLU-39: Add attribution for build performance regressions.

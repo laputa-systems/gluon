@@ -425,24 +425,10 @@ fn builtin_project(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
         crate::compilers::detect_compiler(vm, lang);
     }
 
-    // Load project options from meson_options.txt or meson.options FIRST.
-    // These use or_insert internally, so they set defaults without overriding CLI values.
-    let opts_file = format!("{}/meson.options", vm.source_root);
-    let opts_file2 = format!("{}/meson_options.txt", vm.source_root);
-    let opts_path = if Path::new(&opts_file).exists() {
-        Some(opts_file)
-    } else if Path::new(&opts_file2).exists() {
-        Some(opts_file2)
-    } else {
-        None
-    };
-    let opts_source = opts_path.and_then(|path| {
-        let src = std::fs::read_to_string(&path).ok()?;
-        vm.build_data.record_definition_file(path);
-        Some(src)
-    });
-    if let Some(ref src) = opts_source {
-        crate::options::parse_options_file(src, &mut vm.options);
+    // Load project options FIRST. They set defaults without overriding CLI values.
+    let defs = load_project_options(vm)?;
+    for def in &defs {
+        vm.options.entry(def.name.clone()).or_insert_with(|| def.default_value.clone());
     }
 
     // Apply default_options AFTER loading option files.
@@ -478,9 +464,7 @@ fn builtin_project(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
     }
 
     // Apply type coercion and deprecated option value remapping
-    if let Some(ref src) = opts_source {
-        let defs = crate::options::parse_options_file_defs(src);
-
+    {
         // Pass 0: Coerce option values based on declared types from the options file
         for def in &defs {
             if let Some(val) = vm.options.get(&def.name).cloned() {
@@ -3538,6 +3522,27 @@ fn wrap_mode_option(vm: &VM) -> String {
     }
 }
 
+fn run_subproject_file(vm: &mut VM, build_file: &str) -> Result<(), String> {
+    let source = std::fs::read_to_string(build_file)
+        .map_err(|e| format!("Cannot read {}: {}", build_file, e))?;
+    vm.build_data.record_definition_file(build_file.to_string());
+    let mut lexer = crate::lexer::Lexer::new(&source);
+    let tokens = lexer.tokenize()?;
+    let mut parser = crate::parser::Parser::new(tokens);
+    let program = parser.parse()?;
+    let mut compiler_obj = crate::compiler::Compiler::new();
+    compiler_obj.compile(&program)?;
+    vm.execute(&compiler_obj.chunk).map(|_| ())
+}
+
+fn load_project_options(vm: &mut VM) -> Result<Vec<crate::options::OptionDef>, String> {
+    let Some(path) = crate::options::option_file_path(&vm.source_root)? else {
+        return Ok(Vec::new());
+    };
+    vm.build_data.record_definition_file(path.clone());
+    crate::options::parse_option_file(&path)
+}
+
 fn builtin_subproject(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
     let positional = VM::get_positional_args(args);
     let name = positional
@@ -3786,18 +3791,8 @@ fn builtin_subproject(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
     }
 
     // Load subproject options
-    let opts_file = format!("{}/meson_options.txt", vm.source_root);
-    let opts_file2 = format!("{}/meson.options", vm.source_root);
-    let opts_path = if Path::new(&opts_file2).exists() {
-        Some(opts_file2)
-    } else if Path::new(&opts_file).exists() {
-        Some(opts_file)
-    } else {
-        None
-    };
-    if let Some(path) = opts_path && let Ok(src) = std::fs::read_to_string(&path) {
-        vm.build_data.record_definition_file(path);
-        let defs = crate::options::parse_options_file_defs(&src);
+    let defs = load_project_options(vm);
+    if let Ok(defs) = &defs {
         for def in defs {
             if def.yield_to_parent {
                 // Check if parent has the same option with compatible type
@@ -3815,7 +3810,7 @@ fn builtin_subproject(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
                         _ => false,
                     };
                     if types_compatible {
-                        vm.options.entry(def.name).or_insert(parent_val.clone());
+                        vm.options.entry(def.name.clone()).or_insert(parent_val.clone());
                         continue;
                     }
                     // Types don't match — fall through to use subproject's own default
@@ -3829,7 +3824,7 @@ fn builtin_subproject(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
                 }
             }
             // Use subproject's own default for non-yielding options
-            vm.options.entry(def.name).or_insert(def.default_value);
+            vm.options.entry(def.name.clone()).or_insert_with(|| def.default_value.clone());
         }
     }
 
@@ -3944,16 +3939,7 @@ fn builtin_subproject(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
     // Re-register builtins in new scope
     crate::builtins::functions::register(vm);
 
-    let source = std::fs::read_to_string(&build_file)
-        .map_err(|e| format!("Cannot read {}: {}", build_file, e))?;
-    vm.build_data.record_definition_file(build_file.clone());
-    let mut lexer = crate::lexer::Lexer::new(&source);
-    let tokens = lexer.tokenize()?;
-    let mut parser = crate::parser::Parser::new(tokens);
-    let program = parser.parse()?;
-    let mut compiler_obj = crate::compiler::Compiler::new();
-    compiler_obj.compile(&program)?;
-    let exec_result = vm.execute(&compiler_obj.chunk);
+    let exec_result = defs.and_then(|_| run_subproject_file(vm, &build_file));
 
     let sp_project = vm.project.clone();
     let sp_vars = vm.variables.clone();
@@ -3977,6 +3963,7 @@ fn builtin_subproject(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
         if required {
             return Err(format!("Subproject '{}' failed: {}", name, e));
         }
+        eprintln!("WARNING: Subproject '{}' is disabled: {}", name, e);
         let sp = Object::Subproject(SubprojectData {
             name: name.clone(),
             version: String::new(),

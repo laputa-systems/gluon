@@ -37,15 +37,6 @@ Next: 51
 - **Fix with:** reference-parity
 - **Effort:** S
 
-### GLU-26 · P3 · find_library with dirs skips the link check and system directories
-
-- **Area:** meson
-- **Where:** `crates/meson/src/compilers.rs` (`find_library`)
-- **Problem:** with `dirs:` Meson tries each naming pattern in the given directories and then in the compiler's system library directories, and link-checks each candidate (except static-only requests). gluon only checks whether the file exists in `dirs` and returns the first match, so a library present only in a system directory is reported missing, and a file that does not link is accepted.
-- **Recommendation:** Mirror `_find_library_real`: search `extra_dirs` followed by `get_library_dirs()` and probe candidates by linking a shared library.
-- **Fix with:** reference-parity
-- **Effort:** M
-
 ### GLU-33 · P3 · musl build check pins a Docker image that does not exist
 
 - **Area:** tests
@@ -53,24 +44,6 @@ Next: 51
 - **Problem:** `musl.sh` runs `docker run rust:nightly-2026-09-15`, the `RUST_DOCKER_IMAGE` pin, but Docker Hub's `rust` repository has no dated nightly tags: `docker manifest inspect rust:nightly-2026-09-15` and `rust:nightly-2026-11-09` both fail with not found (2026-11-20), so the static-musl check cannot start. `TOOLCHAIN_CHANNEL`, `CARGO_VERSION` and `RUSTC_VERSION` have no reader and already disagree with `rust-toolchain.toml` (`nightly-2026-11-09`). Laputa's vendored copy patched these lines locally, which its vendoring rule forbids.
 - **Recommendation:** Pin an image that exists by digest (for example a `rust` stable slim image) and let rustup install the channel from `rust-toolchain.toml` inside it, then delete the unread toolchain fields from PINS so `rust-toolchain.toml` is the only toolchain pin. Acceptance: `tests/upstream/musl.sh` pulls its image, builds both static binaries and runs their `--version` on a clean host.
 - **Fix with:** single-source-of-truth
-- **Effort:** S
-
-### GLU-35 · P3 · Meson target introspection omits custom targets
-
-- **Area:** Meson introspection
-- **Where:** crates/meson/src/backend.rs (`write_introspection`, intro-targets.json)
-- **Problem:** Declare custom_target('copy', output: 'data.out', command: [find_program('touch'), '@OUTPUT@']). Reference Meson includes copy in intro-targets.json. Gluon emits the Ninja target and returns an empty target array.
-- **Recommendation:** Generate entries for supported custom targets using the owning build data. Compare ID, outputs and type to pinned Meson.
-- **Fix with:** reference-parity
-- **Effort:** M
-
-### GLU-36 · P3 · Meson setup silently accepts malformed option files
-
-- **Area:** Meson option parsing
-- **Where:** crates/meson/src/options.rs (`parse_options_file`), crates/meson/src/builtins/functions.rs (project option loading)
-- **Problem:** Use project('m') in meson.build and an unterminated option( in meson.options. Gluon setup exits zero. Meson 1.12.1 exits one and reports the unexpected end at meson.options:1:8.
-- **Recommendation:** Surface read and syntax failures with file and position. Preserve optional and valid option files.
-- **Fix with:** error-model
 - **Effort:** S
 
 ### GLU-37 · P3 · decide whether to retire unused deps log recompaction API
@@ -118,14 +91,4 @@ Next: 51
 - **Acceptance:** A differential fixture compares the JUnit suites, test cases and failure counts of both tools.
 - **Fix with:** reference-parity
 - **Effort:** M
-
-### GLU-49 · P3 · the valgrind dependency links Valgrind's static libraries
-
-- **Area:** meson
-- **Where:** `crates/meson/src/dependencies.rs`
-- **Problem:** `dependency('valgrind')` passes the `Libs` of valgrind.pc to the linker. Meson 1.12.1 keeps only the compile arguments of that dependency. With Ubuntu 24.04's valgrind package installed, libdrm 2.4.125 fails to link `libdrm.so` (`relocation R_X86_64_32S ... recompile with -fPIC` from `libcoregrind-amd64-linux.a`), while the reference builds it.
-- **Recommendation:** Drop the link arguments of the valgrind dependency, as Meson's `ValgrindDependency` does.
-- **Acceptance:** A fixture with a local valgrind.pc that names a missing library builds with both tools.
-- **Fix with:** reference-parity
-- **Effort:** S
 
