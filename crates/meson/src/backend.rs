@@ -611,7 +611,23 @@ impl NinjaBackend {
             .iter()
             .map(|o| format!("{}{}", target_dir, o))
             .collect();
+        self.write_custom_command(out, ct, &outputs, &format!("Generating {}", ct.name))?;
+        writeln!(out).unwrap();
+        Ok(())
+    }
 
+    fn write_custom_command(
+        &self,
+        out: &mut String,
+        ct: &CustomTarget,
+        outputs: &[String],
+        description: &str,
+    ) -> Result<(), String> {
+        let target_dir = if ct.subdir.is_empty() {
+            String::new()
+        } else {
+            format!("{}/", ct.subdir)
+        };
         let source_path = |i: &String| {
             if Path::new(i).is_absolute() {
                 self.build_relative(i)
@@ -789,11 +805,10 @@ impl NinjaBackend {
         argv.extend(command_parts.iter().cloned());
         let command_line = ninja_command(&argv);
         writeln!(out, "  COMMAND = {}", command_line).unwrap();
-        writeln!(out, "  DESC = Generating {}", ct.name).unwrap();
+        writeln!(out, "  DESC = {description}").unwrap();
         if let Some(ref depfile) = ct.depfile {
             writeln!(out, "  DEPFILE = {}{}", target_dir, depfile).unwrap();
         }
-        writeln!(out).unwrap();
 
         Ok(())
     }
@@ -937,11 +952,47 @@ impl NinjaBackend {
         writeln!(out).unwrap();
     }
 
+    /// The targets of `run_target()` and `alias_target()`, which only run by name.
     fn write_aliases(&self, out: &mut String, build_data: &BuildData) -> Result<(), String> {
-        // Build aliases for run targets
-        for rt in &build_data.run_targets {
-            let phony_name = format!("run_{}", rt.name);
-            writeln!(out, "build {}: phony", phony_name).unwrap();
+        for target in &build_data.run_targets {
+            let name = target.ninja_name();
+            if target.command.is_empty() {
+                writeln!(out, "build {name}: phony {}", self.order_only_paths(&target.depends).join(" ")).unwrap();
+                writeln!(out).unwrap();
+                continue;
+            }
+            let mut env: Vec<_> = target.env.iter().map(|(key, value)| format!("{key}={value}")).collect();
+            env.sort();
+            for (key, value) in crate::install::script_environment(&self.source_root, &self.build_root) {
+                env.push(format!("{key}={value}"));
+            }
+            env.push(format!("MESON_SUBDIR={}", target.subdir));
+            let command = CustomTarget {
+                name: target.name.clone(),
+                id: String::new(),
+                command: std::iter::once("env".to_string()).chain(env).chain(target.command.iter().cloned()).collect(),
+                input: Vec::new(),
+                output: Vec::new(),
+                depends: target.depends.clone(),
+                depend_files: Vec::new(),
+                depfile: None,
+                capture: false,
+                feed: false,
+                install: false,
+                install_dir: Vec::new(),
+                install_mode: None,
+                install_tag: Vec::new(),
+                build_by_default: false,
+                build_always_stale: false,
+                env: HashMap::new(),
+                subdir: target.subdir.clone(),
+                subproject: target.subproject.clone(),
+            };
+            let output = format!("meson-internal__{name}");
+            writeln!(out, "build {name}: phony {output}").unwrap();
+            writeln!(out).unwrap();
+            self.write_custom_command(out, &command, &[output], &format!("Running external command {}", target.name))?;
+            writeln!(out, "  pool = console").unwrap();
             writeln!(out).unwrap();
         }
         Ok(())

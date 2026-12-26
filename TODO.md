@@ -1,5 +1,5 @@
 Prefix: GLU
-Next: 66
+Next: 68
 
 ### GLU-59 · P1 · i18n.gettext() ignores the LINGUAS file
 
@@ -60,6 +60,16 @@ Next: 66
 - **Acceptance:** The `compiler-checks` fixture compares link argument checks, on Linux and on macOS.
 - **Fix with:** reference-parity
 - **Effort:** S
+
+### GLU-66 · P2 · The gettext targets for translators make nothing that runs
+
+- **Area:** meson
+- **Where:** `crates/meson/src/modules/i18n.rs`, `crates/meson/src/backend.rs` (`write_introspection`)
+- **Problem:** `i18n.gettext()` writes custom targets with commands that cannot work for `NAME-pot` and `NAME-update-po`, no `NAME-gmo`, and returns nothing for the first two. `intro-targets.json` also lacks every `run_target()` and `alias_target()`.
+- **Recommendation:** Make them with `run_target()` and `alias_target()`, on an internal `gettext` command as in `mesonbuild/scripts/gettext.py`, and list both kinds of target in the introspection.
+- **Acceptance:** A differential fixture runs the three targets with both tools and compares the files that they write, and the names and types in `intro-targets.json` match.
+- **Fix with:** reference-parity
+- **Effort:** M
 
 ### GLU-19 · P3 · shared libraries have no symbol-extractor edge
 
@@ -178,5 +188,15 @@ Next: 66
 - **Problem:** Without `input:`, Meson puts a blank line after each entry and the `description:` of a value above it as a comment; gluon writes neither. gluon also writes the output when nothing changed, so a regeneration compiles every reader of a config.h again. Meson keeps the old file.
 - **Recommendation:** Follow `_dump_c_header()` and `replace_if_different()` in `mesonbuild/utils/universal.py`, for every form of configure_file().
 - **Acceptance:** A differential fixture compares the bytes of a header with descriptions, and a regeneration that changes no value leaves the next build idle.
+- **Fix with:** reference-parity
+- **Effort:** S
+
+### GLU-67 · P3 · A generated file with a space in its name is written unescaped
+
+- **Area:** meson
+- **Where:** `crates/meson/src/backend.rs` (`write_custom_command`, `order_only_paths`, `write_aliases`)
+- **Problem:** `custom_target(output: 'a b')` writes `build a b:`, and everything that uses it writes `a b` too. The build works only because both sides are wrong in the same way, and `ninja 'a b'` fails.
+- **Recommendation:** Escape every path on a build line with `escape_build_path`, at the places that write generated names together.
+- **Acceptance:** A differential fixture builds such a file by name and uses it as an input, in `depends:` and in an install.
 - **Fix with:** reference-parity
 - **Effort:** S

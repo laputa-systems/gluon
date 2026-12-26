@@ -2297,14 +2297,7 @@ fn builtin_custom_target(vm: &mut VM, args: &[CallArg]) -> Result<Object, String
             ct_depends.push(dep);
         }
     }
-    let ct_env: HashMap<String, String> = match VM::get_arg_value(args, "env") {
-        Some(Object::Environment(e)) => e.to_map(),
-        Some(Object::Dict(d)) => d
-            .iter()
-            .map(|(k, v)| (k.clone(), v.to_string_value()))
-            .collect(),
-        _ => HashMap::new(),
-    };
+    let ct_env = custom_target_env(args);
 
     let id = format!("custom_target:{}@{}", name, vm.current_subdir);
     let subdir = vm.current_subdir.clone();
@@ -2341,6 +2334,17 @@ fn builtin_custom_target(vm: &mut VM, args: &[CallArg]) -> Result<Object, String
     }))
 }
 
+fn custom_target_env(args: &[CallArg]) -> HashMap<String, String> {
+    match VM::get_arg_value(args, "env") {
+        Some(Object::Environment(e)) => e.to_map(),
+        Some(Object::Dict(d)) => d
+            .iter()
+            .map(|(k, v)| (k.clone(), v.to_string_value()))
+            .collect(),
+        _ => HashMap::new(),
+    }
+}
+
 fn builtin_run_target(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
     let positional = VM::get_positional_args(args);
     let name = positional
@@ -2355,26 +2359,59 @@ fn builtin_run_target(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
         .ok_or("run_target requires a name")?;
 
     let mut command = Vec::new();
-    if let Some(Object::Array(arr)) = VM::get_arg_value(args, "command") {
-        for item in arr {
-            command.push(item.to_string_value());
-        }
+    let mut depends = Vec::new();
+    let command_value = VM::get_arg_value(args, "command").ok_or("run_target requires 'command'")?;
+    collect_command_parts(vm, &resolve_command_first(vm, command_value)?, &mut command, &mut depends);
+    if command.is_empty() {
+        return Err("run_target: 'command' cannot be empty".to_string());
     }
-
-    vm.build_data.run_targets.push(RunTarget {
-        name: name.clone(),
-        command,
-        depends: Vec::new(),
-        env: HashMap::new(),
-        subdir: vm.current_subdir.clone(),
-    });
-
-    Ok(Object::None)
+    wrap_script_command(&mut command);
+    if let Some(value) = VM::get_arg_value(args, "depends") {
+        push_custom_target_depends(value, &mut depends);
+    }
+    let env = custom_target_env(args);
+    Ok(record_run_target(vm, name, command, depends, env))
 }
 
-fn builtin_alias_target(_vm: &mut VM, _args: &[CallArg]) -> Result<Object, String> {
-    // Alias targets are a thin wrapper — just return None for now
-    Ok(Object::None)
+fn builtin_alias_target(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
+    let positional = VM::get_positional_args(args);
+    let Some((Object::String(name), targets)) = positional.split_first() else {
+        return Err("alias_target requires a name".to_string());
+    };
+    if targets.is_empty() {
+        return Err("alias_target requires a target".to_string());
+    }
+    let mut depends = Vec::new();
+    for target in targets {
+        push_custom_target_depends(target, &mut depends);
+    }
+    Ok(record_run_target(vm, name.clone(), Vec::new(), depends, HashMap::new()))
+}
+
+/// Record a target that only runs by name, and return what other targets depend on.
+fn record_run_target(
+    vm: &mut VM,
+    name: String,
+    command: Vec<String>,
+    depends: Vec<Object>,
+    env: HashMap<String, String>,
+) -> Object {
+    let target = RunTarget {
+        name: name.clone(),
+        command,
+        depends,
+        env,
+        subdir: vm.current_subdir.clone(),
+        subproject: vm.subproject_name.clone(),
+    };
+    let ninja_name = target.ninja_name();
+    vm.build_data.run_targets.push(target);
+    Object::CustomTarget(CustomTargetRef {
+        name,
+        id: format!("run_target:{ninja_name}"),
+        outputs: vec![ninja_name],
+        subdir: String::new(),
+    })
 }
 
 fn render_meson_defines(content: &str, values: &[(String, Object)]) -> Result<String, String> {

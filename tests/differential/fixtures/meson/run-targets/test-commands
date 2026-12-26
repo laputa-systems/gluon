@@ -1,0 +1,10 @@
+0 ninja show
+1 ninja by-name
+0 ninja stamp
+0 ninja pair
+0 ninja everything
+0 ninja nested
+0 ninja child@@show
+0 ninja child@@alias
+1 ninja run_show
+0 meson --no-rebuild

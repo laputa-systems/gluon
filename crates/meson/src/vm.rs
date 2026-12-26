@@ -492,10 +492,19 @@ pub struct GeneratorDef {
 #[derive(Debug, Clone)]
 pub struct RunTarget {
     pub name: String,
+    /// Empty for an alias of `depends`.
     pub command: Vec<String>,
     pub depends: Vec<Object>,
     pub env: HashMap<String, String>,
     pub subdir: String,
+    pub subproject: String,
+}
+
+impl RunTarget {
+    /// The name to give to Ninja.
+    pub fn ninja_name(&self) -> String {
+        if self.subproject.is_empty() { self.name.clone() } else { format!("{}@@{}", self.subproject, self.name) }
+    }
 }
 
 /// Simple glob matching for testcase error patterns.

@@ -144,6 +144,7 @@ fn icestorm_project(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Obje
         depends: vec![Object::CustomTarget(ct.clone())],
         env: std::collections::HashMap::new(),
         subdir: vm.current_subdir.clone(),
+        subproject: vm.subproject_name.clone(),
     });
 
     Ok(Object::CustomTarget(ct))
