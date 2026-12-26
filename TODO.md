@@ -123,15 +123,6 @@ Next: 72
 - **Fix with:** reference-parity
 - **Effort:** M
 
-### GLU-52 · P3 · reconfiguring takes a new option default that Meson ignores
-
-- **Area:** Meson options
-- **Where:** crates/meson/src/cli.rs (`reconfigure`), crates/meson/src/builtins/functions.rs (project option loading)
-- **Problem:** Set up a project with `option('o', type: 'string', value: 'x')`, change the default to `'y'` and reconfigure, or build, which regenerates. Meson 1.12.1 stores option values and `get_option('o')` stays `x`. Gluon stores only the command line and evaluates the option files again, so it becomes `y`.
-- **Recommendation:** Store the resolved project option values and reuse one while its definition still accepts it, as `OptionStore.update_project_options` does.
-- **Fix with:** reference-parity
-- **Effort:** M
-
 ### GLU-56 · P3 · install_mode owner and group are not supported
 
 - **Area:** meson
@@ -149,15 +140,5 @@ Next: 72
 - **Problem:** `include_directories(is_system: true)` and `include_type: 'system'` give `-isystem` in Meson. gluon writes `-I`, so warnings in those headers show up, `-Werror` fails on them, and they come before other directories.
 - **Recommendation:** Write `-isystem` for them, and leave out the compiler's default directories as `CLikeCompilerArgs.to_native` does.
 - **Acceptance:** A differential fixture with a warning in a system header builds with `werror=true`.
-- **Fix with:** reference-parity
-- **Effort:** S
-
-### GLU-71 · P3 · A newline in the argument of a command breaks build.ninja
-
-- **Area:** meson
-- **Where:** `crates/meson/src/backend.rs` (`write_custom_target`, `ninja_command`)
-- **Problem:** An argument of a custom target that holds a newline is written into `COMMAND =` as it is. The command is cut there and the build fails. Meson runs such a command through its wrapper.
-- **Recommendation:** Keep the arguments in a file that `--internal exe` reads.
-- **Acceptance:** A differential fixture runs a command with a newline in an argument.
 - **Fix with:** reference-parity
 - **Effort:** S
