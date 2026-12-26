@@ -1419,13 +1419,17 @@ fn target_extract_all_objects(
 }
 
 fn target_private_dir_include(
-    _vm: &mut VM,
+    vm: &mut VM,
     obj: &Object,
     _args: &[CallArg],
 ) -> Result<Object, String> {
     if let Object::BuildTarget(t) = obj {
+        let output = t.outputs.first().ok_or("build target has no output")?;
+        // The backend puts the target's private objects and generated files
+        // in <subdir>/<output>.p under the backend's top build root.
+        let path = std::path::Path::new(&vm.top_build_root).join(&t.subdir).join(format!("{output}.p"));
         Ok(Object::IncludeDirs(IncludeDirsData {
-            dirs: vec![format!("{}@private", t.id)],
+            dirs: vec![path.to_string_lossy().into_owned()],
             is_system: false,
         }))
     } else {
