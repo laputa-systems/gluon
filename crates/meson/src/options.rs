@@ -2,6 +2,7 @@ use crate::ast;
 use crate::objects::{FeatureState, Object};
 /// Options system: parsing meson_options.txt/meson.options, built-in options,
 /// cross/native files, and version comparison.
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -893,64 +894,59 @@ pub(crate) fn cpp_rtti_debugstl_args(compiler_id: &str, version: &str, rtti: boo
     args
 }
 
-/// Compare a version string against a constraint like ">=1.0", "<2.0", "==1.5"
-pub fn version_compare(version: &str, constraint: &str) -> bool {
-    let constraint = constraint.trim();
-    if constraint.is_empty() {
-        return true;
-    }
-
-    let (op, required) = if constraint.starts_with(">=") {
-        (">=", &constraint[2..])
-    } else if constraint.starts_with("<=") {
-        ("<=", &constraint[2..])
-    } else if constraint.starts_with("!=") {
-        ("!=", &constraint[2..])
-    } else if constraint.starts_with("==") {
-        ("==", &constraint[2..])
-    } else if constraint.starts_with('>') {
-        (">", &constraint[1..])
-    } else if constraint.starts_with('<') {
-        ("<", &constraint[1..])
-    } else {
-        // No operator means >=
-        (">=", constraint)
-    };
-
-    let required = required.trim();
-    let cmp = compare_versions(version, required);
-
-    match op {
-        ">=" => cmp >= 0,
-        "<=" => cmp <= 0,
-        ">" => cmp > 0,
-        "<" => cmp < 0,
-        "==" => cmp == 0,
-        "!=" => cmp != 0,
-        _ => false,
-    }
+/// Whether `version` meets every constraint, as Meson's `version_compare_many`.
+pub fn version_compare_many(version: &str, constraints: &[String]) -> bool {
+    constraints.iter().all(|constraint| version_compare(version, constraint))
 }
 
-/// Compare two version strings. Returns -1, 0, or 1.
-fn compare_versions(a: &str, b: &str) -> i32 {
-    let a_parts: Vec<&str> = a.split('.').collect();
-    let b_parts: Vec<&str> = b.split('.').collect();
-    let max_len = a_parts.len().max(b_parts.len());
+/// Compare a version with a constraint like `>=1.0`, `<2.0` or `==1.5`. A
+/// constraint with no operator means equal.
+pub fn version_compare(version: &str, constraint: &str) -> bool {
+    const OPERATORS: [(&str, fn(Ordering) -> bool); 7] = [
+        (">=", Ordering::is_ge),
+        ("<=", Ordering::is_le),
+        ("!=", Ordering::is_ne),
+        ("==", Ordering::is_eq),
+        ("=", Ordering::is_eq),
+        (">", Ordering::is_gt),
+        ("<", Ordering::is_lt),
+    ];
+    let (accepts, required) = OPERATORS
+        .iter()
+        .find_map(|(operator, accepts)| Some((*accepts, constraint.strip_prefix(operator)?)))
+        .unwrap_or((Ordering::is_eq, constraint));
+    accepts(compare_versions(version, required))
+}
 
-    for i in 0..max_len {
-        let a_part = a_parts.get(i).unwrap_or(&"0");
-        let b_part = b_parts.get(i).unwrap_or(&"0");
-
-        let a_num = a_part.parse::<i64>().unwrap_or(0);
-        let b_num = b_part.parse::<i64>().unwrap_or(0);
-
-        if a_num < b_num {
-            return -1;
-        } else if a_num > b_num {
-            return 1;
+/// Compare the runs of digits and of letters, as Meson's `Version` does. Every
+/// other character only separates them, so `1.2.3-4` is `1`, `2`, `3`, `4`.
+fn compare_versions(a: &str, b: &str) -> Ordering {
+    let (a, b) = (version_parts(a), version_parts(b));
+    for (ours, theirs) in a.iter().zip(&b) {
+        let is_number = |part: &str| part.as_bytes()[0].is_ascii_digit();
+        let order = match (is_number(ours), is_number(theirs)) {
+            (true, true) => {
+                let (ours, theirs) = (ours.trim_start_matches('0'), theirs.trim_start_matches('0'));
+                ours.len().cmp(&theirs.len()).then(ours.cmp(theirs))
+            }
+            (false, false) => ours.cmp(theirs),
+            // Letters sort before a number.
+            (ours, theirs) => ours.cmp(&theirs),
+        };
+        if order.is_ne() {
+            return order;
         }
     }
-    0
+    a.len().cmp(&b.len())
+}
+
+fn version_parts(version: &str) -> Vec<&str> {
+    let class = |c: u8| (c.is_ascii_digit(), c.is_ascii_alphabetic());
+    version
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .flat_map(|run| run.as_bytes().chunk_by(move |a, b| class(*a) == class(*b)))
+        .map(|part| std::str::from_utf8(part).expect("ASCII"))
+        .collect()
 }
 
 /// Parse a cross/native file (INI-like format)

@@ -233,7 +233,7 @@ fn special_dependency(vm: &VM, name: &str, method: &str) -> Option<Object> {
 
 pub fn find_dependency(vm: &mut VM, name: &str, args: &[CallArg]) -> Option<Object> {
     let method = VM::get_arg_str(args, "method", usize::MAX).unwrap_or("auto");
-    let version_req = VM::get_arg_str(args, "version", usize::MAX);
+    let version_reqs = VM::get_arg_string_array(args, "version");
     let modules = VM::get_arg_string_array(args, "modules");
     let components = VM::get_arg_string_array(args, "components");
 
@@ -270,8 +270,10 @@ pub fn find_dependency(vm: &mut VM, name: &str, args: &[CallArg]) -> Option<Obje
     }
 
     // Check for internal/declared dependencies first
-    if let Some(dep) = vm.build_data.dependencies.get(name) {
-        return Some(dep.clone());
+    match vm.build_data.dependencies.get(name) {
+        Some(Object::Dependency(d)) if d.found && !d.satisfies(&version_reqs) => {}
+        Some(dep) => return Some(dep.clone()),
+        None => {}
     }
 
     // Try subproject fallback
@@ -282,25 +284,25 @@ pub fn find_dependency(vm: &mut VM, name: &str, args: &[CallArg]) -> Option<Obje
     }
 
     if name == "llvm" && matches!(method, "auto" | "config-tool") {
-        return find_llvm_config_tool(vm, args, version_req);
+        return find_llvm_config_tool(vm, args, &version_reqs);
     }
 
     match method {
-        "pkg-config" => find_pkgconfig(vm, name, version_req),
-        "cmake" => find_cmake(vm, name, version_req, &components),
-        "config-tool" => find_config_tool(name, version_req),
+        "pkg-config" => find_pkgconfig(vm, name, &version_reqs),
+        "cmake" => find_cmake(vm, name, &version_reqs, &components),
+        "config-tool" => find_config_tool(name, &version_reqs),
         "system" => find_system_library(name),
         "auto" | _ => {
             // Try methods in order
-            find_pkgconfig(vm, name, version_req)
-                .or_else(|| find_cmake(vm, name, version_req, &components))
-                .or_else(|| find_config_tool(name, version_req))
+            find_pkgconfig(vm, name, &version_reqs)
+                .or_else(|| find_cmake(vm, name, &version_reqs, &components))
+                .or_else(|| find_config_tool(name, &version_reqs))
                 .or_else(|| find_system_library(name))
         }
     }
 }
 
-fn find_pkgconfig(vm: &VM, name: &str, version_req: Option<&str>) -> Option<Object> {
+fn find_pkgconfig(vm: &VM, name: &str, version_reqs: &[String]) -> Option<Object> {
     let pkg_name = name.to_string();
 
     let pkgconfig_cmd = pkgconfig_command(vm);
@@ -313,10 +315,8 @@ fn find_pkgconfig(vm: &VM, name: &str, version_req: Option<&str>) -> Option<Obje
     let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
 
     // Check version requirement
-    if let Some(req) = version_req {
-        if !crate::options::version_compare(&version, req) {
-            return None;
-        }
+    if !crate::options::version_compare_many(&version, version_reqs) {
+        return None;
     }
 
     // Get compile flags
@@ -387,7 +387,7 @@ fn find_pkgconfig(vm: &VM, name: &str, version_req: Option<&str>) -> Option<Obje
         pkgconfig_include_dirs: None,
         dependencies: Vec::new(),
         variables,
-        version_reqs: version_req.map(|req| vec![req.to_string()]).unwrap_or_default(),
+        version_reqs: version_reqs.to_vec(),
         is_internal: false,
         kind: "pkgconfig".to_string(),
 
@@ -400,7 +400,7 @@ fn find_pkgconfig(vm: &VM, name: &str, version_req: Option<&str>) -> Option<Obje
 fn find_cmake(
     vm: &VM,
     name: &str,
-    version_req: Option<&str>,
+    version_reqs: &[String],
     components: &[String],
 ) -> Option<Object> {
     let probe_dir = std::path::Path::new(&vm.build_root)
@@ -494,7 +494,7 @@ fn find_cmake(
         }))
 }
 
-fn find_config_tool(name: &str, version_req: Option<&str>) -> Option<Object> {
+fn find_config_tool(name: &str, version_reqs: &[String]) -> Option<Object> {
     let config_tool = format!("{}-config", name);
     let output = Command::new(&config_tool).arg("--version").output().ok()?;
     if !output.status.success() {
@@ -502,10 +502,8 @@ fn find_config_tool(name: &str, version_req: Option<&str>) -> Option<Object> {
     }
 
     let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if let Some(req) = version_req {
-        if !crate::options::version_compare(&version, req) {
-            return None;
-        }
+    if !crate::options::version_compare_many(&version, version_reqs) {
+        return None;
     }
 
     let compile_args: Vec<String> = Command::new(&config_tool)
@@ -584,15 +582,13 @@ fn llvm_config_words(tool: &str, args: &[&str]) -> Option<Vec<String>> {
     )
 }
 
-fn find_llvm_config_tool(vm: &VM, args: &[CallArg], version_req: Option<&str>) -> Option<Object> {
+fn find_llvm_config_tool(vm: &VM, args: &[CallArg], version_reqs: &[String]) -> Option<Object> {
     let tool = LLVM_CONFIG_SUFFIXES
         .iter()
         .find_map(|suffix| find_on_path(&format!("llvm-config{suffix}")))?;
     let version = llvm_config_words(&tool, &["--version"])?.join(" ");
-    if let Some(req) = version_req {
-        if !crate::options::version_compare(&version, req) {
-            return None;
-        }
+    if !crate::options::version_compare_many(&version, version_reqs) {
+        return None;
     }
 
     let provided: HashSet<String> = llvm_config_words(&tool, &["--components"])?

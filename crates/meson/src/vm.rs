@@ -198,6 +198,8 @@ pub struct BuildData {
     pub generators: Vec<GeneratorDef>,
     pub run_targets: Vec<RunTarget>,
     pub find_program_overrides: HashMap<String, Object>,
+    /// The version of the project that overrode a program with one of its own.
+    pub find_program_override_versions: HashMap<String, String>,
     /// meson.override_dependency() registry: name -> list of (static_flag, dep).
     /// A `None` static_flag matches both static and shared lookups.
     pub dependency_overrides: HashMap<String, Vec<(Option<bool>, Object)>>,

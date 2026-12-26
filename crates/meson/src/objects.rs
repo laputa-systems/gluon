@@ -292,6 +292,13 @@ impl DependencyData {
             config_tool: None,
         }
     }
+
+    /// Whether the version meets every requirement. An unknown one meets none.
+    pub fn satisfies(&self, version_reqs: &[String]) -> bool {
+        version_reqs.is_empty()
+            || !matches!(self.version.as_str(), "" | "undefined")
+                && crate::options::version_compare_many(&self.version, version_reqs)
+    }
 }
 
 #[derive(Debug, Clone)]

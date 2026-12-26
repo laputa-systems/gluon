@@ -1404,7 +1404,7 @@ fn builtin_dependency(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
     let has_fallback = fallback_info.is_some() || allow_fallback == Some(true);
 
     // Parse version requirement for cache check
-    let version_req = VM::get_arg_str(args, "version", usize::MAX).unwrap_or("");
+    let version_reqs = VM::get_arg_string_array(args, "version");
 
     // Determine the requested static-ness for this lookup, honoring both the
     // explicit `static:` kwarg and the global `default_library` option.
@@ -1474,14 +1474,11 @@ fn builtin_dependency(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
                             return Err(format!("Dependency '{}' not found", name));
                         }
                     }
-                    if !version_req.is_empty()
-                        && !d.version.is_empty()
-                        && !crate::options::version_compare(&d.version, version_req)
-                    {
+                    if !d.satisfies(&version_reqs) {
                         if !required {
                             return Ok(Object::Dependency(DependencyData::not_found(&name)));
                         }
-                        continue;
+                        return Err(version_mismatch(&name, &d.version, &version_reqs));
                     }
                 }
                 return Ok(dep.clone());
@@ -1501,16 +1498,9 @@ fn builtin_dependency(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
         if let Some(dep) = vm.build_data.dependencies.get(&ck) {
             match dep {
                 Object::Dependency(d) if d.found => {
-                    // If a version requirement is specified, check it
-                    if !version_req.is_empty() && !d.version.is_empty() {
-                        if !crate::options::version_compare(&d.version, version_req) {
-                            // Version doesn't match - return not-found
-                            if !required {
-                                return Ok(Object::Dependency(DependencyData::not_found(&name)));
-                            }
-                            // With required=true, continue to try other methods
-                            continue;
-                        }
+                    // Another version may still come from the search below.
+                    if !d.satisfies(&version_reqs) {
+                        continue;
                     }
                     return Ok(dep.clone());
                 }
@@ -1902,6 +1892,17 @@ fn builtin_dependency(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
         }
     }
 
+    // A subproject can offer another version than the one asked for.
+    if let Some(Object::Dependency(d)) = &dep
+        && d.found
+        && !d.satisfies(&version_reqs)
+    {
+        if required {
+            return Err(version_mismatch(&name, &d.version, &version_reqs));
+        }
+        dep = None;
+    }
+
     // Final check
     let dep_found_after = match &dep {
         Some(Object::Dependency(d)) => d.found,
@@ -1943,6 +1944,11 @@ fn builtin_dependency(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
     }
 
     Ok(obj)
+}
+
+fn version_mismatch(name: &str, found: &str, wanted: &[String]) -> String {
+    let found = if found.is_empty() { "unknown" } else { found };
+    format!("Dependency '{name}' has version {found}, but needs {}", wanted.join(", "))
 }
 
 fn builtin_declare_dependency(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
@@ -2046,31 +2052,37 @@ fn run_program_version(path: &str, version_arg: &str) -> Option<std::process::Ou
     }
 }
 
+/// The first number with a dot in the output, or on standard error when there
+/// is none, as Meson reads it.
 fn extract_version_from_output(output: &std::process::Output) -> Option<String> {
     let stdout = String::from_utf8_lossy(&output.stdout);
-    for line in stdout.lines() {
-        for word in line.split_whitespace() {
-            let clean = word.trim_matches(|c: char| !c.is_ascii_digit() && c != '.');
-            if !clean.is_empty() && clean.contains('.') {
-                return Some(clean.to_string());
-            }
-        }
-    }
-    None
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let text = if stdout.trim().is_empty() { stderr } else { stdout };
+    let numbers = || text.split(|c: char| !c.is_ascii_digit() && c != '.');
+    numbers()
+        .find_map(dotted_number)
+        .or_else(|| numbers().map(|run| run.trim_start_matches('.')).find(|run| run.len() > 1))
+        .map(str::to_string)
 }
 
-fn check_program_version(path: &str, version_req: &str, version_arg: &str) -> Option<String> {
-    if version_req.is_empty() {
-        return Some(String::new());
+/// The first `1.2.3` in a run of digits and dots.
+fn dotted_number(run: &str) -> Option<&str> {
+    let mut start = 0;
+    loop {
+        start += run[start..].find(|c: char| c != '.')?;
+        let end = run[start..].find("..").map_or(run.len(), |at| start + at);
+        let number = run[start..end].trim_end_matches('.');
+        if number.contains('.') {
+            return Some(number);
+        }
+        start = end;
     }
+}
 
+fn check_program_version(path: &str, version_reqs: &[String], version_arg: &str) -> Option<String> {
     let output = run_program_version(path, version_arg)?;
-    let detected = extract_version_from_output(&output);
-
-    match detected {
-        Some(ver) if crate::options::version_compare(&ver, version_req) => Some(ver),
-        _ => None,
-    }
+    let version = extract_version_from_output(&output)?;
+    crate::options::version_compare_many(&version, version_reqs).then_some(version)
 }
 
 fn builtin_find_program(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
@@ -2098,7 +2110,7 @@ fn builtin_find_program(vm: &mut VM, args: &[CallArg]) -> Result<Object, String>
     }
 
     let _native = VM::get_arg_bool(args, "native", false);
-    let version_req = VM::get_arg_str(args, "version", usize::MAX).unwrap_or("");
+    let version_reqs = VM::get_arg_string_array(args, "version");
     let version_arg = VM::get_arg_str(args, "version_argument", usize::MAX).unwrap_or("--version");
     let dirs = VM::get_arg_string_array(args, "dirs");
 
@@ -2160,7 +2172,10 @@ fn builtin_find_program(vm: &mut VM, args: &[CallArg]) -> Result<Object, String>
     for name in &names_to_try {
         // Check overrides first
         if let Some(prog) = vm.build_data.find_program_overrides.get(name) {
-            return Ok(prog.clone());
+            if override_satisfies(vm, name, prog, &version_reqs, version_arg) {
+                return Ok(prog.clone());
+            }
+            return program_not_found(name, required, args);
         }
 
         // Collect candidate paths
@@ -2201,9 +2216,9 @@ fn builtin_find_program(vm: &mut VM, args: &[CallArg]) -> Result<Object, String>
 
         // Try each candidate, checking version if required
         for candidate_path in candidates {
-            if !version_req.is_empty() {
+            if !version_reqs.is_empty() {
                 if let Some(detected_ver) =
-                    check_program_version(&candidate_path, version_req, version_arg)
+                    check_program_version(&candidate_path, &version_reqs, version_arg)
                 {
                     return Ok(Object::ExternalProgram(ExternalProgramData {
                         name: name.clone(),
@@ -2280,6 +2295,7 @@ fn builtin_find_program(vm: &mut VM, args: &[CallArg]) -> Result<Object, String>
                                                     .build_data
                                                     .find_program_overrides
                                                     .get(try_name)
+                                                    && override_satisfies(vm, try_name, prog, &version_reqs, version_arg)
                                                 {
                                                     return Ok(prog.clone());
                                                 }
@@ -2295,11 +2311,26 @@ fn builtin_find_program(vm: &mut VM, args: &[CallArg]) -> Result<Object, String>
         }
     }
 
-    let name = names_to_try
-        .first()
-        .cloned()
-        .unwrap_or_else(|| "unknown".to_string());
+    let name = names_to_try.first().map_or("unknown", String::as_str);
+    program_not_found(name, required, args)
+}
 
+/// Whether an overridden program has the wanted version. A program that a
+/// project builds or ships has the version of that project.
+fn override_satisfies(vm: &VM, name: &str, program: &Object, version_reqs: &[String], version_arg: &str) -> bool {
+    if version_reqs.is_empty() {
+        return true;
+    }
+    let version = match program {
+        Object::ExternalProgram(ExternalProgramData { version: Some(version), .. }) => Some(version.clone()),
+        Object::ExternalProgram(program) => run_program_version(&program.path, version_arg)
+            .and_then(|output| extract_version_from_output(&output)),
+        _ => vm.build_data.find_program_override_versions.get(name).cloned(),
+    };
+    version.is_some_and(|version| crate::options::version_compare_many(&version, version_reqs))
+}
+
+fn program_not_found(name: &str, required: bool, args: &[CallArg]) -> Result<Object, String> {
     if required {
         return Err(format!("Program '{}' not found", name));
     }
@@ -2310,7 +2341,7 @@ fn builtin_find_program(vm: &mut VM, args: &[CallArg]) -> Result<Object, String>
     }
 
     Ok(Object::ExternalProgram(ExternalProgramData {
-        name,
+        name: name.to_string(),
         path: String::new(),
         found: false,
         version: None,

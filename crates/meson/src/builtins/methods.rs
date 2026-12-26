@@ -1158,7 +1158,8 @@ fn dep_name(_vm: &mut VM, obj: &Object, _args: &[CallArg]) -> Result<Object, Str
 
 fn dep_version(_vm: &mut VM, obj: &Object, _args: &[CallArg]) -> Result<Object, String> {
     if let Object::Dependency(d) = obj {
-        Ok(Object::String(d.version.clone()))
+        let version = if d.version.is_empty() { "unknown" } else { &d.version };
+        Ok(Object::String(version.to_string()))
     } else {
         Err("Not a dependency".to_string())
     }
@@ -2301,7 +2302,13 @@ fn meson_override_find_program(
         .first()
         .map(|v| v.to_string_value())
         .unwrap_or_default();
-    let raw = positional.get(1).cloned().cloned().unwrap_or(Object::None);
+    // files() of one file is a list here.
+    let raw = match positional.get(1) {
+        Some(Object::Array(items)) if items.len() == 1 => items[0].clone(),
+        Some(value) => (*value).clone(),
+        None => Object::None,
+    };
+    let project_version = vm.project.as_ref().map(|p| p.version.clone()).unwrap_or_default();
     let prog = match raw {
         Object::File(ref f) => {
             let path = if f.is_built {
@@ -2321,11 +2328,14 @@ fn meson_override_find_program(
                 name: name.clone(),
                 path,
                 found: true,
-                version: None,
+                version: Some(project_version.clone()),
             })
         }
         other => other,
     };
+    if !matches!(prog, Object::ExternalProgram(_)) {
+        vm.build_data.find_program_override_versions.insert(name.clone(), project_version);
+    }
     vm.build_data.find_program_overrides.insert(name, prog);
     Ok(Object::None)
 }
