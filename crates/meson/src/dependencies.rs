@@ -346,6 +346,12 @@ fn find_pkgconfig(vm: &VM, name: &str, version_req: Option<&str>) -> Option<Obje
         }
     }
 
+    // Valgrind consumers only use its headers and compile arguments.
+    // In particular, its static libraries cannot be linked into shared targets.
+    if name == "valgrind" {
+        link_args.clear();
+    }
+
     // Get variables
     let mut variables = HashMap::new();
     if let Some(output) = run_pkgconfig(&pkgconfig_cmd, &["--print-variables", &pkg_name]) {
