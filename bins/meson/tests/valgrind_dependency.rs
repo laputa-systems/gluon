@@ -37,6 +37,20 @@ fn success(output: Output) -> String {
 }
 fn build(path: &Path) -> Output { Command::new("ninja").arg("-C").arg(path).output().unwrap() }
 
+fn expected_link_args(manifest: &str, valgrind: bool) -> bool {
+    // The backend omits LINK_ARGS when it has no flags (e.g. on macOS).
+    let flags = manifest.lines().find(|line| line.trim_start().starts_with("LINK_ARGS =")).unwrap_or("");
+    if valgrind { !flags.contains("gluon49_missing_library") } else { flags.contains("-lgluon49_missing_library") }
+}
+
+#[test]
+fn omitted_link_args_are_valid_only_for_the_valgrind_fixture() {
+    assert!(expected_link_args("build app: c_LINKER app.p/main.c.o", true));
+    assert!(!expected_link_args("build app: c_LINKER app.p/main.c.o", false));
+    assert!(!expected_link_args("  LINK_ARGS = -lgluon49_missing_library", true));
+    assert!(expected_link_args("  LINK_ARGS = -lgluon49_missing_library", false));
+}
+
 #[test]
 fn valgrind_keeps_compile_arguments_and_metadata_but_does_not_link_libraries() {
     let p = Project::new();
@@ -51,14 +65,12 @@ fn valgrind_keeps_compile_arguments_and_metadata_but_does_not_link_libraries() {
         success(p.setup(name, "pc"));
         let path = p.0.join(format!("{name}-build"));
         let manifest = fs::read_to_string(path.join("build.ninja")).unwrap();
-        let link_args = manifest.lines().find(|line| line.trim_start().starts_with("LINK_ARGS = ")).unwrap();
+        assert!(expected_link_args(&manifest, name == "valgrind"), "unexpected link args for {name}: {manifest}");
         if name == "valgrind" {
-            assert!(!link_args.contains("gluon49_missing_library"), "{link_args}");
             success(build(&path));
             success(Command::new(path.join("app")).output().unwrap());
             assert!(success(build(&path)).contains("no work to do"));
         } else {
-            assert!(link_args.contains("-lgluon49_missing_library"), "{link_args}");
             let output = build(&path);
             assert!(!output.status.success() && text(&output).contains("gluon49_missing_library"), "{output:?}");
         }
