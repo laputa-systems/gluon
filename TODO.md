@@ -1,5 +1,5 @@
 Prefix: GLU
-Next: 53
+Next: 54
 
 ### GLU-44 · P2 · run registered tests through meson test
 
@@ -125,4 +125,13 @@ Next: 53
 - **Problem:** Set up a project with `option('o', type: 'string', value: 'x')`, change the default to `'y'` and reconfigure, or build, which regenerates. Meson 1.12.1 stores option values and `get_option('o')` stays `x`. Gluon stores only the command line and evaluates the option files again, so it becomes `y`.
 - **Recommendation:** Store the resolved project option values and reuse one while its definition still accepts it, as `OptionStore.update_project_options` does.
 - **Fix with:** reference-parity
+- **Effort:** M
+
+### GLU-53 · P3 · a no-op build stats a shared header once for every file that includes it
+
+- **Area:** Ninja build performance
+- **Where:** crates/ninja/src/build/runner.rs (`edge_needs_run`, `mtime_of`)
+- **Problem:** Build 1,500 outputs whose recorded depfiles each name 200 of 3,000 headers, then build again. Ninja 1.13.2 makes 4,501 stat calls and takes 12.9 ms. Gluon makes 306,008 and takes 134 ms. With 5 headers for each output, Gluon takes 11.8 ms.
+- **Recommendation:** Stat each path once in a build, as Ninja's nodes do, and drop a path's time when a command writes it or a dyndep file adds it as an output. Measure both shapes above.
+- **Fix with:** make-it-fast
 - **Effort:** M
