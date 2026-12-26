@@ -142,15 +142,6 @@ Next: 72
 - **Fix with:** reference-parity
 - **Effort:** S
 
-### GLU-64 · P3 · keep configure_file() byte and idleness parity in the differential gate
-
-- **Area:** tests
-- **Where:** `bins/meson/tests/configure_file_idleness.rs`, `crates/meson/src/builtins/functions.rs` (`builtin_configure_file`), `tests/differential/fixtures/meson`
-- **Problem:** Qualified C and NASM descriptions, blank lines, and unchanged output idleness now match pinned Meson in eight independently compared forms, with a committed native regression for exact bytes, timestamps and rebuilds. The ordinary pinned differential harness does not yet contain that paired header-byte and same-value regeneration fixture.
-- **Recommendation:** Add a persistent differential fixture for header descriptions and same-value regeneration, preserving the native negative/changed-value controls and upstream direct-command rewrite behavior.
-- **Acceptance:** A differential fixture compares the bytes of a header with descriptions, and a regeneration that changes no value leaves the next build idle.
-- **Fix with:** reference-parity
-- **Effort:** S
 ### GLU-70 · P3 · System include directories are searched as ordinary ones
 
 - **Area:** meson
