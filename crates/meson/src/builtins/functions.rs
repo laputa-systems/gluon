@@ -4682,7 +4682,10 @@ fn builtin_add_global_link_arguments(vm: &mut VM, args: &[CallArg]) -> Result<Ob
 }
 
 fn builtin_add_languages(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
-    let positional = VM::get_positional_args(args);
+    let mut positional = Vec::new();
+    for arg in VM::get_positional_args(args) {
+        flatten_objects(arg, &mut positional);
+    }
     let required_obj = VM::get_arg_value(args, "required");
     let is_feature_disabled = matches!(required_obj, Some(Object::Feature(FeatureState::Disabled)));
     let required = match required_obj {
