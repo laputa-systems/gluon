@@ -123,13 +123,13 @@ Next: 63
 - **Fix with:** reference-parity
 - **Effort:** M
 
-### GLU-48 · P3 · meson test lacks gdb, interactive runs and the JUnit log
+### GLU-48 · P3 · meson test lacks gdb and interactive runs
 
 - **Area:** meson
 - **Where:** `crates/meson/src/mtest/options.rs` (`UNSUPPORTED`), `crates/meson/src/mtest/report.rs`
-- **Problem:** `meson test` refuses `--gdb`, `--gdb-path` and `--interactive` by name, and a test setup with `gdb: true` fails. Meson 1.12.1 also writes `meson-logs/testlog.junit.xml`; gluon writes only the text and JSON logs, so a CI that collects the JUnit file finds nothing.
-- **Recommendation:** Write the JUnit log first, compared with Meson's for exit-code, TAP and gtest tests. Add the interactive modes only when a consumer needs them.
-- **Acceptance:** A differential fixture compares the JUnit suites, test cases and failure counts of both tools.
+- **Problem:** `meson test` refuses `--gdb`, `--gdb-path` and `--interactive` by name, and a test setup with `gdb: true` fails. The JUnit log (`meson-logs/testlog.junit.xml`) is written and compared with Meson's in the differential fixture.
+- **Recommendation:** Add the interactive modes only when a consumer needs them.
+- **Acceptance:** A consumer that needs gdb or interactive runs gets them with Meson 1.12.1 behavior.
 - **Fix with:** reference-parity
 - **Effort:** M
 

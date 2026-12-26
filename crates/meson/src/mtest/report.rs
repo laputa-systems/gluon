@@ -42,6 +42,8 @@ pub struct Report {
     log: File,
     log_path: PathBuf,
     json: File,
+    junit_path: PathBuf,
+    junit: Vec<JunitSuite>,
 }
 
 /// Which line of the summary counts a result.
@@ -72,6 +74,7 @@ impl Report {
         };
         let (log_path, mut log) = create("txt")?;
         let (_, json) = create("json")?;
+        let junit_path = logs.join(format!("{name}.junit.xml"));
         let inherited: String =
             std::env::vars_os().map(|(name, value)| assignment(&name, &value)).collect();
         write_log(&mut log, &format!("Log of Meson test suite run\n\nInherited environment: {inherited}\n\n"));
@@ -95,6 +98,8 @@ impl Report {
             log,
             log_path,
             json,
+            junit_path,
+            junit: Vec::new(),
         })
     }
 
@@ -142,6 +147,7 @@ impl Report {
         }
         self.print(run, finished, &line, bad);
         self.write(run, index, finished);
+        self.record_junit(run, finished);
     }
 
     fn print(&self, run: &Run, finished: &Finished, line: &str, bad: bool) {
@@ -265,6 +271,7 @@ impl Report {
             }
         }
         write_log(&mut self.log, &summary);
+        self.write_junit();
         say(&summary);
         say(&format!("Full log written to {}", self.log_path.display()));
     }
@@ -357,6 +364,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn junit_cases_escape_and_record_outcomes() {
+        let case = junit_case("a<b", "proj", Some(0.5), TestResult::Fail, None, "out\n", "");
+        assert_eq!(
+            case,
+            "<testcase name=\"a&lt;b\" classname=\"proj\" time=\"0.5\"><failure /><system-out>out</system-out></testcase>"
+        );
+        assert_eq!(junit_outcome(TestResult::ExpectedFail), None);
+        assert_eq!(junit_outcome(TestResult::Timeout).map(|(tag, _)| tag), Some("error"));
+    }
+
+    #[test]
+    fn gtest_xml_parses_and_strips_rejected_attributes() {
+        let mut root = Xml::parse(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites><testsuite name=\"Math\" tests=\"1\">\
+             <testcase name=\"Adds &amp; more\" classname=\"Math\" result=\"completed\" file=\"m.cc\"/></testsuite></testsuites>",
+        )
+        .unwrap();
+        root.strip_testcase_attrs();
+        let mut suites = Vec::new();
+        root.find_suites(&mut suites);
+        assert_eq!(suites.len(), 1);
+        assert_eq!(suites[0].attr("name"), "Math");
+        assert_eq!(
+            suites[0].children_xml(),
+            "<testcase name=\"Adds &amp; more\" classname=\"Math\" />"
+        );
+        assert!(Xml::parse("<testsuite>").is_none());
+    }
+
+    #[test]
     fn statuses_read_as_a_shell_user_expects() {
         assert_eq!(status_text(3), "exit status 3");
         assert_eq!(status_text(128), "exit status 128");
@@ -364,4 +401,444 @@ mod tests {
         assert_eq!(status_text(139), "(exit status 139 or signal 11 SIGSEGV)");
         assert_eq!(status_text(255), "(exit status 255 or 0xff)");
     }
+}
+
+/// One `testsuite` element of the JUnit log, built as tests finish because
+/// the counts in its attributes are only known at the end.
+struct JunitSuite {
+    name: String,
+    tests: usize,
+    errors: usize,
+    failures: usize,
+    skipped: usize,
+    time: f64,
+    /// Serialized `testcase` elements.
+    cases: String,
+    system_out: String,
+    system_err: String,
+    /// Meson does not count embedded gtest suites in the root totals.
+    count_in_root: bool,
+}
+
+/// The JUnit element and text a result is recorded with, as Meson records it.
+/// `Ok` and `ExpectedFail` have none.
+fn junit_outcome(result: TestResult) -> Option<(&'static str, Option<&'static str>)> {
+    match result {
+        TestResult::Ok | TestResult::ExpectedFail => None,
+        TestResult::Skip => Some(("skipped", None)),
+        TestResult::Error => Some(("error", None)),
+        TestResult::Fail => Some(("failure", None)),
+        TestResult::UnexpectedPass => Some(("failure", Some("Test unexpectedly passed."))),
+        TestResult::Interrupt => Some(("error", Some("Test was interrupted by user."))),
+        TestResult::Timeout => Some(("error", Some("Test did not finish before configured timeout."))),
+    }
+}
+
+fn xml_clean(text: &str) -> String {
+    text.chars()
+        .filter(|c| matches!(c, '\t' | '\n' | '\r') || !c.is_control())
+        .collect()
+}
+
+fn xml_escape(text: &str, attribute: bool) -> String {
+    let mut out = String::new();
+    for c in xml_clean(text).chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' if attribute => out.push_str("&quot;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn junit_case(
+    name: &str,
+    classname: &str,
+    time: Option<f64>,
+    result: TestResult,
+    explanation: Option<&str>,
+    stdout: &str,
+    stderr: &str,
+) -> String {
+    let mut case = format!(
+        "<testcase name=\"{}\" classname=\"{}\"",
+        xml_escape(name, true),
+        xml_escape(classname, true)
+    );
+    if let Some(time) = time {
+        let _ = write!(case, " time=\"{time}\"");
+    }
+    let mut inner = String::new();
+    if let Some((tag, text)) = junit_outcome(result) {
+        match text {
+            Some(text) => {
+                let _ = write!(inner, "<{tag}>{}</{tag}>", xml_escape(text, false));
+            }
+            None => {
+                let _ = write!(inner, "<{tag} />");
+            }
+        }
+    }
+    if let Some(explanation) = explanation {
+        let _ = write!(inner, "<system-out>{}</system-out>", xml_escape(explanation, false));
+    }
+    if !stdout.is_empty() {
+        let _ = write!(inner, "<system-out>{}</system-out>", xml_escape(stdout.trim_end(), false));
+    }
+    if !stderr.is_empty() {
+        let _ = write!(inner, "<system-err>{}</system-err>", xml_escape(stderr.trim_end(), false));
+    }
+    if inner.is_empty() {
+        case.push_str(" />");
+    } else {
+        let _ = write!(case, ">{inner}</testcase>");
+    }
+    case
+}
+
+impl Report {
+    /// Records a finished test in the JUnit log, as Meson's JunitBuilder
+    /// does: a test with subtests is its own suite, other tests share the
+    /// suite named for their project, and a gtest program's own XML suites
+    /// are embedded under the test's name.
+    fn record_junit(&mut self, run: &Run, finished: &Finished) {
+        if let Some(suites) = gtest_suites(run) {
+            self.junit.extend(suites);
+            return;
+        }
+        let subtests = &finished.judgement.subtests;
+        if !subtests.is_empty() {
+            let name = format!("{}.{}", run.project, run.title);
+            let count = |results: &[TestResult]| {
+                subtests.iter().filter(|subtest| results.contains(&subtest.result)).count()
+            };
+            let suite = JunitSuite {
+                tests: subtests.len(),
+                errors: count(&[TestResult::Interrupt, TestResult::Error]),
+                failures: count(&[TestResult::Fail, TestResult::UnexpectedPass, TestResult::Timeout]),
+                skipped: count(&[TestResult::Skip]),
+                time: finished.duration.as_secs_f64(),
+                cases: subtests
+                    .iter()
+                    .enumerate()
+                    .map(|(index, subtest)| {
+                        // Meson names a TAP or Rust case by its number and
+                        // name; an unnamed TAP subtest has no name there.
+                        let case_name = match run.protocol {
+                            super::plan::Protocol::Tap
+                                if subtest.name == format!("subtest {}", index + 1) =>
+                            {
+                                format!("{}", index + 1)
+                            }
+                            super::plan::Protocol::Tap | super::plan::Protocol::Rust => {
+                                format!("{} {}", index + 1, subtest.name)
+                            }
+                            _ => subtest.name.clone(),
+                        };
+                        junit_case(
+                            &case_name,
+                            &name,
+                            None,
+                            subtest.result,
+                            subtest.explanation.as_deref(),
+                            "",
+                            "",
+                        )
+                    })
+                    .collect(),
+                system_out: finished.stdout.trim_end().to_string(),
+                system_err: finished.stderr.trim_end().to_string(),
+                count_in_root: true,
+                name,
+            };
+            // A repeated test replaces its earlier suite, as in Meson.
+            match self.junit.iter_mut().find(|existing| existing.name == suite.name) {
+                Some(existing) => *existing = suite,
+                None => self.junit.push(suite),
+            }
+            return;
+        }
+        let result = finished.judgement.result;
+        let case = junit_case(
+            &run.title,
+            &run.project,
+            Some(finished.duration.as_secs_f64()),
+            result,
+            None,
+            &finished.stdout,
+            &finished.stderr,
+        );
+        let suite = match self.junit.iter_mut().find(|suite| suite.name == run.project) {
+            Some(suite) => suite,
+            None => {
+                self.junit.push(JunitSuite {
+                    name: run.project.clone(),
+                    tests: 0,
+                    errors: 0,
+                    failures: 0,
+                    skipped: 0,
+                    time: finished.duration.as_secs_f64(),
+                    cases: String::new(),
+                    system_out: String::new(),
+                    system_err: String::new(),
+                    count_in_root: true,
+                });
+                self.junit.last_mut().expect("just pushed")
+            }
+        };
+        suite.tests += 1;
+        match result {
+            TestResult::Skip => suite.skipped += 1,
+            TestResult::Error | TestResult::Interrupt | TestResult::Timeout => suite.errors += 1,
+            TestResult::Fail | TestResult::UnexpectedPass => suite.failures += 1,
+            TestResult::Ok | TestResult::ExpectedFail => {}
+        }
+        suite.cases.push_str(&case);
+    }
+
+    fn write_junit(&self) {
+        let total = |pick: fn(&JunitSuite) -> usize| {
+            self.junit.iter().filter(|suite| suite.count_in_root).map(pick).sum::<usize>()
+        };
+        let mut xml = format!(
+            "<?xml version='1.0' encoding='utf-8'?>\n<testsuites tests=\"{}\" errors=\"{}\" failures=\"{}\">",
+            total(|suite| suite.tests),
+            total(|suite| suite.errors),
+            total(|suite| suite.failures),
+        );
+        for suite in &self.junit {
+            let _ = write!(
+                xml,
+                "<testsuite name=\"{}\" tests=\"{}\" errors=\"{}\" failures=\"{}\" skipped=\"{}\" time=\"{}\">{}",
+                xml_escape(&suite.name, true),
+                suite.tests,
+                suite.errors,
+                suite.failures,
+                suite.skipped,
+                suite.time,
+                suite.cases,
+            );
+            if !suite.system_out.is_empty() {
+                let _ = write!(xml, "<system-out>{}</system-out>", xml_escape(&suite.system_out, false));
+            }
+            if !suite.system_err.is_empty() {
+                let _ = write!(xml, "<system-err>{}</system-err>", xml_escape(&suite.system_err, false));
+            }
+            xml.push_str("</testsuite>");
+        }
+        xml.push_str("</testsuites>");
+        if let Err(e) = std::fs::write(&self.junit_path, xml) {
+            eprintln!("Cannot write {}: {e}", self.junit_path.display());
+        }
+    }
+}
+
+/// The suites a gtest program wrote, renamed `project.title.suite` as Meson
+/// renames them. `None` when there is no readable gtest XML, so the test is
+/// recorded by its exit status instead.
+fn gtest_suites(run: &Run) -> Option<Vec<JunitSuite>> {
+    let argument = run.gtest_output.as_ref()?.to_string_lossy().into_owned();
+    let file = argument.strip_prefix("--gtest_output=xml:")?;
+    let path = run.dir.join(file);
+    let text = std::fs::read_to_string(path).ok()?;
+    let root = Xml::parse(&text)?;
+    let mut suites = Vec::new();
+    root.find_suites(&mut suites);
+    if suites.is_empty() {
+        return None;
+    }
+    Some(
+        suites
+            .into_iter()
+            .map(|suite| {
+                let mut suite = suite.clone();
+                let name = format!("{}.{}.{}", run.project, run.title, suite.attr("name"));
+                suite.set_attr("name", &name);
+                suite.strip_testcase_attrs();
+                let count = |attr: &str| suite.attr(attr).parse().unwrap_or(0);
+                JunitSuite {
+                    tests: count("tests"),
+                    errors: count("errors"),
+                    failures: count("failures"),
+                    skipped: count("skipped"),
+                    time: suite.attr("time").parse().unwrap_or(0.0),
+                    cases: suite.children_xml(),
+                    system_out: String::new(),
+                    system_err: String::new(),
+                    count_in_root: false,
+                    name,
+                }
+            })
+            .collect(),
+    )
+}
+
+/// A small XML tree, enough for a gtest program's own JUnit output.
+#[derive(Clone)]
+struct Xml {
+    name: String,
+    attrs: Vec<(String, String)>,
+    children: Vec<Xml>,
+    text: String,
+}
+
+impl Xml {
+    fn parse(text: &str) -> Option<Self> {
+        let mut parser = XmlParser { rest: text };
+        parser.skip_misc();
+        let root = parser.element()?;
+        parser.skip_misc();
+        parser.rest.is_empty().then_some(root)
+    }
+
+    fn attr(&self, name: &str) -> &str {
+        self.attrs.iter().find(|(key, _)| key == name).map_or("", |(_, value)| value)
+    }
+
+    fn set_attr(&mut self, name: &str, value: &str) {
+        match self.attrs.iter_mut().find(|(key, _)| key == name) {
+            Some((_, existing)) => *existing = value.to_string(),
+            None => self.attrs.push((name.to_string(), value.to_string())),
+        }
+    }
+
+    fn find_suites<'a>(&'a self, suites: &mut Vec<&'a Xml>) {
+        if self.name == "testsuite" {
+            suites.push(self);
+        }
+        for child in &self.children {
+            child.find_suites(suites);
+        }
+    }
+
+    /// GTest injects attributes JUnit readers reject; Meson deletes them.
+    fn strip_testcase_attrs(&mut self) {
+        if self.name == "testcase" {
+            self.attrs.retain(|(key, _)| !matches!(key.as_str(), "result" | "timestamp" | "file" | "line"));
+        }
+        for child in &mut self.children {
+            child.strip_testcase_attrs();
+        }
+    }
+
+    fn children_xml(&self) -> String {
+        let mut out = xml_escape(&self.text, false);
+        for child in &self.children {
+            out.push_str(&child.to_xml());
+        }
+        out
+    }
+
+    fn to_xml(&self) -> String {
+        let mut out = format!("<{}", self.name);
+        for (key, value) in &self.attrs {
+            let _ = write!(out, " {key}=\"{}\"", xml_escape(value, true));
+        }
+        if self.children.is_empty() && self.text.is_empty() {
+            out.push_str(" />");
+        } else {
+            let _ = write!(out, ">{}</{}>", self.children_xml(), self.name);
+        }
+        out
+    }
+}
+
+struct XmlParser<'a> {
+    rest: &'a str,
+}
+
+impl XmlParser<'_> {
+    fn skip_misc(&mut self) {
+        loop {
+            self.rest = self.rest.trim_start();
+            if let Some(rest) = self.rest.strip_prefix("<?") {
+                match rest.find("?>") {
+                    Some(end) => self.rest = &rest[end + 2..],
+                    None => return,
+                }
+            } else if let Some(rest) = self.rest.strip_prefix("<!--") {
+                match rest.find("-->") {
+                    Some(end) => self.rest = &rest[end + 3..],
+                    None => return,
+                }
+            } else {
+                return;
+            }
+        }
+    }
+
+    fn name(&mut self) -> Option<String> {
+        let end = self
+            .rest
+            .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':')))?;
+        if end == 0 {
+            return None;
+        }
+        let (name, rest) = self.rest.split_at(end);
+        self.rest = rest;
+        Some(name.to_string())
+    }
+
+    fn element(&mut self) -> Option<Xml> {
+        self.rest = self.rest.strip_prefix('<')?;
+        let name = self.name()?;
+        let mut attrs = Vec::new();
+        loop {
+            self.rest = self.rest.trim_start();
+            if let Some(rest) = self.rest.strip_prefix("/>") {
+                self.rest = rest;
+                return Some(Xml { name, attrs, children: Vec::new(), text: String::new() });
+            }
+            if let Some(rest) = self.rest.strip_prefix('>') {
+                self.rest = rest;
+                break;
+            }
+            let key = self.name()?;
+            self.rest = self.rest.trim_start().strip_prefix('=')?.trim_start();
+            let quote = self.rest.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+            let rest = &self.rest[quote.len_utf8()..];
+            let end = rest.find(quote)?;
+            attrs.push((key, xml_unescape(&rest[..end])));
+            self.rest = &rest[end + quote.len_utf8()..];
+        }
+        let mut children = Vec::new();
+        let mut text = String::new();
+        loop {
+            if self.rest.is_empty() {
+                return None;
+            }
+            if let Some(rest) = self.rest.strip_prefix("</") {
+                self.rest = rest;
+                if self.name()? != name {
+                    return None;
+                }
+                self.rest = self.rest.trim_start().strip_prefix('>')?;
+                return Some(Xml { name, attrs, children, text: xml_unescape(text.trim()) });
+            }
+            if let Some(rest) = self.rest.strip_prefix("<![CDATA[") {
+                let end = rest.find("]]>")?;
+                text.push_str(&rest[..end]);
+                self.rest = &rest[end + 3..];
+            } else if self.rest.starts_with("<!--") || self.rest.starts_with("<?") {
+                self.skip_misc();
+            } else if self.rest.starts_with('<') {
+                children.push(self.element()?);
+            } else {
+                let end = self.rest.find('<').unwrap_or(self.rest.len());
+                text.push_str(&self.rest[..end]);
+                self.rest = &self.rest[end..];
+            }
+        }
+    }
+}
+
+fn xml_unescape(text: &str) -> String {
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
 }
