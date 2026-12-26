@@ -64,15 +64,6 @@ Next: 48
 - **Fix with:** single-source-of-truth
 - **Effort:** S
 
-### GLU-34 · P3 · Ninja depfile parsing corrupts UTF-8 and escaped hashes
-
-- **Area:** Ninja dependency paths
-- **Where:** crates/state/src/depfile.rs (`unfold`, `strip_comment`)
-- **Problem:** Compile with cc -MMD and deps = gcc while including café.h or name#part.h. Both Gluon builds recompile on a warm invocation. Ninja 1.13.2 stays idle and recompiles after an actual edit. The parser converts UTF-8 a byte at a time and treats the escaped hash as a comment.
-- **Recommendation:** Preserve path bytes and consume Make depfile escapes before interpreting comments. Check a warm no-op and a header edit.
-- **Fix with:** reference-parity
-- **Effort:** M
-
 ### GLU-35 · P3 · Meson target introspection omits custom targets
 
 - **Area:** Meson introspection
@@ -117,15 +108,6 @@ Next: 48
 - **Recommendation:** Document reproducible separate diagnostic runs using platform CPU sampling, allocation profiling and syscall or I/O tracing with operation boundaries, including scope and overhead.
 - **Fix with:** bench-pyramid
 - **Effort:** M
-
-### GLU-40 · P3 · meson.build changes do not regenerate build.ninja
-
-- **Area:** meson · backend
-- **Where:** crates/meson/src/backend.rs regeneration edge
-- **Problem:** The regeneration edge depends only on command-based configure_file inputs, so editing meson.build does not rerun setup on the next ninja invocation. Meson regenerates when any build definition file changes.
-- **Recommendation:** Add the processed meson.build and meson_options files to the regeneration edge inputs and test that editing meson.build regenerates once and then idles.
-- **Fix with:** reference-parity
-- **Effort:** S
 
 ### GLU-41 · P3 · Run Muon as an independent Meson oracle
 
