@@ -525,11 +525,18 @@ impl Report {
                     .iter()
                     .enumerate()
                     .map(|(index, subtest)| {
-                        // Meson names a TAP case by its number and name.
-                        let case_name = if run.protocol == super::plan::Protocol::Tap {
-                            format!("{} {}", index + 1, subtest.name)
-                        } else {
-                            subtest.name.clone()
+                        // Meson names a TAP or Rust case by its number and
+                        // name; an unnamed TAP subtest has no name there.
+                        let case_name = match run.protocol {
+                            super::plan::Protocol::Tap
+                                if subtest.name == format!("subtest {}", index + 1) =>
+                            {
+                                format!("{}", index + 1)
+                            }
+                            super::plan::Protocol::Tap | super::plan::Protocol::Rust => {
+                                format!("{} {}", index + 1, subtest.name)
+                            }
+                            _ => subtest.name.clone(),
                         };
                         junit_case(
                             &case_name,

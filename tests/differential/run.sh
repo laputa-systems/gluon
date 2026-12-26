@@ -164,7 +164,7 @@ compare_test_commands() {
         ;;
     esac
     if ! cmp -s "$work/results$step.txt" "$work/cand_results$step.txt"; then
-      printf 'FAIL %s "%s %s" test results differ\n' "$id" "$tool" "${args[*]}" >>"$TMPBASE/results.log"
+      printf 'FAIL %s "%s %s" test results differ\n' "$id" "$tool" "${args[*]-}" >>"$TMPBASE/results.log"
       diff "$work/results$step.txt" "$work/cand_results$step.txt" >>"$TMPBASE/results.log"
       return 1
     fi
