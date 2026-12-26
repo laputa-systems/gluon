@@ -726,7 +726,7 @@ pub fn execute(
     run_install_scripts(plan, build_dir, &destdir, tags, quiet)
 }
 
-fn shell_quote(value: &str) -> String {
+pub(crate) fn shell_quote(value: &str) -> String {
     let safe = !value.is_empty()
         && value.bytes().all(|byte| {
             byte.is_ascii_alphanumeric() || b"_@%+=:,./-".contains(&byte)

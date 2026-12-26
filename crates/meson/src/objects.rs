@@ -330,7 +330,7 @@ pub struct EnvData {
     pub values: Rc<RefCell<Vec<(String, EnvOp)>>>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum EnvOp {
     Set(String),
     Prepend(String, String), // value, separator

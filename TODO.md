@@ -1,14 +1,5 @@
 Prefix: GLU
-Next: 48
-
-### GLU-44 · P2 · run registered tests through meson test
-
-- **Area:** Meson parity
-- **Where:** crates/meson/src/cli.rs (cmd_test), crates/meson/src/backend.rs, release-02d562437eca7cf3b6d353030ea2f846aad62f4f
-- **Problem:** Configure a project with one C executable and test('run', executable). The new Gluon release compiles and runs the executable successfully but meson test and meson test --no-rebuild both try ninja test and fail because the generated graph has no test target.
-- **Recommendation:** Exercise the registered executable through Meson's test command, respect --no-rebuild, and keep a fixture that verifies a passing test and nonzero status on test failure.
-- **Fix with:** reference-parity
-- **Effort:** M
+Next: 50
 
 ### GLU-19 · P3 · shared libraries have no symbol-extractor edge
 
@@ -135,4 +126,24 @@ Next: 48
 - **Recommendation:** Extend the existing harness with an explicitly invoked Muon diagnostic lane over a small shared C fixture subset (options, custom targets, dependency propagation and no-op builds). Reuse the current pin, record immutable source/checksum provenance and validate the reference executable; use Muon's native CLI adapter. Run all three configure frontends with the same pinned upstream Ninja to isolate frontend behavior, preserving the existing Gluon-Ninja parity lane. Set equivalent options explicitly and compare observable statuses, artifacts and rebuild behavior, not generated manifest text. Classify disagreements against the declared Meson compatibility contract and [Muon's documented differences](https://docs.muon.build/differences); agreement by two implementations is not a specification. Keep Muon divergences informational under P-3 and the tool external and test-only; import no GPL implementation or fixture code. Document a reproducible command and a bounded three-way report with tool provenance, per-case outcomes and explicit unsupported/incomplete reasons on Linux/musl and macOS. Positive reference-stage failures or missing tools in a requested run cannot count as clean coverage, and zero completed comparisons cannot pass. A known Muon difference exercises classification, and an injected changed output proves that comparisons detect a mismatch. Minimize actual disagreements into independently authored regressions with a recorded disposition; a bounded clean result is valid and finding a new defect is not required.
 - **Fix with:** reference-parity
 - **Effort:** M
+
+### GLU-48 · P3 · meson test lacks gdb, interactive runs and the JUnit log
+
+- **Area:** meson
+- **Where:** `crates/meson/src/mtest/options.rs` (`UNSUPPORTED`), `crates/meson/src/mtest/report.rs`
+- **Problem:** `meson test` refuses `--gdb`, `--gdb-path` and `--interactive` by name, and a test setup with `gdb: true` fails. Meson 1.12.1 also writes `meson-logs/testlog.junit.xml`; gluon writes only the text and JSON logs, so a CI that collects the JUnit file finds nothing.
+- **Recommendation:** Write the JUnit log first, compared with Meson's for exit-code, TAP and gtest tests. Add the interactive modes only when a consumer needs them.
+- **Acceptance:** A differential fixture compares the JUnit suites, test cases and failure counts of both tools.
+- **Fix with:** reference-parity
+- **Effort:** M
+
+### GLU-49 · P3 · the valgrind dependency links Valgrind's static libraries
+
+- **Area:** meson
+- **Where:** `crates/meson/src/dependencies.rs`
+- **Problem:** `dependency('valgrind')` passes the `Libs` of valgrind.pc to the linker. Meson 1.12.1 keeps only the compile arguments of that dependency. With Ubuntu 24.04's valgrind package installed, libdrm 2.4.125 fails to link `libdrm.so` (`relocation R_X86_64_32S ... recompile with -fPIC` from `libcoregrind-amd64-linux.a`), while the reference builds it.
+- **Recommendation:** Drop the link arguments of the valgrind dependency, as Meson's `ValgrindDependency` does.
+- **Acceptance:** A fixture with a local valgrind.pc that names a missing library builds with both tools.
+- **Fix with:** reference-parity
+- **Effort:** S
 

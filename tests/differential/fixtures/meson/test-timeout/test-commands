@@ -1,0 +1,5 @@
+1 meson -j8
+0 meson -t 0.01 no*
+1 meson -t 0.01 in*
+0 meson --timeout-multiplier=0 in* no*
+1 ninja test

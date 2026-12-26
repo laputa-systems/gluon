@@ -1,0 +1,8 @@
+0 meson
+0 meson --list
+0 meson --suite slow slow
+0 meson --setup patient
+1 meson --setup=setups:wrapped
+1 meson --setup missing
+1 meson --setup setups:missing
+1 meson --setup wrapped --wrapper env

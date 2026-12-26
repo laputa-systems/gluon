@@ -1,3 +1,4 @@
+use crate::mtest::plan::{Machine, Test, TestPlan};
 use crate::objects::*;
 use crate::vm::*;
 /// Ninja backend: generates build.ninja from the interpreter's build data.
@@ -101,12 +102,10 @@ impl NinjaBackend {
         // Aliases
         self.write_aliases(&mut out, build_data)?;
 
-        // Test targets
-        self.write_test_targets(&mut out, build_data)?;
-
-        // Install target
+        // Install and test targets
         if self.install_aliases {
             self.write_install_target(&mut out, build_data)?;
+            self.write_test_targets(&mut out, build_data)?;
         }
 
         self.write_implicit_outputs(&mut out, build_data)?;
@@ -912,36 +911,115 @@ impl NinjaBackend {
         Ok(())
     }
 
+    /// The targets that build or run the tests, which share their code with
+    /// `meson test`.
     fn write_test_targets(&self, out: &mut String, build_data: &BuildData) -> Result<(), String> {
-        if !build_data.tests.is_empty() {
-            let test_deps: Vec<String> = build_data
-                .tests
-                .iter()
-                .filter_map(|t| {
-                    if let Object::BuildTarget(ref bt) = t.exe {
-                        let dir = if bt.subdir.is_empty() {
-                            String::new()
-                        } else {
-                            format!("{}/", bt.subdir)
-                        };
-                        Some(format!("{}{}", dir, bt.outputs.first().unwrap_or(&bt.name)))
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-
-            if !test_deps.is_empty() {
-                writeln!(
-                    out,
-                    "build meson-test-prereq: phony {}",
-                    test_deps.join(" ")
-                )
-                .unwrap();
-                writeln!(out).unwrap();
+        for (name, tests) in
+            [("meson-test-prereq", &build_data.tests), ("meson-benchmark-prereq", &build_data.benchmarks)]
+        {
+            let mut inputs: Vec<String> = Vec::new();
+            for target in tests.iter().flat_map(|test| test_targets(test)) {
+                if !inputs.contains(&target) {
+                    inputs.push(target);
+                }
             }
+            writeln!(out, "build {name}: phony {}", inputs.join(" ")).unwrap();
+            writeln!(out).unwrap();
+        }
+
+        let mut test = vec!["test", "--no-rebuild"];
+        if !option_bool(&build_data.options, "stdsplit", true) {
+            test.push(cli_long_no_stdsplit!());
+        }
+        if option_bool(&build_data.options, "errorlogs", true) {
+            test.push(cli_long_print_errorlogs!());
+        }
+        let benchmark = ["test", "--benchmark", "--logbase", "benchmarklog", "--num-processes=1", "--no-rebuild"];
+        for (name, description, args) in [
+            ("test", "Running all tests", &test[..]),
+            ("benchmark", "Running benchmark suite", &benchmark[..]),
+        ] {
+            let command: Vec<String> =
+                self.meson_command.iter().cloned().chain(args.iter().map(|arg| arg.to_string())).collect();
+            writeln!(out, "build {name}: phony meson-internal__{name}").unwrap();
+            writeln!(out).unwrap();
+            writeln!(out, "build meson-internal__{name}: CUSTOM_COMMAND all meson-{name}-prereq PHONY").unwrap();
+            writeln!(out, "  DESC = {description}").unwrap();
+            writeln!(out, "  COMMAND = {}", ninja_command(&command)).unwrap();
+            writeln!(out, "  pool = console").unwrap();
+            writeln!(out).unwrap();
         }
         Ok(())
+    }
+
+    /// The registered tests for `meson test`. `exe_wrapper` is the command
+    /// that runs programs of the host machine if this machine can't; an empty
+    /// one means that nothing can.
+    pub fn test_plan(&self, build_data: &BuildData, project: &str, exe_wrapper: Option<&[String]>) -> TestPlan {
+        let tests = |tests: &[TestDef]| {
+            let mut tests: Vec<&TestDef> = tests.iter().collect();
+            tests.sort_by_key(|test| std::cmp::Reverse(test.priority));
+            tests.into_iter().map(|test| self.planned_test(build_data, test, exe_wrapper)).collect()
+        };
+        TestPlan {
+            project: project.to_string(),
+            default_setup: build_data.default_test_setup.clone(),
+            setups: build_data.test_setups.clone(),
+            tests: tests(&build_data.tests),
+            benchmarks: tests(&build_data.benchmarks),
+        }
+    }
+
+    fn planned_test(&self, build_data: &BuildData, test: &TestDef, exe_wrapper: Option<&[String]>) -> Test {
+        let full = |target: &Object| match target {
+            Object::BuildTarget(target) => build_data.targets.iter().find(|full| full.id == target.id),
+            _ => None,
+        };
+        // Meson doesn't rely on the RPATH alone for the project's libraries.
+        let mut library_dirs: Vec<String> = Vec::new();
+        for target in test.depends.iter().filter_map(full) {
+            for library in shared_libraries(build_data, target) {
+                let dir = match library.subdir.as_str() {
+                    "" => self.build_root.clone(),
+                    subdir => format!("{}/{subdir}", self.build_root),
+                };
+                if !library_dirs.contains(&dir) {
+                    library_dirs.push(dir);
+                }
+            }
+        }
+        let mut env = test.env.clone();
+        if !library_dirs.is_empty() {
+            let dirs = EnvOp::Prepend(library_dirs.join(":"), ":".to_string());
+            env.push(("LD_LIBRARY_PATH".to_string(), dirs.clone()));
+            if cfg!(target_os = "macos") {
+                env.push(("DYLD_LIBRARY_PATH".to_string(), dirs));
+            }
+        }
+        let exe_wrapper = exe_wrapper.filter(|_| test.for_host);
+        Test {
+            name: test.name.clone(),
+            project: test.project.clone(),
+            suites: test.suite.clone(),
+            command: test.command.clone(),
+            built: !crate::builtins::functions::target_outputs(&test.exe).is_empty(),
+            machine: match (exe_wrapper, &test.exe) {
+                (Some([]), Object::BuildTarget(_)) => Machine::Foreign,
+                (Some(_), Object::BuildTarget(_)) => Machine::Wrapped,
+                _ => Machine::Native,
+            },
+            exe_wrapper: exe_wrapper.unwrap_or_default().to_vec(),
+            args: test.args.clone(),
+            depends: test_targets(test),
+            env,
+            expected_fail: test.expected_fail,
+            expected_exitcode: test.expected_exitcode,
+            timeout: test.timeout,
+            workdir: test.workdir.clone(),
+            protocol: test.protocol,
+            parallel: test.is_parallel,
+            verbose: test.verbose,
+        }
     }
 
     fn write_install_target(&self, out: &mut String, _build_data: &BuildData) -> Result<(), String> {
@@ -1751,7 +1829,7 @@ fn normalize_relative_path(path: &str) -> String {
     parts.join("/")
 }
 
-fn relative_directory(from: &str, to: &str) -> String {
+pub(crate) fn relative_directory(from: &str, to: &str) -> String {
     let resolve = |path: &str| {
         std::fs::canonicalize(path)
             .map_or_else(|_| path.to_string(), |resolved| resolved.to_string_lossy().into_owned())
@@ -1786,6 +1864,40 @@ fn absolute_library_inputs(args: &[String]) -> Vec<String> {
         })
         .cloned()
         .collect()
+}
+
+/// The Ninja targets that a test needs, one output for each.
+fn test_targets(test: &TestDef) -> Vec<String> {
+    test.depends
+        .iter()
+        .filter_map(|target| crate::builtins::functions::target_outputs(target).into_iter().next())
+        .collect()
+}
+
+/// Every shared library in the link dependencies of `target`, also those that
+/// only another library needs.
+fn shared_libraries<'a>(build_data: &'a BuildData, target: &'a BuildTarget) -> Vec<&'a BuildTarget> {
+    let mut found = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut pending = std::collections::VecDeque::from([target]);
+    while let Some(target) = pending.pop_front() {
+        if !seen.insert(target.id.as_str()) {
+            continue;
+        }
+        if target.target_type == TargetType::SharedLibrary {
+            found.push(target);
+        }
+        for linked in target.link_with.iter().chain(&target.link_whole) {
+            let linked = match linked {
+                Object::BothLibraries(shared, _) => shared,
+                linked => linked,
+            };
+            if let Object::BuildTarget(linked) = linked {
+                pending.extend(build_data.targets.iter().find(|full| full.id == linked.id));
+            }
+        }
+    }
+    found
 }
 
 fn group_libraries(args: Vec<String>) -> Vec<String> {
@@ -1964,7 +2076,7 @@ pub fn write_introspection(
                 "timeout": t.timeout,
                 "suite": t.suite.clone(),
                 "is_parallel": t.is_parallel,
-                "protocol": t.protocol.clone(),
+                "protocol": t.protocol.name(),
                 "priority": t.priority,
             })
         })
