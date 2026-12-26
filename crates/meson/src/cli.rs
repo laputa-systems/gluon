@@ -907,7 +907,7 @@ impl Cli {
 
         if let Err(e) = crate::install::run_postconf_scripts(
             &interp.vm.build_data.postconf_scripts,
-            &interp.vm.top_source_root,
+            &interp.vm.source_root,
             &build_dir,
         ) {
             eprintln!("ERROR: {}", e);

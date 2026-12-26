@@ -468,8 +468,6 @@ pub struct SubprojectData {
 pub struct FileData {
     pub path: String,
     pub subdir: String,
-    /// The source or build directory of the project that `subdir` is in.
-    pub root: String,
     pub is_built: bool,
 }
 

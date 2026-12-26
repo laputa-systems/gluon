@@ -1,4 +1,5 @@
 /// Internationalization module: merge_file, gettext.
+use crate::builtins::functions::resolved_file_path;
 use crate::objects::*;
 use crate::vm::*;
 
@@ -25,12 +26,12 @@ fn i18n_merge_file(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Objec
 
     let input = match VM::get_arg_value(args, "input") {
         Some(Object::String(s)) => vec![s.clone()],
-        Some(Object::File(f)) => vec![f.path.clone()],
+        Some(Object::File(f)) => vec![resolved_file_path(vm, f)],
         Some(Object::Array(arr)) => arr
             .iter()
             .filter_map(|o| match o {
                 Object::String(s) => Some(s.clone()),
-                Object::File(f) => Some(f.path.clone()),
+                Object::File(f) => Some(resolved_file_path(vm, f)),
                 _ => None,
             })
             .collect(),

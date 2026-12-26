@@ -1,4 +1,5 @@
 /// Rust helpers module: test, bindgen, proc_macro.
+use crate::builtins::functions::resolved_file_path;
 use crate::objects::*;
 use crate::vm::*;
 
@@ -30,7 +31,7 @@ fn rust_bindgen(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, 
 
     let input = match positional.first() {
         Some(Object::String(s)) => s.clone(),
-        Some(Object::File(f)) => f.path.clone(),
+        Some(Object::File(f)) => resolved_file_path(vm, f),
         _ => VM::get_arg_str(args, "input", 0)
             .ok_or("rust.bindgen: 'input' is required")?
             .to_string(),
@@ -114,7 +115,7 @@ fn rust_proc_macro(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Objec
         .skip(1)
         .filter_map(|o| match o {
             Object::String(s) => Some(s.clone()),
-            Object::File(f) => Some(f.path.clone()),
+            Object::File(f) => Some(resolved_file_path(vm, f)),
             _ => None,
         })
         .collect();
