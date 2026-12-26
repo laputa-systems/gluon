@@ -1,8 +1,7 @@
 /// Internationalization module: merge_file, gettext.
-use crate::builtins::functions::{resolve_command_program, resolved_file_path};
+use crate::builtins::functions::{record_run_target, resolve_command_program, resolved_file_path};
 use crate::objects::*;
 use crate::vm::*;
-use std::io::ErrorKind;
 use std::path::Path;
 
 pub fn register(vm: &mut VM) {
@@ -104,35 +103,19 @@ fn i18n_gettext(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, 
     };
 
     let source_dir = Path::new(&vm.source_root).join(&vm.current_subdir);
-    let msgfmt = match resolve_command_program(vm, "msgfmt") {
-        Ok(Object::ExternalProgram(program)) => program.path,
-        Ok(Object::File(file)) => resolved_file_path(vm, &file),
-        _ => {
-            eprintln!("WARNING: Gettext not found, all translation (po) targets will be ignored.");
-            return Ok(Object::None);
-        }
+    let Some(msgfmt) = gettext_program(vm, "msgfmt") else {
+        eprintln!("WARNING: Gettext not found, all translation (po) targets will be ignored.");
+        return Ok(Object::None);
     };
     let args_list = VM::get_arg_string_array(args, "args");
     let msgfmt_args = VM::get_arg_string_array(args, "msgfmt_args");
-    let _data_dirs = VM::get_arg_string_array(args, "data_dirs");
-    let mut languages = VM::get_arg_string_array(args, "languages");
-    if languages.is_empty() {
-        let linguas = source_dir.join("LINGUAS");
-        match std::fs::read_to_string(&linguas) {
-            Ok(text) => {
-                languages = text.lines()
-                    .map(str::trim)
-                    .filter(|line| !line.is_empty() && !line.starts_with('#'))
-                    .flat_map(str::split_whitespace)
-                    .map(str::to_string)
-                    .collect();
-            }
-            Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::PermissionDenied) => {
-                eprintln!("Could not find file LINGUAS in {}", source_dir.display());
-            }
-            Err(error) => return Err(format!("i18n.gettext: cannot read {}: {error}", linguas.display())),
-        }
-    }
+    let data_dirs = VM::get_arg_string_array(args, "data_dirs");
+    let explicit_languages = VM::get_arg_string_array(args, "languages");
+    let languages = if explicit_languages.is_empty() {
+        crate::internal::gettext_languages(&source_dir)?
+    } else {
+        explicit_languages.clone()
+    };
     let install = VM::get_arg_bool(args, "install", true);
     let install_dir = VM::get_arg_str(args, "install_dir", 99)
         .filter(|dir| !dir.is_empty())
@@ -143,74 +126,33 @@ fn i18n_gettext(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, 
     // The locale and domain become path components in both the build and
     // install trees. Refuse path-like names instead of making a new path.
     for name in std::iter::once(&package_name).chain(languages.iter()) {
-        if name.is_empty() || name == "." || name == ".." || name.contains('/') || name.contains('\\') {
-            return Err(format!("i18n.gettext: unsupported locale or domain name {name:?}"));
-        }
+        crate::internal::validate_gettext_name(name)?;
     }
 
-    // Create pot file target
-    let pot_file = format!("{}.pot", package_name);
-    let pot_id = format!("i18n_pot_{}", package_name);
-
-    let mut pot_command = vec![
-        "xgettext".to_string(),
-        "--package-name".to_string(),
-        package_name.clone(),
-    ];
-    pot_command.extend(args_list);
-    pot_command.push("-o".to_string());
-    pot_command.push("@OUTPUT@".to_string());
-
-    vm.build_data.custom_targets.push(CustomTarget {
-        name: format!("{}-pot", package_name),
-        id: pot_id.clone(),
-        command: pot_command,
-        input: Vec::new(),
-        output: vec![pot_file.clone()],
-        depends: Vec::new(),
-        depend_files: Vec::new(),
-        depfile: None,
-        capture: false,
-        feed: false,
-        install: false,
-        install_dir: Vec::new(),
-        install_mode: None,
-        install_tag: Vec::new(),
-        subproject: vm.subproject_name.clone(),
-        build_by_default: false,
-        build_always_stale: true,
-        env: Vec::new(),
-        subdir: vm.current_subdir.clone(),
-    });
-
-    // Create update-po target
-    let updatepo_id = format!("i18n_updatepo_{}", package_name);
-    vm.build_data.custom_targets.push(CustomTarget {
-        name: format!("{}-update-po", package_name),
-        id: updatepo_id,
-        command: vec![
-            "msgmerge".to_string(),
-            "--update".to_string(),
-            "@INPUT@".to_string(),
-            pot_file,
-        ],
-        input: Vec::new(),
-        output: vec![format!("{}-update-po", package_name)],
-        depends: Vec::new(),
-        depend_files: Vec::new(),
-        depfile: None,
-        capture: false,
-        feed: false,
-        install: false,
-        install_dir: Vec::new(),
-        install_mode: None,
-        install_tag: Vec::new(),
-        subproject: vm.subproject_name.clone(),
-        build_by_default: false,
-        build_always_stale: true,
-        env: Vec::new(),
-        subdir: vm.current_subdir.clone(),
-    });
+    let project_root = vm.project_source_dir();
+    let source_path = source_dir.to_str().ok_or("i18n.gettext: source path is not UTF-8")?;
+    let data_dirs = std::env::join_paths(data_dirs.iter().map(|dir| source_dir.join(dir)))
+        .map_err(|e| format!("i18n.gettext: invalid data_dirs: {e}"))?;
+    let data_dirs = data_dirs.into_string().map_err(|_| "i18n.gettext: data_dirs is not UTF-8")?;
+    let mut command = crate::cli::meson_invocation();
+    command.extend([cli_long_internal!().to_string(), cli_command_gettext!().to_string()]);
+    let command_for = |mode: &str| {
+        let mut invocation = command.clone();
+        invocation.extend([
+            mode.to_string(), package_name.clone(), source_path.to_string(), project_root.clone(),
+            gettext_program(vm, "xgettext").unwrap_or_else(|| "xgettext".to_string()),
+            gettext_program(vm, "msgmerge").unwrap_or_else(|| "msgmerge".to_string()),
+            gettext_program(vm, "msginit").unwrap_or_else(|| "msginit".to_string()),
+            data_dirs.clone(), explicit_languages.len().to_string(),
+        ]);
+        invocation.extend(explicit_languages.iter().cloned());
+        invocation.push("--".to_string());
+        invocation.extend(args_list.iter().cloned());
+        invocation
+    };
+    let pot_command = command_for("pot");
+    let update_command = command_for("update-po");
+    let pot = record_run_target(vm, format!("{package_name}-pot"), pot_command, Vec::new(), Default::default());
 
     // For each language, compile .mo files
     let mut compiled = Vec::new();
@@ -236,7 +178,7 @@ fn i18n_gettext(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, 
             outputs: vec![format!("{package_name}.mo")],
             subdir: subdir.clone(),
         };
-        vm.build_data.custom_targets.push(CustomTarget {
+        vm.build_data.record_custom_target(CustomTarget {
             name: target.name.clone(),
             id: target.id.clone(),
             command,
@@ -260,6 +202,15 @@ fn i18n_gettext(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, 
         compiled.push(Object::CustomTarget(target));
     }
 
-    // Meson also returns the two targets for translators.
-    Ok(Object::Array(vec![Object::Array(compiled), Object::None, Object::None]))
+    record_run_target(vm, format!("{package_name}-gmo"), Vec::new(), compiled.clone(), Default::default());
+    let update = record_run_target(vm, format!("{package_name}-update-po"), update_command, Vec::new(), Default::default());
+    Ok(Object::Array(vec![Object::Array(compiled), pot, update]))
+}
+
+fn gettext_program(vm: &VM, name: &str) -> Option<String> {
+    match resolve_command_program(vm, name) {
+        Ok(Object::ExternalProgram(program)) => Some(program.path),
+        Ok(Object::File(file)) => Some(resolved_file_path(vm, &file)),
+        _ => None,
+    }
 }

@@ -209,3 +209,72 @@ fn uninstalled_direct_dependency_retains_private_provenance() {
     assert_eq!(field(&p.pc("direct", true), "Cflags: "), "-I${prefix}/sub/libhelper.a.p -I${srcdir}/sub/libhelper.a.p");
     assert_eq!(p.pc("direct", false), "prefix=/opt/glu24\nincludedir=${prefix}/include\n\nName: direct\nDescription: fixture\nVersion: 1.0\nCflags: -I${includedir}\n");
 }
+
+#[test]
+fn external_dependency_includes_are_not_uninstalled_declarations() {
+    let root_pair = "-I${prefix} -I${srcdir}";
+    for (name, kwarg, kind, flags, requires, link, source_header) in [
+        ("external", "dependencies: ext", "static", "root", true, false, true),
+        ("nested-external", "dependencies: declare_dependency(dependencies: ext)", "static", "root", true, false, true),
+        ("absolute-explicit", "include_directories: include_directories(external_dir), dependencies: ext", "static", "absolute", true, false, true),
+        ("relative-explicit", "include_directories: include_directories('local'), dependencies: declare_dependency(dependencies: ext)", "static", "relative", true, false, true),
+        ("internal-only", "dependencies: declare_dependency(include_directories: include_directories('local'))", "static", "relative", false, false, true),
+        ("implicit-false", "dependencies: ext, implicit_include_directories: false", "static", "root", true, false, true),
+        ("partial-compile", "dependencies: ext.partial_dependency(compile_args: true)", "static", "root", true, false, true),
+        ("partial-includes", "dependencies: ext.partial_dependency(includes: true)", "static", "root", true, false, false),
+        ("partial-explicit", "dependencies: ext.partial_dependency(compile_args: true), include_directories: include_directories(external_dir)", "static", "absolute", true, false, true),
+        ("shared-external", "dependencies: ext", "shared", "root", false, false, true),
+        ("nested-linked", "link_with: helper", "static", "linked", true, true, true),
+        ("nested-linked-shared", "link_with: helper", "shared", "root", false, true, true),
+    ] {
+        let p = Project::new(name);
+        let external = p.0.join("outside");
+        let pc_dir = p.0.join("pc");
+        let build_root = p.0.join("build");
+        let src = p.0.join("src");
+        fs::create_dir_all(&external).unwrap();
+        fs::create_dir_all(&pc_dir).unwrap();
+        fs::write(external.join("ext.h"), "#define EXT 42\n").unwrap();
+        fs::write(pc_dir.join("external.pc"), format!("Name: external\nDescription: synthetic external fixture\nVersion: 1.0\nCflags: -I{}\n", external.display())).unwrap();
+        p.write("local/ext.h", "#define EXT 42\n");
+        let nested = if link { "subdir('nested')\n" } else { "" };
+        p.write("meson.build", &format!("project('residual', 'c', version: '1.0')\nexternal_dir = '{}'\next = dependency('external', method: 'pkg-config')\n{nested}consumer = {kind}_library('consumer', 'library.c', {kwarg}, install: true)\nimport('pkgconfig').generate(consumer, filebase: 'consumer')\n", external.display()));
+        p.write("nested/meson.build", "helper = static_library('helper', 'helper.c', dependencies: ext, install: true)\n");
+        p.write("nested/helper.c", "#include \"ext.h\"\nint helper(void) { return EXT; }\n");
+        p.write("library.c", if link {
+            "int helper(void); int consumer(void) { return helper(); }\n"
+        } else if source_header {
+            "#include \"ext.h\"\nint consumer(void) { return EXT; }\n"
+        } else {
+            "int consumer(void) { return 42; }\n"
+        });
+        success(Command::new(env!("CARGO_BIN_EXE_meson")).arg("setup").arg(&build_root).arg(&src).args(["--prefix=/opt/glu24", "--libdir=lib"])
+            .env("PKG_CONFIG_LIBDIR", &pc_dir).env("PKG_CONFIG_PATH", "").output().unwrap());
+        let cflags = match flags {
+            "root" => root_pair.to_owned(),
+            "absolute" => format!("-I{0} -I{0} {root_pair}", external.display()),
+            "relative" => format!("-I${{prefix}}/local -I${{srcdir}}/local {root_pair}"),
+            "linked" => format!("{root_pair} -I${{prefix}}/nested -I${{srcdir}}/nested"),
+            _ => unreachable!(),
+        };
+        let requires = if requires { "Requires: external\n" } else { "" };
+        let linked = link && kind == "static";
+        let installed_libs = if linked { " -lhelper" } else { "" };
+        let uninstalled_libs = if linked { " -L${prefix}/nested -lhelper" } else { "" };
+        let common = format!("Name: consumer\nDescription: residual: consumer\nVersion: 1.0\n{requires}");
+        // Setup canonicalizes the source directory, but preserves the supplied build path.
+        assert_eq!(p.pc("consumer", true), format!("prefix={}\nincludedir=${{prefix}}/include\nlibdir=${{prefix}}/lib\nsrcdir={}\n\n{common}Libs: -L${{prefix}} -lconsumer{uninstalled_libs}\nCflags: {cflags}\n", build_root.display(), fs::canonicalize(&src).unwrap().display()), "{name}");
+        assert_eq!(p.pc("consumer", false), format!("prefix=/opt/glu24\nincludedir=${{prefix}}/include\nlibdir=${{prefix}}/lib\n\n{common}Libs: -L${{libdir}} -lconsumer{installed_libs}\nCflags: -I${{includedir}}\n"), "{name}");
+        build(&p.0);
+        // Shared-library implementation includes are not consumer headers.
+        // Static consumers receive the external flags through Requires.
+        if kind == "static" {
+            p.write("consumer.c", "#include \"ext.h\"\nint consumer(void); int main(void) { return consumer() != EXT || EXT != 42; }\n");
+            let paths = std::env::join_paths([build_root.join("meson-uninstalled"), pc_dir.clone()]).unwrap();
+            let args = success(Command::new("pkg-config").args(["--static", "--cflags", "--libs", "consumer-uninstalled"])
+                .env("PKG_CONFIG_LIBDIR", &pc_dir).env("PKG_CONFIG_PATH", paths).output().unwrap());
+            success(Command::new("cc").arg(src.join("consumer.c")).args(args.split_whitespace()).arg("-o").arg(p.0.join("consumer")).output().unwrap());
+            success(Command::new(p.0.join("consumer")).output().unwrap());
+        }
+    }
+}
