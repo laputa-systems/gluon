@@ -892,3 +892,79 @@ fn build_records_are_kept_in_builddir() {
     assert_eq!(ran(&run(&dir, &[])).len(), 1);
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_failure_after_a_dyndep_file_is_loaded_stops_only_what_needs_it() {
+    for needs_failed in [false, true] {
+        let dir = scratch(if needs_failed { "dyndep-failure-needed" } else { "dyndep-failure-apart" });
+        let manifest = |fail: &str| {
+            format!(
+                r"rule run
+  command = $command
+rule copy
+  command = cp $in $out
+build failing: run
+  command = sleep 0.3; {fail}
+build deps.dd: copy given.dd
+build module: run source | {}
+  command = cat source > module
+build output: run other || deps.dd
+  command = cat module other > output
+  dyndep = deps.dd
+build last: copy output
+build blocked: copy failing
+",
+                if needs_failed { "failing" } else { "" }
+            )
+        };
+        fs::write(dir.join("build.ninja"), manifest("exit 1")).unwrap();
+        fs::write(dir.join("given.dd"), "ninja_dyndep_version = 1\nbuild output: dyndep | module\n").unwrap();
+        fs::write(dir.join("source"), "source\n").unwrap();
+        fs::write(dir.join("other"), "other\n").unwrap();
+        let result = run(&dir, &["-j4", "-k", "0"]);
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        assert_eq!(dir.join("last").exists(), !needs_failed);
+        assert!(dir.join("deps.dd").exists() && !dir.join("blocked").exists());
+        fs::write(dir.join("build.ninja"), manifest("touch failing")).unwrap();
+        build(&dir, &["-j4"]);
+        assert_eq!(fs::read_to_string(dir.join("last")).unwrap(), "source\nother\n");
+        assert!(dir.join("blocked").exists());
+        assert_eq!(ran(&run(&dir, &[])), Vec::<String>::new());
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn a_dyndep_file_may_add_an_input_that_was_found_current() {
+    let dir = scratch("dyndep-current-input");
+    fs::write(
+        dir.join("build.ninja"),
+        r"rule copy
+  command = cp $in $out
+rule read
+  command = cat module other > $out
+build module: copy source
+build reader: copy module
+build deps.dd: copy given.dd
+build output: read other || deps.dd
+  dyndep = deps.dd
+build last: copy output
+",
+    )
+    .unwrap();
+    fs::write(dir.join("source"), "one\n").unwrap();
+    fs::write(dir.join("other"), "other\n").unwrap();
+    fs::write(dir.join("given.dd"), "ninja_dyndep_version = 1\nbuild output: dyndep\n").unwrap();
+    build(&dir, &["module"]);
+    build(&dir, &[]);
+    std::thread::sleep(Duration::from_millis(20));
+    fs::write(dir.join("given.dd"), "ninja_dyndep_version = 1\nbuild output: dyndep | module\n").unwrap();
+    // `module` was made before `output`, so only the dyndep file is new.
+    assert_eq!(ran(&run(&dir, &[])).len(), 1);
+    assert_eq!(ran(&run(&dir, &[])), Vec::<String>::new());
+    std::thread::sleep(Duration::from_millis(20));
+    fs::write(dir.join("source"), "two\n").unwrap();
+    build(&dir, &["last"]);
+    assert_eq!(fs::read_to_string(dir.join("last")).unwrap(), "two\nother\n");
+    fs::remove_dir_all(dir).unwrap();
+}
