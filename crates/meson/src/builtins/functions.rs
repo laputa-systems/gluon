@@ -2324,7 +2324,7 @@ fn builtin_custom_target(vm: &mut VM, args: &[CallArg]) -> Result<Object, String
         subdir: subdir.clone(),
     };
 
-    vm.build_data.custom_targets.push(ct);
+    vm.build_data.record_custom_target(ct, vm.source_root.clone());
 
     Ok(Object::CustomTarget(CustomTargetRef {
         name,

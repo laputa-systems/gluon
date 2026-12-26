@@ -155,6 +155,9 @@ pub struct BuildData {
     pub definition_files: Vec<String>,
     pub targets: Vec<BuildTarget>,
     pub custom_targets: Vec<CustomTarget>,
+    /// Source root of explicit custom_target declarations, keyed by their
+    /// append-only owning custom_targets index. Synthetic targets have no entry.
+    pub custom_target_definitions: HashMap<usize, String>,
     pub preprocess_targets: Vec<PreprocessTarget>,
     pub tests: Vec<TestDef>,
     pub benchmarks: Vec<TestDef>,
@@ -189,6 +192,11 @@ pub struct BuildData {
 }
 
 impl BuildData {
+    pub(crate) fn record_custom_target(&mut self, target: CustomTarget, source_root: String) {
+        self.custom_target_definitions.insert(self.custom_targets.len(), source_root);
+        self.custom_targets.push(target);
+    }
+
     pub(crate) fn record_definition_file(&mut self, path: String) {
         if !self.definition_files.contains(&path) {
             self.definition_files.push(path);
