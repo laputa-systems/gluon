@@ -1,9 +1,8 @@
 //! `.ninja_log` v6 reader/writer.
 //!
 //! The build log records, for each output file ninja has produced, the
-//! command that produced it (hashed), the mtime ninja saw the output
-//! at after the run, and a coarse start/end time pair (we write 0/0 —
-//! no current consumer relies on durations).
+//! command that produced it (hashed), the time its inputs must not be
+//! newer than, and a coarse start/end time pair.
 //!
 //! Format (one entry per line, tab-separated):
 //!
@@ -12,9 +11,10 @@
 //! <start_ms>\t<end_ms>\t<mtime_ns>\t<output_path>\t<hex_command_hash>
 //! ```
 //!
-//! `mtime_ns` is the output file's mtime expressed as nanoseconds since
-//! the Unix epoch — wide enough to survive any sub-second precision the
-//! filesystem reports while staying a single integer column.
+//! `mtime_ns` is a file time expressed as nanoseconds since the Unix
+//! epoch — wide enough to survive any sub-second precision the
+//! filesystem reports while staying a single integer column. Earlier
+//! versions wrote the output's own mtime there for most edges.
 //!
 //! The hash function is FNV-1a-64 over the executed command string. We
 //! deliberately don't try to interoperate with reference ninja's
@@ -39,9 +39,9 @@ pub const CURRENT_VERSION: u32 = 6;
 pub struct LogEntry {
     pub start_ms: u64,
     pub end_ms: u64,
-    /// Nanoseconds since the Unix epoch. Ordinary entries record output
-    /// mtime. Restat entries can record the successful command's start
-    /// time. `0` means unknown.
+    /// Nanoseconds since the Unix epoch. Ordinary entries record when the
+    /// successful command started. Restat and generator entries can record
+    /// the newest output's mtime. `0` means unknown.
     pub mtime_ns: u128,
     pub command_hash: u64,
 }
