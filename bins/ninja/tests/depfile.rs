@@ -166,3 +166,71 @@ fn a_regenerated_header_rebuilds_its_reader_in_the_same_build() {
         }
     }
 }
+
+const GENERATED: &str = "\
+rule copy
+  command = echo $out >> runs && cat $in > $out
+rule read
+  command = echo $out >> runs && cat $reads > $out && echo '$out: $reports' > $out.d
+  depfile = $out.d
+";
+
+/// The commands that a build of `target` ran, in order.
+fn commands(dir: &Path, target: &str) -> Vec<String> {
+    let _ = fs::remove_file(dir.join("runs"));
+    let output = Command::new(env!("CARGO_BIN_EXE_ninja")).args(["-j4", target]).current_dir(dir).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    fs::read_to_string(dir.join("runs")).unwrap_or_default().lines().map(str::to_owned).collect()
+}
+
+#[test]
+fn a_generated_header_only_a_depfile_names_is_built_before_its_reader() {
+    let edges = "\
+build out: read
+  reads = first.h
+  reports = alias
+build alias: phony first.h
+build first.h: read
+  reads = second.h
+  reports = second.h
+build second.h: copy source
+";
+    for deps in ["", "  deps = gcc\n"] {
+        let dir = scratch("generated", &format!("{GENERATED}{deps}{edges}"));
+        write_old(&dir.join("source"), b"old");
+        for target in ["second.h", "first.h", "out"] {
+            assert_eq!(commands(&dir, target), [target], "{deps:?}");
+        }
+        assert!(commands(&dir, "out").is_empty(), "{deps:?}: warm build ran");
+
+        edit(&dir.join("source"), b"new");
+        assert_eq!(commands(&dir, "out"), ["second.h", "first.h", "out"], "{deps:?}");
+        assert_eq!(fs::read(dir.join("out")).unwrap(), b"new");
+        assert!(commands(&dir, "out").is_empty(), "{deps:?}: warm build ran after the edit");
+
+        fs::remove_file(dir.join("second.h")).unwrap();
+        assert_eq!(commands(&dir, "out"), ["second.h", "first.h", "out"], "{deps:?}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn a_cycle_through_a_reported_input_is_an_error() {
+    let edges = "\
+build out: read
+  reads = source
+  reports = generated
+build generated: copy out
+default generated
+";
+    for deps in ["", "  deps = gcc\n"] {
+        let dir = scratch("cycle", &format!("{GENERATED}{deps}{edges}"));
+        write_old(&dir.join("source"), b"");
+        assert!(build(&dir));
+        let output = ninja(&dir);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let message = String::from_utf8_lossy(&output.stderr);
+        assert!(message.contains("dependency cycle: generated -> out -> generated"), "{message}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

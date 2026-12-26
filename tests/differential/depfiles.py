@@ -6,13 +6,18 @@ usage: depfiles.py REFERENCE_NINJA CANDIDATE_NINJA
 Each case is built, built again, then rebuilt after an edit of each header,
 with and without `deps = gcc`. Both tools must exit alike, run the command
 the same number of times and record the same paths.
+
+Random graphs whose depfiles name other edges' outputs, some of them in a
+cycle, must also run the same commands after the same edits.
 """
 
 import concurrent.futures
 import os
+import random
 import subprocess
 import sys
 import tempfile
+import time
 
 # name: (depfile, headers that exist)
 CASES = {
@@ -89,6 +94,81 @@ def observe(reference, tool, case, logged):
         return builds, [line for line in recorded.splitlines() if line.startswith(b"    ")]
 
 
+GRAPHS = 60
+RULES = """rule copy
+  command = echo $out >> runs && cat $reads > $out
+rule logged
+  command = echo $out >> runs && cat $reads > $out && echo '$out: $reports' > $out.d
+  depfile = $out.d
+  deps = gcc
+rule kept
+  command = echo $out >> runs && cat $reads > $out && echo '$out: $reports' > $out.d
+  depfile = $out.d
+rule restat
+  command = echo $out >> runs && cat $reads > $out.new && (cmp -s $out.new $out || cp $out.new $out) && echo '$out: $reports' > $out.d
+  depfile = $out.d
+  deps = gcc
+  restat = 1
+"""
+
+
+def graph(seed):
+    """A manifest, its outputs in build order, and edits each with a target."""
+    choose = random.Random(seed)
+    sources = ["s0", "s1", "s2"]
+    manifest, files = RULES, []
+    count = choose.randint(3, 8)
+    cyclic = choose.random() < 0.15
+    for index in range(count):
+        some = lambda most: choose.sample(sources + files, choose.randint(0, most))
+        if files and choose.random() < 0.15:
+            manifest += f"build n{index}: phony {choose.choice(['', '| ', '|| '])}{choose.choice(files)}\n"
+            continue
+        rule = choose.choice(["copy", "logged", "kept", "restat"])
+        declared, order_only = some(2), some(1)
+        reported = [] if rule == "copy" else some(3)
+        reads = " ".join(dict.fromkeys(declared + reported)) or "/dev/null"
+        if cyclic and rule != "copy" and choose.random() < 0.3:
+            reported.append(f"n{choose.randrange(index, count)}")
+        manifest += f"build n{index}: {rule} {' '.join(declared)} || {' '.join(order_only)}\n"
+        manifest += f"  reads = {reads}\n  reports = {' '.join(reported)}\n"
+        files.append(f"n{index}")
+    edits = [
+        (choose.sample(sources, choose.randint(0, 2)), choose.sample(files, choose.randint(0, min(1, len(files)))), f"n{choose.randrange(count)}")
+        for _ in range(4)
+    ]
+    return manifest, [f"n{index}" for index in range(count)], sources, edits
+
+
+def observe_graph(tool, seed):
+    manifest, outputs, sources, edits = graph(seed)
+    with tempfile.TemporaryDirectory() as root:
+        path = lambda name: os.path.join(root, name)
+        for name, content in [("build.ninja", manifest), *((source, source) for source in sources)]:
+            with open(path(name), "w") as file:
+                file.write(content)
+            os.utime(path(name), (OLD, OLD))
+
+        def build(target):
+            with open(path("runs"), "w"):
+                pass
+            result = subprocess.run([tool, "-C", root, target], capture_output=True, text=True)
+            with open(path("runs")) as runs:
+                return result.returncode, sorted(runs.read().split()), "dependency cycle: " in result.stdout + result.stderr
+
+        builds = [build(output) for output in outputs]
+        for edited, deleted, target in edits:
+            time.sleep(0.02)
+            for source in edited:
+                with open(path(source), "a") as file:
+                    file.write("edited\n")
+            for output in filter(os.path.exists, map(path, deleted)):
+                os.remove(output)
+            time.sleep(0.02)
+            builds += [(edited, deleted, target), build(target), build(target)]
+        return builds
+
+
 def main():
     if len(sys.argv) != 3:
         sys.exit(__doc__)
@@ -107,8 +187,19 @@ def main():
                 failed += 1
                 print(f"FAIL depfile {case}{' (deps = gcc)' if logged else ''}")
                 print(f"  ref  {expected.result()}\n  cand {actual.result()}")
+        graphs = [
+            (seed, *(pool.submit(observe_graph, tool, seed) for tool in (reference, candidate)))
+            for seed in range(GRAPHS)
+        ]
+        failed_graphs = 0
+        for seed, expected, actual in graphs:
+            if expected.result() != actual.result():
+                failed_graphs += 1
+                print(f"FAIL depfile graph {seed}\n{graph(seed)[0].removeprefix(RULES)}")
+                print(f"  ref  {expected.result()}\n  cand {actual.result()}")
     print(f"depfiles: {len(runs) - failed} of {len(runs)} cases match reference Ninja")
-    return failed != 0
+    print(f"depfile graphs: {GRAPHS - failed_graphs} of {GRAPHS} match reference Ninja")
+    return failed + failed_graphs != 0
 
 
 if __name__ == "__main__":

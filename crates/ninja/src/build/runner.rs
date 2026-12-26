@@ -22,7 +22,7 @@ use super::expand::{edge_binding, expand_in_edge, is_generator, lookup_either};
 use super::interrupt::Watch;
 use super::jobserver::{self, Slot};
 use super::log;
-use super::plan::{build_plan, build_plan_with_producers, resolve_targets};
+use super::plan::{build_plan_with_producers, resolve_targets};
 use crate::cli::Options;
 use crate::graph::{Edge, Rule, State};
 use crate::status::{Mode, Status};
@@ -97,43 +97,77 @@ pub(crate) fn run_selection(
         }
     }
 
-    let BuildPlan {
-        order: plan,
-        producers,
-    } = validate_plan(state, &targets)?;
-    if plan.is_empty() {
+    let plan = validate_plan(state, &targets, DepsLog::load(".ninja_deps"))?;
+    if plan.edges.order.is_empty() {
         if !opts.quiet && announce_no_work {
             println!("ninja: no work to do.");
         }
         return Ok((0, false));
     }
 
-    let real_count = plan.iter().filter(|&&i| !state.edges[i].is_phony()).count();
+    let real_count = plan.edges.order.iter().filter(|&&i| !state.edges[i].is_phony()).count();
     let mode = Mode::detect();
     let mut status = Status::new(mode, opts.quiet, opts.verbose, real_count);
     schedule(
         state,
         opts,
-        &plan,
-        &producers,
+        plan,
         &mut status,
         announce_no_work,
     )
 }
 
 struct BuildPlan<'a> {
-    order: Vec<usize>,
+    edges: PlannedEdges,
     producers: Cow<'a, HashMap<String, usize>>,
+    /// What `deps = gcc` and `deps = msvc` edges reported in earlier builds.
+    /// Their depfiles are removed once recorded here.
+    deps_log: DepsLog,
 }
 
-fn validate_plan<'a>(state: &'a State, targets: &[String]) -> Result<BuildPlan<'a>, String> {
-    let mut plan = build_plan(state, targets)?;
+/// Edges in dependency order, each with what its depfile reported.
+struct PlannedEdges {
+    order: Vec<usize>,
+    recorded: Vec<Recorded>,
+}
+
+struct Recorded {
+    inputs: Discovered,
+    /// The edges that make any of those inputs.
+    producers: Vec<usize>,
+}
+
+/// Plan from the manifest and from what earlier runs recorded, as Ninja does:
+/// an edge may read a generated file that only its depfile names.
+fn plan_recorded(
+    state: &State,
+    targets: &[String],
+    producers: &HashMap<String, usize>,
+    deps_log: &DepsLog,
+) -> Result<PlannedEdges, String> {
+    let mut recorded = HashMap::new();
+    let order = build_plan_with_producers(state, targets, producers, |index| {
+        let edge = &state.edges[index];
+        let inputs = load_discovered(state, edge, deps_log)?;
+        let (outputs, edges) = inputs.paths(edge, deps_log).unwrap_or(&[]).iter()
+            .filter_map(|input| producers.get_key_value(input.to_str()?))
+            .map(|(output, &producer)| (output.as_str(), producer))
+            .unzip();
+        recorded.insert(index, Recorded { inputs, producers: edges });
+        Ok(outputs)
+    })?;
+    let recorded = order.iter().filter_map(|index| recorded.remove(index)).collect();
+    Ok(PlannedEdges { order, recorded })
+}
+
+fn validate_plan<'a>(state: &'a State, targets: &[String], deps_log: DepsLog) -> Result<BuildPlan<'a>, String> {
+    let mut plan = plan_recorded(state, targets, &state.producers, &deps_log)?;
     let mut producers = Cow::Borrowed(&state.producers);
     let mut existing_sources = HashSet::new();
     let mut inspected_dyndeps = HashSet::new();
-    let mut previous_logs = None;
+    let mut previous_log = None;
     loop {
-        let consumed = plan.iter().flat_map(|&index| {
+        let consumed = plan.order.iter().flat_map(|&index| {
             let edge = &state.edges[index];
             edge.inputs
                 .iter()
@@ -162,11 +196,12 @@ fn validate_plan<'a>(state: &'a State, targets: &[String]) -> Result<BuildPlan<'
             }
         }
         let Some((input, owner)) = missing else {
-            return Ok(BuildPlan { order: plan, producers });
+            return Ok(BuildPlan { edges: plan, producers, deps_log });
         };
 
         let previous_count = producers.len();
         for path in plan
+            .order
             .iter()
             .filter_map(|&index| state.edges[index].dyndep.as_deref())
         {
@@ -174,9 +209,8 @@ fn validate_plan<'a>(state: &'a State, targets: &[String]) -> Result<BuildPlan<'
                 continue;
             }
             if state.producers.contains_key(path) {
-                let (build_log, deps_log) = previous_logs
-                    .get_or_insert_with(|| (log::load(".ninja_log"), DepsLog::load(".ninja_deps")));
-                if !producer_is_ready(state, path, build_log, deps_log, &mut HashSet::new())? {
+                let build_log = previous_log.get_or_insert_with(|| log::load(".ninja_log"));
+                if !producer_is_ready(state, path, build_log, &deps_log, &mut HashSet::new())? {
                     continue;
                 }
             }
@@ -203,7 +237,7 @@ fn validate_plan<'a>(state: &'a State, targets: &[String]) -> Result<BuildPlan<'
             let context = owner.map_or_else(String::new, |out| format!(", needed by '{out}',"));
             return Err(format!("error: '{input}'{context} missing and no known rule to make it"));
         }
-        plan = build_plan_with_producers(state, targets, &producers)?;
+        plan = plan_recorded(state, targets, &producers, &deps_log)?;
     }
 }
 
@@ -215,12 +249,12 @@ fn producer_is_ready(
     checking: &mut HashSet<String>,
 ) -> Result<bool, String> {
     if !checking.insert(path.to_string()) {
-        return Err(format!("dependency cycle through '{path}'"));
+        return Err(format!("error: dependency cycle through '{path}'"));
     }
-    let plan = build_plan(state, &[path.to_string()])?;
+    let plan = plan_recorded(state, &[path.to_string()], &state.producers, deps_log)?;
     let mut phony_mtimes = HashMap::new();
     let mut dirty = HashSet::new();
-    for index in plan {
+    for (index, recorded) in plan.order.into_iter().zip(plan.recorded) {
         let mut edge = Cow::Borrowed(&state.edges[index]);
         if let Some(path) = edge.dyndep.as_deref() {
             if !std::path::Path::new(path).is_file() {
@@ -286,11 +320,10 @@ fn producer_is_ready(
         {
             return Ok(false);
         }
-        let discovered = load_discovered(state, &edge, deps_log)?;
         if edge_needs_run(
             state,
             &edge,
-            discovered.inputs(&edge, deps_log),
+            recorded.inputs.paths(&edge, deps_log),
             &dirty,
             &phony_mtimes,
             build_log,
@@ -309,11 +342,11 @@ fn producer_is_ready(
 fn schedule(
     state: &State,
     opts: &Options,
-    plan: &[usize],
-    planned_producers: &HashMap<String, usize>,
+    plan: BuildPlan<'_>,
     status: &mut Status,
     announce_no_work: bool,
 ) -> Result<(u8, bool), String> {
+    let BuildPlan { edges: PlannedEdges { order: plan, recorded }, producers: planned_producers, mut deps_log } = plan;
     let jobs = opts.jobs_count().max(1);
     let explain = opts.explain();
 
@@ -355,15 +388,16 @@ fn schedule(
         let edge = &state.edges[edge_idx];
         let dyndep_iter = edge.dyndep.iter();
         let mut seen_dep = HashSet::new();
-        for inp in edge
+        for &prod in edge
             .inputs
             .iter()
             .chain(&edge.implicit_inputs)
             .chain(&edge.order_only_inputs)
             .chain(dyndep_iter)
+            .filter_map(|input| planned_producers.get(input))
+            .chain(&recorded[slot].producers)
         {
-            if let Some(&prod) = planned_producers.get(inp)
-                && in_plan.contains(&prod)
+            if in_plan.contains(&prod)
                 && let Some(&dep_slot) = idx_in_plan.get(&prod)
                 && seen_dep.insert(dep_slot)
             {
@@ -420,11 +454,6 @@ fn schedule(
     // fresh entries as edges complete.
     let prev_log = log::load(".ninja_log");
     let mut log_writer = (!opts.dry_run).then(|| log::Writer::new(".ninja_log"));
-    // Cross-invocation depfile cache. After a successful gcc/msvc edge
-    // we store its discovered headers here and unlink the depfile, so
-    // the next ninja invocation can answer "is this output stale?"
-    // even though the depfile itself is gone.
-    let mut deps_log = DepsLog::load(".ninja_deps");
 
     // Per-edge expanded command (used for both hashing and dispatch). We
     // compute it up front so we can both seed cross-invocation dirtiness
@@ -463,10 +492,6 @@ fn schedule(
             }
         }
     }
-
-    let discovered = plan.iter()
-        .map(|&edge_idx| load_discovered(state, &edges[edge_idx], &deps_log))
-        .collect::<Result<Vec<_>, _>>()?;
 
     // Compare output times at dispatch, after the dyndep file has supplied
     // any restat binding and additional inputs for the edge.
@@ -628,7 +653,7 @@ fn schedule(
                     continue;
                 }
                 let restat = rule_has_restat(state, &edge);
-                let needs = edge_needs_run(state, &edge, discovered[slot].inputs(&edge, &deps_log), &dirty, &phony_mtimes, &prev_log, restat);
+                let needs = edge_needs_run(state, &edge, recorded[slot].inputs.paths(&edge, &deps_log), &dirty, &phony_mtimes, &prev_log, restat);
                 if !needs || opts.dry_run {
                     if needs {
                         let (_, shown) = describe_command(state, &edge, opts)?;
@@ -1058,7 +1083,7 @@ enum Discovered {
 
 impl Discovered {
     /// `None` when the inputs are unknown.
-    fn inputs<'a>(&'a self, edge: &Edge, deps_log: &'a DepsLog) -> Option<&'a [OsString]> {
+    fn paths<'a>(&'a self, edge: &Edge, deps_log: &'a DepsLog) -> Option<&'a [OsString]> {
         match self {
             Self::None => Some(&[]),
             Self::Unknown => None,

@@ -36,5 +36,5 @@ The [defect ledger](../TODO.md) holds the details and acceptance criteria.
 - GLU-39: Add attribution for build performance regressions.
 - GLU-41: Run Muon as an independent Meson oracle.
 - GLU-44: Run registered tests through meson test.
-- GLU-51: Build generated headers that only a depfile names.
 - GLU-52: Keep configured option values when a default changes.
+- GLU-53: Stat each file once in a no-op build.
