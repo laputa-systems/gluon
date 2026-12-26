@@ -1,3 +1,6 @@
+#if defined(_GLIBCXX_DEBUG)
+#error cpp_debugstl leaked into C
+#endif
 #if !defined(FROM_C_OPTION) || defined(FROM_CPP_OPTION)
 #error wrong C option arguments
 #endif
