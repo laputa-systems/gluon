@@ -128,7 +128,7 @@ fn private_dir_include_uses_the_producing_targets_build_directory() {
         assert!(!edge.contains("../src/sub/libhelper.a.p"), "{edge}");
         let pc = p.pc("consumer", true);
         let cflags = field(&pc, "Cflags: ");
-        assert!(cflags.split_whitespace().any(|arg| arg == format!("-I{}", private_dir.display())), "{cflags}");
+        assert_eq!(cflags, "-I${prefix}/sub/libhelper.a.p -I${srcdir}/sub/libhelper.a.p -I${prefix} -I${srcdir}");
         assert!(!cflags.contains("@private"), "{cflags}");
         assert_eq!(field(&p.pc("consumer", false), "Cflags: "), "-I${includedir}");
         let libs = field(&pc, "Libs: ");
@@ -138,4 +138,74 @@ fn private_dir_include_uses_the_producing_targets_build_directory() {
         success(Command::new("cc").arg(p.0.join("src/consumer.c")).args(args).arg("-o").arg(p.0.join("consumer")).output().unwrap());
         success(Command::new(p.0.join("consumer")).output().unwrap());
     }
+}
+
+#[test]
+fn uninstalled_private_dir_retains_producer_provenance() {
+    let base = "${prefix}/subprojects/child/libhelper.a.p";
+    let src = "${srcdir}/subprojects/child/libhelper.a.p";
+    let relative = format!("-I{base} -I{src}");
+    let root = "-I${prefix} -I${srcdir}";
+    for (name, includes, expected, compile) in [
+        ("subproject-private", "include_directories: own", "private", true),
+        ("subproject-explicit", "include_directories: explicit", "explicit", true),
+        ("subproject-private-dep", "dependencies: declare_dependency(include_directories: own)", "private", true),
+        ("subproject-explicit-dep", "dependencies: declare_dependency(include_directories: explicit)", "explicit", true),
+        ("subproject-mixed", "include_directories: [own, explicit]", "mixed", true),
+        ("subproject-explicit-first", "include_directories: [explicit, own]", "reversed", true),
+        ("subproject-partial", "dependencies: declare_dependency(include_directories: own).partial_dependency(includes: true)", "private", true),
+        ("subproject-no-partial", "dependencies: declare_dependency(include_directories: own).partial_dependency(includes: false)", "omitted", false),
+    ] {
+        let p = Project::new(name);
+        let build_root = p.0.join("build");
+        let private_dir = build_root.join("subprojects/child/libhelper.a.p");
+        fs::create_dir_all(&private_dir).unwrap();
+        fs::write(private_dir.join("private.h"), "#define PRIVATE 42\n").unwrap();
+        p.write("meson.build", &format!("project('private-dir', 'c', version: '1.0')\nparent = static_library('helper', 'helper.c')\nsp = subproject('child')\nown = sp.get_variable('helper').private_dir_include()\nexplicit = include_directories(meson.project_build_root() / 'subprojects/child/libhelper.a.p')\nconsumer = static_library('consumer', 'library.c', {includes}, install: true)\nimport('pkgconfig').generate(consumer, filebase: 'consumer')\n"));
+        p.write("helper.c", "int helper(void) { return 1; }\n");
+        p.write("subprojects/child/meson.build", "project('child', 'c')\nhelper = static_library('helper', 'helper.c')\n");
+        p.write("subprojects/child/helper.c", "int helper(void) { return 2; }\n");
+        p.write("libhelper.a.p/private.h", "#error header came from parent helper\n");
+        p.write("subprojects/child/libhelper.a.p/private.h", "#error header came from source tree\n");
+        p.write("library.c", if compile { "#include \"private.h\"\nint consumer(void) { return PRIVATE; }\n" } else { "int consumer(void) { return 42; }\n" });
+        p.write("consumer.c", "#include \"private.h\"\nint consumer(void);\nint main(void) { return consumer() != PRIVATE || PRIVATE != 42; }\n");
+        p.setup();
+        let absolute = format!("-I{0} -I{0}", private_dir.display());
+        let expected = match expected {
+            "private" => format!("{relative} {root}"),
+            "explicit" => format!("{absolute} {root}"),
+            "mixed" => format!("{relative} {absolute} {root}"),
+            "reversed" => format!("{absolute} {relative} {root}"),
+            "omitted" => root.to_owned(),
+            _ => unreachable!(),
+        };
+        let pc = p.pc("consumer", true);
+        let flags = field(&pc, "Cflags: ");
+        assert_eq!(flags, expected, "{name}");
+        assert_eq!(p.pc("consumer", false), "prefix=/opt/glu24\nincludedir=${prefix}/include\nlibdir=${prefix}/lib\n\nName: consumer\nDescription: private-dir: consumer\nVersion: 1.0\nLibs: -L${libdir} -lconsumer\nCflags: -I${includedir}\n");
+        let manifest = fs::read_to_string(build_root.join("build.ninja")).unwrap();
+        let edge = manifest.lines().skip_while(|line| !line.starts_with("build libconsumer.a.p/library.c.o:"))
+            .find(|line| line.trim_start().starts_with("ARGS = ")).unwrap();
+        assert_eq!(edge.split_whitespace().any(|arg| arg == "-Isubprojects/child/libhelper.a.p"), compile, "{name}: {edge}");
+        assert!(!edge.contains("../src/subprojects/child/libhelper.a.p"), "{name}: {edge}");
+        build(&p.0);
+        if compile {
+            let args = flags.split_whitespace().chain(field(&pc, "Libs: ").split_whitespace()).map(|arg| {
+                arg.replace("${prefix}", build_root.to_str().unwrap()).replace("${srcdir}", p.0.join("src").to_str().unwrap())
+            });
+            success(Command::new("cc").arg(p.0.join("src/consumer.c")).args(args).arg("-o").arg(p.0.join("consumer")).output().unwrap());
+            success(Command::new(p.0.join("consumer")).output().unwrap());
+        }
+    }
+}
+
+#[test]
+fn uninstalled_direct_dependency_retains_private_provenance() {
+    let p = Project::new("direct-private-provenance");
+    p.write("meson.build", "project('private-dir', 'c', version: '1.0')\nsubdir('sub')\nown = helper.private_dir_include()\ndep = declare_dependency(include_directories: own)\nimport('pkgconfig').generate(name: 'direct', filebase: 'direct', description: 'fixture', libraries: dep)\n");
+    p.write("sub/meson.build", "helper = static_library('helper', 'helper.c')\n");
+    p.write("sub/helper.c", "int helper(void) { return 1; }\n");
+    p.setup();
+    assert_eq!(field(&p.pc("direct", true), "Cflags: "), "-I${prefix}/sub/libhelper.a.p -I${srcdir}/sub/libhelper.a.p");
+    assert_eq!(p.pc("direct", false), "prefix=/opt/glu24\nincludedir=${prefix}/include\n\nName: direct\nDescription: fixture\nVersion: 1.0\nCflags: -I${includedir}\n");
 }

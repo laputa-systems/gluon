@@ -1370,6 +1370,7 @@ fn partial_dependency(dependency: &DependencyData, keep: &PartialDependency) -> 
     // The directories of an external dependency come from its compile arguments.
     if !(if dependency.is_internal { keep.includes } else { keep.compile_args }) {
         partial.include_dirs.clear();
+        partial.pkgconfig_include_dirs = None;
     }
     if !keep.sources {
         partial.sources.clear();
@@ -1489,9 +1490,11 @@ fn target_private_dir_include(
         let output = t.outputs.first().ok_or("build target has no output")?;
         // The backend puts the target's private objects and generated files
         // in <subdir>/<output>.p under the backend's top build root.
-        let path = std::path::Path::new(&vm.build_root).join(&t.subdir).join(format!("{output}.p"));
+        let relative = std::path::Path::new(&t.subdir).join(format!("{output}.p"));
+        let path = std::path::Path::new(&vm.build_root).join(&relative);
         Ok(Object::IncludeDirs(IncludeDirsData {
             dirs: vec![path.to_string_lossy().into_owned()],
+            pkgconfig_dirs: Some(vec![relative.to_string_lossy().into_owned()]),
             is_system: false,
         }))
     } else {
@@ -2450,6 +2453,7 @@ fn subproject_dependency(vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<
                 link_whole: Vec::new(),
                 sources: Vec::new(),
                 include_dirs: Vec::new(),
+                pkgconfig_include_dirs: None,
                 dependencies: Vec::new(),
                 variables: std::collections::HashMap::new(),
                 version_reqs: Vec::new(),

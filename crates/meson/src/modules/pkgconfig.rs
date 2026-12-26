@@ -182,14 +182,14 @@ impl<'a> DependenciesHelper<'a> {
     }
 
     fn note_target_uninstalled_dirs(&mut self, target: &BuildTarget) {
-        for directory in &target.include_dirs {
+        for directory in target.pkgconfig_include_dirs.as_ref().unwrap_or(&target.include_dirs) {
             self.note_uninstalled_dir(directory);
         }
         // Target dependencies are flattened by the target constructor, but
         // their include directories remain on the individual dependencies.
         for dependency in &target.dependencies {
             if let Object::Dependency(dep) = dependency && dep.found {
-                for directory in &dep.include_dirs {
+                for directory in dep.pkgconfig_include_dirs.as_ref().unwrap_or(&dep.include_dirs) {
                     self.note_uninstalled_dir(directory);
                 }
             }
@@ -243,7 +243,7 @@ impl<'a> DependenciesHelper<'a> {
                             dep.dependencies.clone(),
                             public,
                         );
-                        for directory in &dep.include_dirs {
+                        for directory in dep.pkgconfig_include_dirs.as_ref().unwrap_or(&dep.include_dirs) {
                             self.note_uninstalled_dir(directory);
                         }
                     } else if dep.kind == "pkgconfig" && !dep.name.is_empty() {

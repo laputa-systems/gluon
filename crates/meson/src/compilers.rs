@@ -754,6 +754,7 @@ fn library_dependency(name: &str, link_args: Vec<String>) -> Object {
         link_args,
         sources: Vec::new(),
         include_dirs: Vec::new(),
+        pkgconfig_include_dirs: None,
         dependencies: Vec::new(),
         variables: std::collections::HashMap::new(),
         version_reqs: Vec::new(),
