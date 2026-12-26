@@ -1,0 +1,10 @@
+0 meson --no-rebuild stale
+1 meson --no-rebuild unbuilt
+1 meson --no-rebuild
+125 meson broken
+0 meson --no-rebuild stale
+1 meson stale
+1 meson --no-rebuild stale unbuilt broken
+1 meson unbuilt
+1 ninja test
+125 meson

@@ -1,12 +1,13 @@
 Prefix: GLU
-Next: 48
+Next: 57
 
-### GLU-44 · P2 · run registered tests through meson test
+### GLU-55 · P1 · subproject targets compile the parent project's sources
 
-- **Area:** Meson parity
-- **Where:** crates/meson/src/cli.rs (cmd_test), crates/meson/src/backend.rs, release-02d562437eca7cf3b6d353030ea2f846aad62f4f
-- **Problem:** Configure a project with one C executable and test('run', executable). The new Gluon release compiles and runs the executable successfully but meson test and meson test --no-rebuild both try ninja test and fail because the generated graph has no test target.
-- **Recommendation:** Exercise the registered executable through Meson's test command, respect --no-rebuild, and keep a fixture that verifies a passing test and nonzero status on test failure.
+- **Area:** meson
+- **Where:** `crates/meson/src/backend.rs` (target source paths and output directories)
+- **Problem:** A target of a subproject resolves plain string sources against the top source directory. `executable('b', 'main.c')` in `subprojects/sub/meson.build` compiles the parent's `main.c` when that file exists, without a warning, and otherwise fails with a missing file. `custom_target` inputs do the same. `files('main.c')` works. The targets are also built in the top build directory, not in `subprojects/sub`, so two projects with a target of the same name collide.
+- **Recommendation:** Resolve sources and outputs of a target from its own subproject, as Meson 1.12.1 does, and compare a parent and a subproject that have the same source and target names with the reference.
+- **Acceptance:** A differential fixture in which a parent and a subproject both have `main.c` and a target with the same name builds the same outputs as Meson 1.12.1 and fails on the current main.
 - **Fix with:** reference-parity
 - **Effort:** M
 
@@ -18,15 +19,6 @@ Next: 48
 - **Recommendation:** Emit the symbol-extractor edge and make dependents' links depend on the `.symbols` output, then delete the `skip-edge-count` markers.
 - **Fix with:** reference-parity
 - **Effort:** M
-
-### GLU-20 · P3 · install accepts options it does not apply
-
-- **Area:** meson
-- **Where:** `crates/meson/src/cli.rs` (`parse_install`, `cmd_install`), `crates/meson/src/install.rs` (`run_install_scripts`, install plan), `crates/meson/src/builtins/functions.rs` (`builtin_configure_file`)
-- **Problem:** `meson install --tags` is parsed and now filters install scripts by `install_tag`, but it does not filter installed files (targets, headers, data, man pages, subdirectories or symlinks), and `--skip-subprojects` is still parsed and never read by `cmd_install`. `configure_file`'s `install_mode` is not recorded on `ConfigureFile` and its install plan entry always uses `mode: None`, so those installs get default modes.
-- **Recommendation:** Apply each as Meson 1.12.1's `minstall.py` does, or reject it with an error until it is implemented.
-- **Fix with:** reference-parity
-- **Effort:** S
 
 ### GLU-22 · P3 · install does not rewrite dependent load paths
 
@@ -46,15 +38,6 @@ Next: 48
 - **Fix with:** reference-parity
 - **Effort:** S
 
-### GLU-26 · P3 · find_library with dirs skips the link check and system directories
-
-- **Area:** meson
-- **Where:** `crates/meson/src/compilers.rs` (`find_library`)
-- **Problem:** with `dirs:` Meson tries each naming pattern in the given directories and then in the compiler's system library directories, and link-checks each candidate (except static-only requests). gluon only checks whether the file exists in `dirs` and returns the first match, so a library present only in a system directory is reported missing, and a file that does not link is accepted.
-- **Recommendation:** Mirror `_find_library_real`: search `extra_dirs` followed by `get_library_dirs()` and probe candidates by linking a shared library.
-- **Fix with:** reference-parity
-- **Effort:** M
-
 ### GLU-33 · P3 · musl build check pins a Docker image that does not exist
 
 - **Area:** tests
@@ -62,33 +45,6 @@ Next: 48
 - **Problem:** `musl.sh` runs `docker run rust:nightly-2026-09-15`, the `RUST_DOCKER_IMAGE` pin, but Docker Hub's `rust` repository has no dated nightly tags: `docker manifest inspect rust:nightly-2026-09-15` and `rust:nightly-2026-11-09` both fail with not found (2026-11-20), so the static-musl check cannot start. `TOOLCHAIN_CHANNEL`, `CARGO_VERSION` and `RUSTC_VERSION` have no reader and already disagree with `rust-toolchain.toml` (`nightly-2026-11-09`). Laputa's vendored copy patched these lines locally, which its vendoring rule forbids.
 - **Recommendation:** Pin an image that exists by digest (for example a `rust` stable slim image) and let rustup install the channel from `rust-toolchain.toml` inside it, then delete the unread toolchain fields from PINS so `rust-toolchain.toml` is the only toolchain pin. Acceptance: `tests/upstream/musl.sh` pulls its image, builds both static binaries and runs their `--version` on a clean host.
 - **Fix with:** single-source-of-truth
-- **Effort:** S
-
-### GLU-34 · P3 · Ninja depfile parsing corrupts UTF-8 and escaped hashes
-
-- **Area:** Ninja dependency paths
-- **Where:** crates/state/src/depfile.rs (`unfold`, `strip_comment`)
-- **Problem:** Compile with cc -MMD and deps = gcc while including café.h or name#part.h. Both Gluon builds recompile on a warm invocation. Ninja 1.13.2 stays idle and recompiles after an actual edit. The parser converts UTF-8 a byte at a time and treats the escaped hash as a comment.
-- **Recommendation:** Preserve path bytes and consume Make depfile escapes before interpreting comments. Check a warm no-op and a header edit.
-- **Fix with:** reference-parity
-- **Effort:** M
-
-### GLU-35 · P3 · Meson target introspection omits custom targets
-
-- **Area:** Meson introspection
-- **Where:** crates/meson/src/backend.rs (`write_introspection`, intro-targets.json)
-- **Problem:** Declare custom_target('copy', output: 'data.out', command: [find_program('touch'), '@OUTPUT@']). Reference Meson includes copy in intro-targets.json. Gluon emits the Ninja target and returns an empty target array.
-- **Recommendation:** Generate entries for supported custom targets using the owning build data. Compare ID, outputs and type to pinned Meson.
-- **Fix with:** reference-parity
-- **Effort:** M
-
-### GLU-36 · P3 · Meson setup silently accepts malformed option files
-
-- **Area:** Meson option parsing
-- **Where:** crates/meson/src/options.rs (`parse_options_file`), crates/meson/src/builtins/functions.rs (project option loading)
-- **Problem:** Use project('m') in meson.build and an unterminated option( in meson.options. Gluon setup exits zero. Meson 1.12.1 exits one and reports the unexpected end at meson.options:1:8.
-- **Recommendation:** Surface read and syntax failures with file and position. Preserve optional and valid option files.
-- **Fix with:** error-model
 - **Effort:** S
 
 ### GLU-37 · P3 · decide whether to retire unused deps log recompaction API
@@ -118,15 +74,6 @@ Next: 48
 - **Fix with:** bench-pyramid
 - **Effort:** M
 
-### GLU-40 · P3 · meson.build changes do not regenerate build.ninja
-
-- **Area:** meson · backend
-- **Where:** crates/meson/src/backend.rs regeneration edge
-- **Problem:** The regeneration edge depends only on command-based configure_file inputs, so editing meson.build does not rerun setup on the next ninja invocation. Meson regenerates when any build definition file changes.
-- **Recommendation:** Add the processed meson.build and meson_options files to the regeneration edge inputs and test that editing meson.build regenerates once and then idles.
-- **Fix with:** reference-parity
-- **Effort:** S
-
 ### GLU-41 · P3 · Run Muon as an independent Meson oracle
 
 - **Area:** Tests · Meson semantics
@@ -136,3 +83,22 @@ Next: 48
 - **Fix with:** reference-parity
 - **Effort:** M
 
+### GLU-48 · P3 · meson test lacks gdb, interactive runs and the JUnit log
+
+- **Area:** meson
+- **Where:** `crates/meson/src/mtest/options.rs` (`UNSUPPORTED`), `crates/meson/src/mtest/report.rs`
+- **Problem:** `meson test` refuses `--gdb`, `--gdb-path` and `--interactive` by name, and a test setup with `gdb: true` fails. Meson 1.12.1 also writes `meson-logs/testlog.junit.xml`; gluon writes only the text and JSON logs, so a CI that collects the JUnit file finds nothing.
+- **Recommendation:** Write the JUnit log first, compared with Meson's for exit-code, TAP and gtest tests. Add the interactive modes only when a consumer needs them.
+- **Acceptance:** A differential fixture compares the JUnit suites, test cases and failure counts of both tools.
+- **Fix with:** reference-parity
+- **Effort:** M
+
+### GLU-56 · P3 · install_mode owner and group are ignored
+
+- **Area:** meson
+- **Where:** `crates/meson/src/install.rs`, `crates/meson/src/builtins/functions.rs` (`get_install_mode`)
+- **Problem:** The second and third elements of `install_mode` name the owner and the group of the installed file. gluon reads only the permissions. Meson calls `chown` for them.
+- **Recommendation:** Record the owner and the group in the install plan and set them as `set_mode` in `minstall.py` does, or refuse them.
+- **Acceptance:** An install as root with an owner and a group gives the same ownership as Meson 1.12.1.
+- **Fix with:** reference-parity
+- **Effort:** S

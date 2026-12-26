@@ -7,6 +7,8 @@ use deser_json::{Indent, SerializerConfig};
 
 use crate::backend::{NinjaBackend, write_introspection};
 use crate::interpreter::Interpreter;
+use crate::install_options::InstallOptions;
+use crate::mtest::TestOptions;
 use crate::options;
 
 const JSON_PRETTY: SerializerConfig =
@@ -20,8 +22,8 @@ enum CliCommand {
     Setup(SetupArgs),
     Configure(ConfigureArgs),
     Compile(CompileArgs),
-    Test(TestArgs),
-    Install(InstallArgs),
+    Test(TestOptions),
+    Install(InstallOptions),
     Introspect(IntrospectArgs),
     Init(InitArgs),
     Dist(DistArgs),
@@ -58,27 +60,6 @@ struct CompileArgs {
     jobs: Option<usize>,
     verbose: bool,
     clean: bool,
-}
-
-struct TestArgs {
-    build_dir: String,
-    tests: Vec<String>,
-    suite: Option<String>,
-    verbose: bool,
-    timeout_multiplier: f64,
-    num_processes: Option<usize>,
-    no_rebuild: bool,
-    repeat: usize,
-}
-
-struct InstallArgs {
-    build_dir: String,
-    destdir: Option<String>,
-    skip_subprojects: bool,
-    tags: Vec<String>,
-    strip: bool,
-    no_rebuild: bool,
-    quiet: bool,
 }
 
 struct IntrospectArgs {
@@ -353,123 +334,19 @@ impl Cli {
     }
 
     fn parse_test(args: &[String]) -> CliCommand {
-        let mut build_dir = ".".to_string();
-        let mut tests = Vec::new();
-        let mut suite = None;
-        let mut verbose = false;
-        let mut timeout_multiplier = 1.0;
-        let mut num_processes = None;
-        let mut no_rebuild = false;
-        let mut repeat = 1;
-        let mut i = 0;
-
-        while i < args.len() {
-            let arg = &args[i];
-            if arg == cli_short_h!() || arg == cli_long_help!() { return CliCommand::Help(Some(cli_command_test!().into())); }
-            match arg.as_str() {
-                cli_short_v!() | cli_long_verbose!() => verbose = true,
-                cli_long_no_rebuild!() => no_rebuild = true,
-                cli_long_suite!() => {
-                    i += 1;
-                    if i < args.len() {
-                        suite = Some(args[i].clone());
-                    }
-                }
-                cli_short_t!() | cli_long_timeout_multiplier!() => {
-                    i += 1;
-                    if i < args.len() {
-                        timeout_multiplier = args[i].parse().unwrap_or(1.0);
-                    }
-                }
-                cli_short_j!() | cli_long_num_processes!() => {
-                    i += 1;
-                    if i < args.len() {
-                        num_processes = args[i].parse().ok();
-                    }
-                }
-                cli_long_repeat!() => {
-                    i += 1;
-                    if i < args.len() {
-                        repeat = args[i].parse().unwrap_or(1);
-                    }
-                }
-                cli_short_C!() => {
-                    i += 1;
-                    if i < args.len() {
-                        build_dir = args[i].clone();
-                    }
-                }
-                _ => tests.push(arg.clone()),
-            }
-            i += 1;
+        match TestOptions::parse(args) {
+            Ok(Some(options)) => CliCommand::Test(options),
+            Ok(None) => CliCommand::Help(Some(cli_command_test!().into())),
+            Err(message) => CliCommand::Error(2, message),
         }
-
-        CliCommand::Test(TestArgs {
-            build_dir,
-            tests,
-            suite,
-            verbose,
-            timeout_multiplier,
-            num_processes,
-            no_rebuild,
-            repeat,
-        })
     }
 
     fn parse_install(args: &[String]) -> CliCommand {
-        let mut build_dir = ".".to_string();
-        let mut destdir = None;
-        let mut skip_subprojects = false;
-        let mut tags = Vec::new();
-        let mut strip = false;
-        let mut no_rebuild = false;
-        let mut quiet = false;
-        let mut i = 0;
-
-        while i < args.len() {
-            let arg = &args[i];
-            if arg == cli_short_h!() || arg == cli_long_help!() { return CliCommand::Help(Some(cli_command_install!().into())); }
-            match arg.as_str() {
-                cli_long_destdir!() => {
-                    i += 1;
-                    if i < args.len() {
-                        destdir = Some(args[i].clone());
-                    }
-                }
-                _ if arg.starts_with("--destdir=") => {
-                    destdir = Some(arg["--destdir=".len()..].to_string());
-                }
-                cli_long_skip_subprojects!() => skip_subprojects = true,
-                cli_long_tags!() => {
-                    i += 1;
-                    if i < args.len() {
-                        tags = args[i].split(',').map(String::from).collect();
-                    }
-                }
-                cli_long_strip!() => strip = true,
-                cli_long_no_rebuild!() => no_rebuild = true,
-                cli_short_q!() | cli_long_quiet!() => quiet = true,
-                cli_short_C!() => {
-                    i += 1;
-                    if i < args.len() {
-                        build_dir = args[i].clone();
-                    }
-                }
-                _ if arg.starts_with(cli_short_C!()) => build_dir = arg[2..].to_string(),
-                _ => build_dir = arg.clone(),
-            }
-            i += 1;
+        match InstallOptions::parse(args) {
+            Ok(Some(options)) => CliCommand::Install(options),
+            Ok(None) => CliCommand::Help(Some(cli_command_install!().into())),
+            Err(message) => CliCommand::Error(2, message),
         }
-
-        CliCommand::Install(InstallArgs {
-            build_dir,
-            destdir,
-            skip_subprojects,
-            tags,
-            strip,
-            no_rebuild,
-            quiet,
-        })
     }
 
     fn parse_introspect(args: &[String]) -> CliCommand {
@@ -682,8 +559,8 @@ impl Cli {
             CliCommand::Setup(args) => self.cmd_setup(args),
             CliCommand::Configure(args) => self.cmd_configure(args),
             CliCommand::Compile(args) => self.cmd_compile(args),
-            CliCommand::Test(args) => self.cmd_test(args),
-            CliCommand::Install(args) => self.cmd_install(args),
+            CliCommand::Test(options) => crate::mtest::run(options, &which_ninja()),
+            CliCommand::Install(options) => self.cmd_install(options),
             CliCommand::Introspect(args) => self.cmd_introspect(args),
             CliCommand::Init(args) => self.cmd_init(args),
             CliCommand::Dist(args) => self.cmd_dist(args),
@@ -700,7 +577,7 @@ impl Cli {
             }
             CliCommand::Format(args) => self.cmd_format(args),
             CliCommand::Version => {
-                println!("{}", crate::VERSION);
+                crate::help::print_version(crate::VERSION);
                 0
             }
             CliCommand::Internal(args) => crate::internal::run(args),
@@ -792,9 +669,11 @@ impl Cli {
         }
 
         // Load cross/native files
+        let mut exe_wrapper = None;
         if let Some(ref cross) = args.cross_file {
             let machine_config = options::parse_machine_file(cross);
             record_strip_program(&build_dir, &machine_config);
+            exe_wrapper = host_exe_wrapper(&machine_config);
             // Apply cross file settings
             for (section, values) in &machine_config {
                 for (key, value) in values {
@@ -881,6 +760,8 @@ impl Cli {
                 return 1;
             }
         };
+
+        interp.vm.build_data.record_definition_file(build_file);
 
         if let Err(e) = interp.run(&source) {
             eprintln!("ERROR: {}", e);
@@ -988,6 +869,12 @@ impl Cli {
         let compdb_path = Path::new(&build_dir).join("compile_commands.json");
         if let Err(e) = std::fs::write(&compdb_path, database) {
             eprintln!("Cannot write {}: {}", compdb_path.display(), e);
+            return 1;
+        }
+
+        let plan = backend.test_plan(&interp.vm.build_data, &project.name, exe_wrapper.as_deref());
+        if let Err(e) = crate::mtest::plan::write(&build_dir, &plan) {
+            eprintln!("{e}");
             return 1;
         }
 
@@ -1134,86 +1021,25 @@ impl Cli {
         }
     }
 
-    fn cmd_test(&self, args: &TestArgs) -> i32 {
-        // Build first unless --no-rebuild
-        if !args.no_rebuild {
-            let compile_result = self.cmd_compile(&CompileArgs {
-                build_dir: args.build_dir.clone(),
-                targets: vec!["meson-test-prereq".to_string()],
-                jobs: args.num_processes,
-                verbose: false,
-                clean: false,
-            });
-            if compile_result != 0 {
-                return compile_result;
-            }
-        }
-
-        let tests_file = format!("{}/meson-info/intro-tests.json", args.build_dir);
-        let tests_json = match std::fs::read_to_string(&tests_file) {
-            Ok(text) => text,
-            Err(e) => {
-                eprintln!("Cannot read {tests_file}: {e}");
-                return 1;
-            }
-        };
-        let tests: Vec<deser_value::Value> = match deser_json::from_str(&tests_json) {
-            Ok(tests) => tests,
-            Err(e) => {
-                eprintln!("Cannot read {tests_file}: {e}");
-                return 1;
-            }
-        };
-
-        if tests.is_empty() {
-            eprintln!("No tests defined.");
-            return 0;
-        }
-
-        eprintln!("Running {} tests...", tests.len());
-        // For now, just report that tests should be run with ninja test
-        let mut cmd = Command::new(which_ninja());
-        cmd.current_dir(&args.build_dir);
-        cmd.arg(cli_command_test!());
-        if args.verbose {
-            cmd.arg(cli_short_v!());
-        }
-
-        match cmd.status() {
-            Ok(status) => {
-                if status.success() {
-                    0
-                } else {
-                    1
-                }
-            }
-            Err(e) => {
-                eprintln!("Failed to run ninja: {e}");
-                1
-            }
-        }
-    }
-
-    fn cmd_install(&self, args: &InstallArgs) -> i32 {
-        let build_dir = std::fs::canonicalize(&args.build_dir)
-            .unwrap_or_else(|_| PathBuf::from(&args.build_dir))
+    fn cmd_install(&self, options: &InstallOptions) -> i32 {
+        let build_dir = std::fs::canonicalize(&options.build_dir)
+            .unwrap_or_else(|_| PathBuf::from(&options.build_dir))
             .to_string_lossy()
             .to_string();
-        let destdir = args
-            .destdir
-            .clone()
-            .or_else(|| std::env::var("DESTDIR").ok())
-            .unwrap_or_default();
-
-        if !args.no_rebuild {
-            let mut cmd = Command::new(which_ninja());
-            cmd.current_dir(&build_dir);
-            match cmd.status() {
+        if !crate::install::has_plan(&build_dir) {
+            eprintln!("Install data not found. Run this command in build directory root.");
+            return 1;
+        }
+        if !options.no_rebuild {
+            match Command::new(which_ninja()).arg("-C").arg(&build_dir).status() {
                 Ok(status) if status.success() => {}
-                Ok(status) => return status.code().unwrap_or(1),
+                Ok(_) => {
+                    eprintln!("Could not rebuild {build_dir}");
+                    return 255;
+                }
                 Err(e) => {
                     eprintln!("Failed to run ninja: {}", e);
-                    return 1;
+                    return 255;
                 }
             }
         }
@@ -1225,21 +1051,13 @@ impl Cli {
                 return 1;
             }
         };
-        let strip = args.strip || configured_strip(&build_dir);
-        let strip_program = configured_strip_program(&build_dir);
-        match crate::install::execute(
-            &plan,
-            &build_dir,
-            &destdir,
-            strip,
-            &strip_program,
-            &args.tags,
-            args.quiet,
-        ) {
+        let strip_program =
+            (options.strip || configured_strip(&build_dir)).then(|| configured_strip_program(&build_dir));
+        match crate::install::execute(&plan, options, &build_dir, strip_program.as_deref()) {
             Ok(()) => 0,
-            Err(e) => {
-                eprintln!("Installation failed: {}", e);
-                1
+            Err(crate::install::Failure(status, message)) => {
+                eprintln!("Installation failed: {}", message);
+                status
             }
         }
     }
@@ -1632,6 +1450,31 @@ fn record_strip_program(build_dir: &str, machine: &HashMap<String, HashMap<Strin
     );
 }
 
+/// The command that runs host programs, if the cross file or its host machine
+/// says that this machine can't. It is empty when the file gives none.
+fn host_exe_wrapper(machine: &HashMap<String, HashMap<String, String>>) -> Option<Vec<String>> {
+    let entry = |section: &str, key: &str| machine.get(section).and_then(|entries| entries.get(key));
+    let needed = match entry("properties", "needs_exe_wrapper") {
+        Some(needed) => needed == "true",
+        None => {
+            let system = match std::env::consts::OS {
+                "macos" => "darwin",
+                system => system,
+            };
+            let runs = |family: &str| {
+                family == std::env::consts::ARCH || (family == "x86" && std::env::consts::ARCH == "x86_64")
+            };
+            entry("host_machine", "system").is_some_and(|host| host != system)
+                || entry("host_machine", "cpu_family").is_some_and(|family| !runs(family))
+        }
+    };
+    needed.then(|| match entry("binaries", "exe_wrapper").map(|value| options::parse_option_value(value)) {
+        Some(crate::objects::Object::Array(words)) => words.iter().map(|word| word.to_string_value()).collect(),
+        Some(word) => vec![word.to_string_value()],
+        None => Vec::new(),
+    })
+}
+
 fn first_program(value: &str) -> String {
     let trimmed = value.trim();
     let inner = trimmed
@@ -1767,21 +1610,38 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    fn write_plan(dir: &Path, text: &str) {
+        std::fs::create_dir_all(dir.join("meson-private")).unwrap();
+        std::fs::write(dir.join("meson-private/test_plan.json"), text).unwrap();
+    }
+
+    fn write_tests(dir: &Path, build_data: &crate::vm::BuildData) {
+        write_plan(dir, "");
+        let build_dir = dir.to_str().unwrap();
+        let plan = NinjaBackend::new(build_dir, build_dir).test_plan(build_data, "p", None);
+        crate::mtest::plan::write(build_dir, &plan).unwrap();
+    }
+
+    fn one_test() -> crate::vm::BuildData {
+        let mut interp = Interpreter::new("/", "/");
+        interp.run("project('p')\ntest('t', find_program('true'))\n").unwrap();
+        interp.vm.build_data.clone()
+    }
+
     #[test]
     fn unreadable_test_list_fails() {
         let dir = temp_build("badjson");
-        std::fs::create_dir_all(dir.join("meson-info")).unwrap();
-        std::fs::write(dir.join("meson-info/intro-tests.json"), "{").unwrap();
-        let code = test_cli(dir.to_str().unwrap(), true).run();
-        assert_ne!(code, 0);
+        write_plan(&dir, "{");
+        assert_eq!(test_cli(dir.to_str().unwrap(), true).run(), 1);
+        write_plan(&dir, "{}");
+        assert_eq!(test_cli(dir.to_str().unwrap(), true).run(), 1);
         std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
     fn empty_test_list_succeeds() {
         let dir = temp_build("empty");
-        std::fs::create_dir_all(dir.join("meson-info")).unwrap();
-        std::fs::write(dir.join("meson-info/intro-tests.json"), "[]").unwrap();
+        write_tests(&dir, &Default::default());
         let code = test_cli(dir.to_str().unwrap(), true).run();
         assert_eq!(code, 0);
         std::fs::remove_dir_all(&dir).ok();
@@ -1790,8 +1650,10 @@ mod tests {
     #[test]
     fn prereq_build_failure_fails_the_test_command() {
         let dir = temp_build("prereq");
-        let code = test_cli(dir.to_str().unwrap(), false).run();
-        assert_ne!(code, 0);
+        write_tests(&dir, &one_test());
+        assert_eq!(test_cli(dir.to_str().unwrap(), true).run(), 0);
+        std::fs::write(dir.join("build.ninja"), "").unwrap();
+        assert_eq!(test_cli(dir.to_str().unwrap(), false).run(), 125);
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1812,11 +1674,28 @@ mod tests {
             return;
         }
         let dir = temp_build("spawn");
-        std::fs::create_dir_all(dir.join("meson-info")).unwrap();
-        std::fs::write(dir.join("meson-info/intro-tests.json"), "[{\"name\":\"t\"}]").unwrap();
-        let code = test_cli(dir.to_str().unwrap(), true).run();
-        assert_ne!(code, 0);
+        write_tests(&dir, &Default::default());
+        let code = test_cli(dir.to_str().unwrap(), false).run();
+        assert_eq!(code, 127);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_cross_file_decides_how_host_programs_run() {
+        let wrapper = |text: &str| {
+            let path = temp_build("cross").join("cross.txt");
+            std::fs::write(&path, text).unwrap();
+            let machine = options::parse_machine_file(path.to_str().unwrap());
+            std::fs::remove_dir_all(path.parent().unwrap()).ok();
+            host_exe_wrapper(&machine)
+        };
+        let native = format!("[host_machine]\ncpu_family = '{}'\n", std::env::consts::ARCH);
+        assert_eq!(wrapper(&native), None);
+        assert_eq!(wrapper("[host_machine]\ncpu_family = 's390x'\n"), Some(vec![]));
+        assert_eq!(wrapper("[host_machine]\nsystem = 'windows'\n[binaries]\nexe_wrapper = 'wine'\n"), Some(vec!["wine".into()]));
+        let forced = format!("{native}[properties]\nneeds_exe_wrapper = true\n[binaries]\nexe_wrapper = ['env', 'A=1']\n");
+        assert_eq!(wrapper(&forced), Some(vec!["env".into(), "A=1".into()]));
+        assert_eq!(wrapper("[host_machine]\ncpu_family = 's390x'\n[properties]\nneeds_exe_wrapper = false\n"), None);
     }
 }
 
@@ -1833,7 +1712,7 @@ mod help_value_tests {
         assert!(matches!(parse(&["meson", "setup", "--cross-file", "--help"]), CliCommand::Setup(a) if a.cross_file.as_deref() == Some("--help")));
         assert!(matches!(parse(&["meson", "configure", "--prefix", "-h"]), CliCommand::Configure(a) if a.options == [("prefix".into(), "-h".into())]));
         assert!(matches!(parse(&["meson", "compile", "-C", "--help"]), CliCommand::Compile(a) if a.build_dir == "--help"));
-        assert!(matches!(parse(&["meson", "test", "--suite", "-h"]), CliCommand::Test(a) if a.suite.as_deref() == Some("-h")));
+        assert!(matches!(parse(&["meson", "test", "--suite", "-h"]), CliCommand::Test(a) if a.suites == ["-h"]));
         assert!(matches!(parse(&["meson", "install", "--destdir", "--help"]), CliCommand::Install(a) if a.destdir.as_deref() == Some("--help")));
         assert!(matches!(parse(&["meson", "init", "--name", "--help"]), CliCommand::Init(a) if a.name.as_deref() == Some("--help")));
         assert!(matches!(parse(&["meson", "dist", "--formats", "-h"]), CliCommand::Dist(a) if a.formats == ["-h"]));

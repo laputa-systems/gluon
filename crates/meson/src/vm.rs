@@ -1,5 +1,6 @@
 use crate::compiler::{Chunk, Constant, OpCode};
 use crate::objects::Object;
+use crate::mtest::plan::{EnvChanges, Protocol, TestSetup};
 use crate::objects::{ConfigData, EnvData};
 use std::cell::RefCell;
 /// Stack-based virtual machine for executing Meson bytecode.
@@ -123,6 +124,8 @@ pub struct VM {
     pub summary: Vec<(String, Vec<(String, String)>)>,
     /// Whether we are currently inside a subproject
     pub is_subproject: bool,
+    /// The name given to subproject(), empty in the main project
+    pub subproject_name: String,
     /// Top-level source root (for resolving subprojects)
     pub top_source_root: String,
     /// Top-level build root
@@ -151,17 +154,25 @@ pub struct ProjectInfo {
 
 #[derive(Debug, Clone, Default)]
 pub struct BuildData {
+    /// Successfully read build and option definition files, in discovery order.
+    pub definition_files: Vec<String>,
     pub targets: Vec<BuildTarget>,
     pub custom_targets: Vec<CustomTarget>,
+    /// Source root of explicit custom_target declarations, keyed by their
+    /// append-only owning custom_targets index. Synthetic targets have no entry.
+    pub custom_target_definitions: HashMap<usize, String>,
     pub preprocess_targets: Vec<PreprocessTarget>,
     pub tests: Vec<TestDef>,
     pub benchmarks: Vec<TestDef>,
+    pub test_setups: Vec<TestSetup>,
+    /// The `project:name` of the setup marked `is_default`.
+    pub default_test_setup: Option<String>,
     pub install_headers: Vec<InstallData>,
     pub install_data: Vec<InstallData>,
     pub install_man: Vec<InstallData>,
     pub install_subdirs: Vec<InstallData>,
     pub install_symlinks: Vec<SymlinkData>,
-    pub install_empty_dirs: Vec<String>,
+    pub install_empty_dirs: Vec<EmptyDirData>,
     pub install_scripts: Vec<InstallScriptData>,
     pub postconf_scripts: Vec<Vec<String>>,
     pub dist_scripts: Vec<Vec<String>>,
@@ -186,11 +197,27 @@ pub struct BuildData {
     pub pkgconfig_metadata: HashMap<String, (String, String)>,
 }
 
+impl BuildData {
+    pub(crate) fn record_custom_target(&mut self, target: CustomTarget, source_root: String) {
+        self.custom_target_definitions.insert(self.custom_targets.len(), source_root);
+        self.custom_targets.push(target);
+    }
+
+    pub(crate) fn record_definition_file(&mut self, path: String) {
+        if !self.definition_files.contains(&path) {
+            self.definition_files.push(path);
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct InstallScriptData {
     pub command: Vec<String>,
     pub skip_if_destdir: bool,
+    /// Run it for `meson install --dry-run` too.
+    pub dry_run: bool,
     pub install_tag: Option<String>,
+    pub subproject: String,
 }
 
 #[derive(Debug, Clone)]
@@ -214,6 +241,7 @@ pub struct BuildTarget {
     pub install: bool,
     pub install_dir: Option<String>,
     pub install_mode: Option<Vec<String>>,
+    pub install_tag: Option<String>,
     pub install_rpath: String,
     pub build_rpath: String,
     pub pic: Option<bool>,
@@ -235,6 +263,7 @@ pub struct BuildTarget {
     pub soversion: Option<String>,
     pub darwin_versions: Option<(String, String)>,
     pub shared_library_only: bool,
+    pub subproject: String,
 }
 
 impl BuildTarget {
@@ -336,12 +365,17 @@ pub struct CustomTarget {
     pub capture: bool,
     pub feed: bool,
     pub install: bool,
+    /// One for all outputs, or one for each. `false`, for an output that is
+    /// not installed, is an empty string.
     pub install_dir: Vec<String>,
-    pub install_tag: Vec<String>,
+    pub install_mode: Option<Vec<String>>,
+    /// None, one for all outputs, or one for each.
+    pub install_tag: Vec<Option<String>>,
     pub build_by_default: bool,
     pub build_always_stale: bool,
     pub env: HashMap<String, String>,
     pub subdir: String,
+    pub subproject: String,
 }
 
 #[derive(Debug, Clone)]
@@ -361,32 +395,67 @@ pub struct PreprocessTarget {
 #[derive(Debug, Clone)]
 pub struct TestDef {
     pub name: String,
+    /// The project's name, or the subproject's directory name.
+    pub project: String,
     pub exe: Object,
+    /// The test runs a program of the host machine, or gets one as argument.
+    pub for_host: bool,
+    pub command: Vec<String>,
     pub args: Vec<String>,
-    pub env: HashMap<String, String>,
-    pub should_fail: bool,
+    pub env: EnvChanges,
+    pub expected_fail: bool,
+    pub expected_exitcode: Option<i64>,
     pub timeout: i64,
     pub workdir: Option<String>,
-    pub protocol: String,
+    pub protocol: Protocol,
     pub priority: i64,
+    /// `project` or `project:suite`, never empty.
     pub suite: Vec<String>,
+    /// The targets that the test runs, passes as arguments or lists.
     pub depends: Vec<Object>,
     pub is_parallel: bool,
     pub verbose: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
+pub struct InstallSource {
+    /// Absolute.
+    pub path: String,
+    /// As the project wrote it, which `preserve_path` keeps.
+    pub name: String,
+}
+
+impl InstallSource {
+    /// A file that setup wrote.
+    pub fn generated(path: &std::path::Path) -> Self {
+        let path = path.to_string_lossy().into_owned();
+        Self { name: path.clone(), path }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct InstallData {
-    pub sources: Vec<String>,
+    pub sources: Vec<InstallSource>,
     pub install_dir: String,
     pub install_mode: Option<Vec<String>>,
+    pub install_tag: Option<String>,
     pub rename: Vec<String>,
-    pub subdir: String,
+    /// Of man pages.
+    pub locale: Option<String>,
     pub preserve_path: bool,
     pub strip_directory: bool,
     pub exclude_files: Vec<String>,
     pub exclude_directories: Vec<String>,
     pub follow_symlinks: Option<bool>,
+    pub subproject: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct EmptyDirData {
+    pub path: String,
+    pub install_mode: Option<Vec<String>>,
+    pub install_tag: Option<String>,
+    pub subproject: String,
 }
 
 #[derive(Debug, Clone)]
@@ -394,6 +463,8 @@ pub struct SymlinkData {
     pub name: String,
     pub target: String,
     pub install_dir: String,
+    pub install_tag: Option<String>,
+    pub subproject: String,
 }
 
 #[derive(Debug, Clone)]
@@ -407,10 +478,14 @@ pub struct ConfigureFile {
     pub encoding: String,
     pub install: bool,
     pub install_dir: Option<String>,
+    pub install_mode: Option<Vec<String>>,
     pub install_tag: Option<String>,
     pub capture: bool,
     pub depfile: Option<String>,
     pub subdir: String,
+    /// The written file, which is absolute.
+    pub path: String,
+    pub subproject: String,
 }
 
 #[derive(Debug, Clone)]
@@ -480,6 +555,7 @@ impl VM {
             options: HashMap::new(),
             summary: Vec::new(),
             is_subproject: false,
+            subproject_name: String::new(),
             top_source_root: String::new(),
             top_build_root: String::new(),
             top_subproject_dir: "subprojects".to_string(),

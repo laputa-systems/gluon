@@ -69,16 +69,10 @@ endif()
     let _ = std::fs::write(&build_path, &content);
 
     vm.build_data.install_data.push(InstallData {
-        sources: vec![build_path.to_string_lossy().to_string()],
+        sources: vec![InstallSource::generated(&build_path)],
         install_dir: install_dir.clone(),
-        install_mode: None,
-        rename: Vec::new(),
-        subdir: vm.current_subdir.clone(),
-        preserve_path: false,
-        strip_directory: false,
-        exclude_files: Vec::new(),
-        exclude_directories: Vec::new(),
-        follow_symlinks: None,
+        subproject: vm.subproject_name.clone(),
+        ..InstallData::default()
     });
 
     Ok(Object::None)
@@ -138,16 +132,10 @@ fn cmake_configure_package_config_file(
     let _ = std::fs::write(&build_path, &content);
 
     vm.build_data.install_data.push(InstallData {
-        sources: vec![build_path.to_string_lossy().to_string()],
+        sources: vec![InstallSource::generated(&build_path)],
         install_dir,
-        install_mode: None,
-        rename: Vec::new(),
-        subdir: vm.current_subdir.clone(),
-        preserve_path: false,
-        strip_directory: false,
-        exclude_files: Vec::new(),
-        exclude_directories: Vec::new(),
-        follow_symlinks: None,
+        subproject: vm.subproject_name.clone(),
+        ..InstallData::default()
     });
 
     Ok(Object::None)

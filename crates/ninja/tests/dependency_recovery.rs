@@ -12,8 +12,15 @@ fn ninja_child() {
     if ninja::main_from(argv) != ExitCode::SUCCESS { std::process::exit(1); }
 }
 
+fn scratch_path(timestamp: u128) -> PathBuf {
+    // Parallel tests can observe the same clock tick, particularly on macOS.
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let sequence = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    std::env::temp_dir().join(format!("gluon-recovery-{}-{timestamp}-{sequence}", std::process::id()))
+}
+
 fn scratch() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("gluon-recovery-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+    let dir = scratch_path(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos());
     fs::create_dir(&dir).unwrap();
     fs::write(dir.join("build.ninja"), "rule copy\n  command = cp -p header app && printf 'app: header\\n' > app.d\n  depfile = app.d\n  deps = gcc\n  restat = 1\nbuild app: copy\n").unwrap();
     source(&dir, "first", 1_700_000_000);
@@ -21,9 +28,13 @@ fn scratch() -> PathBuf {
 }
 
 fn source(dir: &Path, contents: &str, seconds: u64) {
+    source_at(dir, contents, UNIX_EPOCH + Duration::from_secs(seconds));
+}
+
+fn source_at(dir: &Path, contents: &str, modified: SystemTime) {
     let path = dir.join("header");
     fs::write(&path, contents).unwrap();
-    File::open(path).unwrap().set_times(FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(seconds))).unwrap();
+    File::open(path).unwrap().set_times(FileTimes::new().set_modified(modified)).unwrap();
 }
 
 fn run(dir: &Path, args: &str) -> Output {
@@ -36,14 +47,31 @@ fn build(dir: &Path) {
 }
 
 #[test]
+fn parallel_scratch_paths_are_distinct_at_same_clock_tick() {
+    let timestamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let paths = std::thread::scope(|scope| {
+        let handles = (0..8).map(|_| scope.spawn(move || scratch_path(timestamp))).collect::<Vec<_>>();
+        handles.into_iter().map(|handle| handle.join().unwrap()).collect::<Vec<_>>()
+    });
+    let distinct = paths.iter().collect::<std::collections::HashSet<_>>();
+    assert_eq!(distinct.len(), paths.len(), "parallel fixtures reused a directory");
+    for path in &paths { fs::create_dir(path).unwrap(); }
+    for path in paths { fs::remove_dir(path).unwrap(); }
+}
+
+#[test]
 fn rolled_back_dependency_record_rebuilds_output() {
     let dir = scratch();
     build(&dir);
     let old_log = fs::read(dir.join(".ninja_deps")).unwrap();
-    source(&dir, "second", 1_700_000_001);
+    // A restat edge compares its inputs with the start of its last run.
+    std::thread::sleep(Duration::from_millis(20));
+    let edited = SystemTime::now();
+    source_at(&dir, "second", edited);
     build(&dir);
+    assert_eq!(fs::read_to_string(dir.join("app")).unwrap(), "second");
     fs::write(dir.join(".ninja_deps"), old_log).unwrap();
-    source(&dir, "third", 1_700_000_001);
+    source_at(&dir, "third", edited);
     build(&dir);
     assert_eq!(fs::read_to_string(dir.join("app")).unwrap(), "third");
     fs::remove_dir_all(dir).unwrap();

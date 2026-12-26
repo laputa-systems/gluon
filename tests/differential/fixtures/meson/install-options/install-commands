@@ -1,0 +1,19 @@
+0
+0 --tags runtime
+0 --tags devel
+0 --tags man
+0 --tags i18n
+0 --tags tests
+0 --tags systemtap
+0 --tags custom
+0 --tags runtime,devel
+0 --tags unknown
+0 --skip-subprojects
+0 --skip-subprojects sub
+0 --skip-subprojects=nest
+0 --skip-subprojects sub,nest --tags devel
+0 --dry-run
+0 --no-rebuild --quiet --only-changed
+0 --strip
+2 --skip-subprojects sub nest
+2 --unknown

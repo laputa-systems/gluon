@@ -330,7 +330,7 @@ pub struct EnvData {
     pub values: Rc<RefCell<Vec<(String, EnvOp)>>>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum EnvOp {
     Set(String),
     Prepend(String, String), // value, separator
@@ -468,6 +468,8 @@ pub struct SubprojectData {
 pub struct FileData {
     pub path: String,
     pub subdir: String,
+    /// The source or build directory of the project that `subdir` is in.
+    pub root: String,
     pub is_built: bool,
 }
 

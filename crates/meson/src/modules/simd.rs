@@ -85,6 +85,7 @@ fn simd_check(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, St
                     install: false,
                     install_dir: None,
                     install_mode: None,
+                    install_tag: None,
                     install_rpath: String::new(),
                     build_rpath: String::new(),
                     pic: None,
@@ -110,6 +111,7 @@ fn simd_check(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, St
                     soversion: None,
                     darwin_versions: None,
                     shared_library_only: false,
+                    subproject: vm.subproject_name.clone(),
                 };
 
                 let target_ref = BuildTargetRef {
