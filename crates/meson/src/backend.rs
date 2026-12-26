@@ -611,7 +611,23 @@ impl NinjaBackend {
             .iter()
             .map(|o| format!("{}{}", target_dir, o))
             .collect();
+        self.write_custom_command(out, ct, &outputs, &format!("Generating {}", ct.name))?;
+        writeln!(out).unwrap();
+        Ok(())
+    }
 
+    fn write_custom_command(
+        &self,
+        out: &mut String,
+        ct: &CustomTarget,
+        outputs: &[String],
+        description: &str,
+    ) -> Result<(), String> {
+        let target_dir = if ct.subdir.is_empty() {
+            String::new()
+        } else {
+            format!("{}/", ct.subdir)
+        };
         let source_path = |i: &String| {
             if Path::new(i).is_absolute() {
                 self.build_relative(i)
@@ -789,11 +805,10 @@ impl NinjaBackend {
         argv.extend(command_parts.iter().cloned());
         let command_line = ninja_command(&argv);
         writeln!(out, "  COMMAND = {}", command_line).unwrap();
-        writeln!(out, "  DESC = Generating {}", ct.name).unwrap();
+        writeln!(out, "  DESC = {description}").unwrap();
         if let Some(ref depfile) = ct.depfile {
             writeln!(out, "  DEPFILE = {}{}", target_dir, depfile).unwrap();
         }
-        writeln!(out).unwrap();
 
         Ok(())
     }
@@ -937,11 +952,47 @@ impl NinjaBackend {
         writeln!(out).unwrap();
     }
 
+    /// The targets of `run_target()` and `alias_target()`, which only run by name.
     fn write_aliases(&self, out: &mut String, build_data: &BuildData) -> Result<(), String> {
-        // Build aliases for run targets
-        for rt in &build_data.run_targets {
-            let phony_name = format!("run_{}", rt.name);
-            writeln!(out, "build {}: phony", phony_name).unwrap();
+        for target in &build_data.run_targets {
+            let name = target.ninja_name();
+            if target.command.is_empty() {
+                writeln!(out, "build {name}: phony {}", self.order_only_paths(&target.depends).join(" ")).unwrap();
+                writeln!(out).unwrap();
+                continue;
+            }
+            let mut env: Vec<_> = target.env.iter().map(|(key, value)| format!("{key}={value}")).collect();
+            env.sort();
+            for (key, value) in crate::install::script_environment(&self.source_root, &self.build_root) {
+                env.push(format!("{key}={value}"));
+            }
+            env.push(format!("MESON_SUBDIR={}", target.subdir));
+            let command = CustomTarget {
+                name: target.name.clone(),
+                id: String::new(),
+                command: std::iter::once("env".to_string()).chain(env).chain(target.command.iter().cloned()).collect(),
+                input: Vec::new(),
+                output: Vec::new(),
+                depends: target.depends.clone(),
+                depend_files: Vec::new(),
+                depfile: None,
+                capture: false,
+                feed: false,
+                install: false,
+                install_dir: Vec::new(),
+                install_mode: None,
+                install_tag: Vec::new(),
+                build_by_default: false,
+                build_always_stale: false,
+                env: HashMap::new(),
+                subdir: target.subdir.clone(),
+                subproject: target.subproject.clone(),
+            };
+            let output = format!("meson-internal__{name}");
+            writeln!(out, "build {name}: phony {output}").unwrap();
+            writeln!(out).unwrap();
+            self.write_custom_command(out, &command, &[output], &format!("Running external command {}", target.name))?;
+            writeln!(out, "  pool = console").unwrap();
             writeln!(out).unwrap();
         }
         Ok(())
@@ -1180,9 +1231,7 @@ impl NinjaBackend {
 
     fn detect_target_language(&self, target: &BuildTarget) -> String {
         // Check source file extensions
-        let has_cpp = target.sources.iter().any(|s| {
-            s.ends_with(".cpp") || s.ends_with(".cc") || s.ends_with(".cxx") || s.ends_with(".C")
-        });
+        let has_cpp = target.sources.iter().any(|source| is_cpp_source(source));
         let has_rust = target.sources.iter().any(|s| s.ends_with(".rs"));
         let has_fortran = target
             .sources
@@ -1289,7 +1338,8 @@ impl NinjaBackend {
                 }
                 objects.extend(self.extracted_objects(build_data, &target.objects)?);
             }
-            objects.extend(target.sources.iter().filter_map(|source| self.target_object_path(target, source)));
+            let sources = item.sources.as_ref().unwrap_or(&target.sources);
+            objects.extend(sources.iter().filter_map(|source| self.target_object_path(target, source)));
         }
         Ok(objects)
     }
@@ -1821,32 +1871,37 @@ impl NinjaBackend {
         if own != "c" {
             return own.to_string();
         }
-        let links_cpp = self
-            .collect_link_targets(build_data, target)
-            .iter()
-            .any(|linked| self.detect_target_language(linked) == "cpp");
-        let extracts_cpp = target
-            .objects
-            .iter()
-            .filter_map(|item| Self::extracted_target(build_data, item))
-            .any(|producer| {
-                producer.sources.iter().any(|source| {
-                    // Only the immediate producer's own compiled sources contribute
-                    // languages. Recursive extraction can also supply nested objects,
-                    // which do not participate in this choice.
-                    !source.starts_with("<genout:")
-                        && built_object(source).is_none()
-                        && self.target_object_path(producer, source).is_some()
-                        && self.detect_file_language(self.object_source_name(source), "c") == "cpp"
+        // Objects taken from another target bring the language that they were compiled from.
+        let uses_cpp = |target: &BuildTarget| {
+            self.detect_target_language(target) == "cpp"
+                || target.objects.iter().any(|item| {
+                    let Some(producer) = Self::extracted_target(build_data, item) else {
+                        return false;
+                    };
+                    item.sources.as_ref().unwrap_or(&producer.sources).iter().any(|source| {
+                        // Only the immediate producer's own compiled sources contribute
+                        // languages. Recursive extraction can also supply nested objects,
+                        // which do not participate in this choice.
+                        !source.starts_with("<genout:")
+                            && built_object(source).is_none()
+                            && self.target_object_path(producer, source).is_some()
+                            && self.detect_file_language(self.object_source_name(source), "c") == "cpp"
+                    })
                 })
-            });
-        if links_cpp || extracts_cpp {
+        };
+        if uses_cpp(target) || self.collect_link_targets(build_data, target).into_iter().any(uses_cpp) {
             "cpp".to_string()
         } else {
             own.to_string()
         }
     }
 
+}
+
+/// `source` may be a generated one, `<genout:PATH>`.
+fn is_cpp_source(source: &str) -> bool {
+    let source = source.trim_end_matches('>');
+    [".cpp", ".cc", ".cxx", ".C"].iter().any(|suffix| source.ends_with(suffix))
 }
 
 /// The build-relative path of a built object that a target links as a source.

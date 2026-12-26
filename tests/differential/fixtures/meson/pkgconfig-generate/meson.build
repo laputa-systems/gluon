@@ -51,3 +51,12 @@ pkg.generate(
   version: '2.3.4',
   requires_private: zlib.partial_dependency(includes: true),
 )
+
+# A partial dependency links nothing here, and is still required privately.
+headers = zlib.partial_dependency(includes: true, compile_args: true)
+partial = library('partial', 'pub2.c', dependencies: headers, install: true)
+pkg.generate(partial, name: 'pkgconfig-generate-headers', description: 'partial dependency')
+
+nested = declare_dependency(dependencies: zlib, link_with: priv).partial_dependency(links: true)
+through = library('through', 'pub2.c', dependencies: nested, install: true)
+pkg.generate(through, name: 'pkgconfig-generate-nested', description: 'partial dependency of a declared one')

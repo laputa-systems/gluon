@@ -55,6 +55,7 @@ fn external_project_add_project(
         depends,
         env,
         subdir: vm.current_subdir.clone(),
+        subproject: vm.subproject_name.clone(),
     });
 
     // Return a subproject-like object so .dependency() etc. can be called

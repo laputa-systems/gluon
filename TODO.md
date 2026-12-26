@@ -1,35 +1,5 @@
 Prefix: GLU
-Next: 63
-
-### GLU-59 · P1 · i18n.gettext() ignores the LINGUAS file
-
-- **Area:** meson
-- **Where:** `crates/meson/src/modules/i18n.rs` (`i18n_gettext`)
-- **Problem:** Without `languages:`, Meson reads the languages from the LINGUAS file beside the `.po` files. gluon makes no translation and reports nothing, so Linux-PAM 1.7.3, xkeyboard-config 2.41 and fontconfig 2.15.0 install without any. `msgfmt_args`, the `localedir` option and the returned targets are missing too.
-- **Recommendation:** Follow `gettext()` in `mesonbuild/modules/i18n.py`, including the `pot` and `update-po` targets and the warning when `msgfmt` is not found.
-- **Acceptance:** The three projects install the same files as with Meson 1.12.1, and a differential fixture covers LINGUAS and `languages:`.
-- **Fix with:** reference-parity
-- **Effort:** S
-
-### GLU-60 · P1 · A C program that takes C++ objects links with the C linker
-
-- **Area:** meson
-- **Where:** `crates/meson/src/backend.rs` (`link_language`, `extracted_objects`)
-- **Problem:** Meson picks the linker from the languages of a target's sources and of the objects it takes with `objects:`. gluon looks at the sources only, so the tests of libplacebo 6.338.2 do not link.
-- **Recommendation:** Count the languages of extracted objects when choosing the linker, as `process_compilers_late()` does.
-- **Acceptance:** libplacebo builds with `-Dtests=true`, and a differential fixture links a C program with the objects of a C++ library.
-- **Fix with:** reference-parity
-- **Effort:** S
-
-### GLU-62 · P1 · add_languages() does not write the language's compile rule
-
-- **Area:** meson
-- **Where:** `crates/meson/src/builtins/functions.rs` (`builtin_add_languages`), `crates/meson/src/backend.rs` (`write_rules`)
-- **Problem:** The backend writes rules for the languages in `project()` only. A project that adds C++ later stops at setup with `unknown build rule 'cpp_COMPILER'`, as wayland 1.22.0 does when its tests are on.
-- **Recommendation:** Record the added language in the project.
-- **Acceptance:** wayland builds with its tests, and a differential fixture adds a language after `project()`.
-- **Fix with:** reference-parity
-- **Effort:** S
+Next: 68
 
 ### GLU-58 · P2 · No check in this repository builds real projects
 
@@ -41,15 +11,25 @@ Next: 63
 - **Fix with:** reference-parity
 - **Effort:** M
 
-### GLU-61 · P2 · A partial dependency is left out of a generated pkg-config file
+### GLU-65 · P2 · Linker argument checks use a GNU flag on macOS
 
 - **Area:** meson
-- **Where:** `crates/meson/src/modules/pkgconfig.rs`, `crates/meson/src/builtins/methods.rs`
-- **Problem:** `dependency('vulkan').partial_dependency(includes: true)` no longer counts as a pkg-config dependency, so `libplacebo.pc` has no `Requires.private: vulkan`.
-- **Recommendation:** Keep the name and the pkg-config origin in the partial dependency, and list it as Meson does.
-- **Acceptance:** The `.pc` files of libplacebo match Meson 1.12.1, and the `pkgconfig-generate` fixture has a partial dependency.
+- **Where:** `crates/meson/src/compilers.rs` (`has_link_argument`, `has_multi_link_arguments`)
+- **Problem:** The checks add `-Wl,--fatal-warnings`, which Apple's linker does not know, so on macOS every check should answer no. This is read from the code and was not run on macOS. Meson uses `-Wl,-fatal_warnings` there, and does not add `-Werror`.
+- **Recommendation:** Use the flag of the detected linker, as `fatal_warnings()` in `mesonbuild/linkers/linkers.py` does.
+- **Acceptance:** The `compiler-checks` fixture compares link argument checks, on Linux and on macOS.
 - **Fix with:** reference-parity
 - **Effort:** S
+
+### GLU-66 · P2 · The gettext targets for translators make nothing that runs
+
+- **Area:** meson
+- **Where:** `crates/meson/src/modules/i18n.rs`, `crates/meson/src/backend.rs` (`write_introspection`)
+- **Problem:** `i18n.gettext()` writes custom targets with commands that cannot work for `NAME-pot` and `NAME-update-po`, no `NAME-gmo`, and returns nothing for the first two. `intro-targets.json` also lacks every `run_target()` and `alias_target()`.
+- **Recommendation:** Make them with `run_target()` and `alias_target()`, on an internal `gettext` command as in `mesonbuild/scripts/gettext.py`, and list both kinds of target in the introspection.
+- **Acceptance:** A differential fixture runs the three targets with both tools and compares the files that they write, and the names and types in `intro-targets.json` match.
+- **Fix with:** reference-parity
+- **Effort:** M
 
 ### GLU-19 · P3 · shared libraries have no symbol-extractor edge
 
@@ -158,5 +138,25 @@ Next: 63
 - **Problem:** The second and third elements of `install_mode` name the owner and the group of the installed file. gluon reads only the permissions. Meson calls `chown` for them.
 - **Recommendation:** Record the owner and the group in the install plan and set them as `set_mode` in `minstall.py` does, or refuse them.
 - **Acceptance:** An install as root with an owner and a group gives the same ownership as Meson 1.12.1.
+- **Fix with:** reference-parity
+- **Effort:** S
+
+### GLU-64 · P3 · configure_file() writes other text than Meson and rewrites equal files
+
+- **Area:** meson
+- **Where:** `crates/meson/src/builtins/functions.rs` (`builtin_configure_file`)
+- **Problem:** Without `input:`, Meson puts a blank line after each entry and the `description:` of a value above it as a comment; gluon writes neither. gluon also writes the output when nothing changed, so a regeneration compiles every reader of a config.h again. Meson keeps the old file.
+- **Recommendation:** Follow `_dump_c_header()` and `replace_if_different()` in `mesonbuild/utils/universal.py`, for every form of configure_file().
+- **Acceptance:** A differential fixture compares the bytes of a header with descriptions, and a regeneration that changes no value leaves the next build idle.
+- **Fix with:** reference-parity
+- **Effort:** S
+
+### GLU-67 · P3 · A generated file with a space in its name is written unescaped
+
+- **Area:** meson
+- **Where:** `crates/meson/src/backend.rs` (`write_custom_command`, `order_only_paths`, `write_aliases`)
+- **Problem:** `custom_target(output: 'a b')` writes `build a b:`, and everything that uses it writes `a b` too. The build works only because both sides are wrong in the same way, and `ninja 'a b'` fails.
+- **Recommendation:** Escape every path on a build line with `escape_build_path`, at the places that write generated names together.
+- **Acceptance:** A differential fixture builds such a file by name and uses it as an input, in `depends:` and in an install.
 - **Fix with:** reference-parity
 - **Effort:** S

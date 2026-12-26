@@ -1127,7 +1127,7 @@ fn named_source(vm: &VM, name: &str) -> Result<String, String> {
     Err(format!("File {} does not exist.", target_output_path("", &vm.current_subdir, name).trim_start_matches('/')))
 }
 
-fn collect_sources(vm: &VM, obj: &Object, sources: &mut Vec<String>) -> Result<(), String> {
+pub(crate) fn collect_sources(vm: &VM, obj: &Object, sources: &mut Vec<String>) -> Result<(), String> {
     match obj {
         Object::String(s) => {
             named_source(vm, s)?;
@@ -2297,14 +2297,7 @@ fn builtin_custom_target(vm: &mut VM, args: &[CallArg]) -> Result<Object, String
             ct_depends.push(dep);
         }
     }
-    let ct_env: HashMap<String, String> = match VM::get_arg_value(args, "env") {
-        Some(Object::Environment(e)) => e.to_map(),
-        Some(Object::Dict(d)) => d
-            .iter()
-            .map(|(k, v)| (k.clone(), v.to_string_value()))
-            .collect(),
-        _ => HashMap::new(),
-    };
+    let ct_env = custom_target_env(args);
 
     let id = format!("custom_target:{}@{}", name, vm.current_subdir);
     let subdir = vm.current_subdir.clone();
@@ -2341,6 +2334,17 @@ fn builtin_custom_target(vm: &mut VM, args: &[CallArg]) -> Result<Object, String
     }))
 }
 
+fn custom_target_env(args: &[CallArg]) -> HashMap<String, String> {
+    match VM::get_arg_value(args, "env") {
+        Some(Object::Environment(e)) => e.to_map(),
+        Some(Object::Dict(d)) => d
+            .iter()
+            .map(|(k, v)| (k.clone(), v.to_string_value()))
+            .collect(),
+        _ => HashMap::new(),
+    }
+}
+
 fn builtin_run_target(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
     let positional = VM::get_positional_args(args);
     let name = positional
@@ -2355,26 +2359,59 @@ fn builtin_run_target(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
         .ok_or("run_target requires a name")?;
 
     let mut command = Vec::new();
-    if let Some(Object::Array(arr)) = VM::get_arg_value(args, "command") {
-        for item in arr {
-            command.push(item.to_string_value());
-        }
+    let mut depends = Vec::new();
+    let command_value = VM::get_arg_value(args, "command").ok_or("run_target requires 'command'")?;
+    collect_command_parts(vm, &resolve_command_first(vm, command_value)?, &mut command, &mut depends);
+    if command.is_empty() {
+        return Err("run_target: 'command' cannot be empty".to_string());
     }
-
-    vm.build_data.run_targets.push(RunTarget {
-        name: name.clone(),
-        command,
-        depends: Vec::new(),
-        env: HashMap::new(),
-        subdir: vm.current_subdir.clone(),
-    });
-
-    Ok(Object::None)
+    wrap_script_command(&mut command);
+    if let Some(value) = VM::get_arg_value(args, "depends") {
+        push_custom_target_depends(value, &mut depends);
+    }
+    let env = custom_target_env(args);
+    Ok(record_run_target(vm, name, command, depends, env))
 }
 
-fn builtin_alias_target(_vm: &mut VM, _args: &[CallArg]) -> Result<Object, String> {
-    // Alias targets are a thin wrapper — just return None for now
-    Ok(Object::None)
+fn builtin_alias_target(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
+    let positional = VM::get_positional_args(args);
+    let Some((Object::String(name), targets)) = positional.split_first() else {
+        return Err("alias_target requires a name".to_string());
+    };
+    if targets.is_empty() {
+        return Err("alias_target requires a target".to_string());
+    }
+    let mut depends = Vec::new();
+    for target in targets {
+        push_custom_target_depends(target, &mut depends);
+    }
+    Ok(record_run_target(vm, name.clone(), Vec::new(), depends, HashMap::new()))
+}
+
+/// Record a target that only runs by name, and return what other targets depend on.
+fn record_run_target(
+    vm: &mut VM,
+    name: String,
+    command: Vec<String>,
+    depends: Vec<Object>,
+    env: HashMap<String, String>,
+) -> Object {
+    let target = RunTarget {
+        name: name.clone(),
+        command,
+        depends,
+        env,
+        subdir: vm.current_subdir.clone(),
+        subproject: vm.subproject_name.clone(),
+    };
+    let ninja_name = target.ninja_name();
+    vm.build_data.run_targets.push(target);
+    Object::CustomTarget(CustomTargetRef {
+        name,
+        id: format!("run_target:{ninja_name}"),
+        outputs: vec![ninja_name],
+        subdir: String::new(),
+    })
 }
 
 fn render_meson_defines(content: &str, values: &[(String, Object)]) -> Result<String, String> {
@@ -2927,9 +2964,10 @@ fn file_stem_of(path: &str) -> String {
 }
 
 fn builtin_vcs_tag(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
-    let input = VM::get_arg_str(args, "input", usize::MAX)
-        .unwrap_or("")
-        .to_string();
+    let mut input = Vec::new();
+    if let Some(value) = VM::get_arg_value(args, "input") {
+        collect_input_parts(vm, value, &mut input)?;
+    }
     let output = VM::get_arg_str(args, "output", usize::MAX)
         .ok_or("vcs_tag requires 'output'")?
         .to_string();
@@ -2945,17 +2983,26 @@ fn builtin_vcs_tag(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
         format!("{}/{}", vm.source_root, vm.current_subdir)
     };
 
+    let install = VM::get_arg_bool(args, "install", false);
+    let install_dir = VM::get_arg_str(args, "install_dir", usize::MAX).map(String::from);
+    if install && install_dir.is_none() {
+        return Err("vcs_tag: \"install_dir\" keyword argument must be set when \"install\" is true.".to_string());
+    }
+
     // As Meson: an explicit command runs as given (its program resolved like
     // find_program); otherwise a git checkout at or above the source directory
     // supplies `git describe`, and without one the fallback is the tag.
-    let mut vcs_command = VM::get_arg_string_array(args, "command");
-    if let Some(program) = vcs_command.first_mut() {
-        if let Ok(Object::ExternalProgram(found)) = resolve_command_program(vm, program) {
-            *program = found.path;
-        }
+    let mut vcs_command = Vec::new();
+    let mut depends = Vec::new();
+    if let Some(value) = VM::get_arg_value(args, "command") {
+        // Without its program the command fails, and the fallback is the tag.
+        let value = resolve_command_first(vm, value).unwrap_or_else(|_| value.clone());
+        collect_command_parts(vm, &value, &mut vcs_command, &mut depends);
+        wrap_script_command(&mut vcs_command);
     } else if Path::new(&source_dir).ancestors().any(|dir| dir.join(".git").exists()) {
-        if let Ok(Object::ExternalProgram(git)) = resolve_command_program(vm, "git") {
-            vcs_command = vec![git.path, "describe".into(), "--dirty=+".into(), "--always".into()];
+        if let Ok(git) = resolve_command_program(vm, "git") {
+            collect_command_parts(vm, &git, &mut vcs_command, &mut depends);
+            vcs_command.extend(["describe".into(), "--dirty=+".into(), "--always".into()]);
         }
     }
 
@@ -2979,21 +3026,17 @@ fn builtin_vcs_tag(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
         name: format!("vcs_tag_{}", output),
         id: id.clone(),
         command,
-        input: if input.is_empty() {
-            vec![]
-        } else {
-            vec![input]
-        },
+        input,
         output: vec![output.clone()],
-        depends: Vec::new(),
+        depends,
         depend_files: Vec::new(),
         depfile: None,
         capture: false,
         feed: false,
-        install: false,
-        install_dir: Vec::new(),
-        install_mode: None,
-        install_tag: Vec::new(),
+        install,
+        install_dir: install_dir.into_iter().collect(),
+        install_mode: get_install_mode(args, install)?,
+        install_tag: strings_or_false(args, "install_tag"),
         subproject: vm.subproject_name.clone(),
         build_by_default: true,
         build_always_stale: true,
@@ -4814,7 +4857,7 @@ fn builtin_add_project_dependencies(_vm: &mut VM, _args: &[CallArg]) -> Result<O
     Ok(Object::None)
 }
 
-fn flatten_objects(value: &Object, out: &mut Vec<Object>) {
+pub(crate) fn flatten_objects(value: &Object, out: &mut Vec<Object>) {
     match value {
         Object::Array(items) => {
             for item in items {

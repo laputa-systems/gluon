@@ -1,8 +1,7 @@
 /// Internationalization module: merge_file, gettext.
-use crate::builtins::functions::resolved_file_path;
+use crate::builtins::functions::{resolve_command_program, resolved_file_path};
 use crate::objects::*;
 use crate::vm::*;
-use std::ffi::OsStr;
 use std::io::ErrorKind;
 use std::path::Path;
 
@@ -105,14 +104,14 @@ fn i18n_gettext(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, 
     };
 
     let source_dir = Path::new(&vm.source_root).join(&vm.current_subdir);
-    let msgfmt = crate::tool_path::find(OsStr::new("msgfmt"), std::env::var_os("PATH").as_deref());
-    let Some(msgfmt) = msgfmt else {
-        eprintln!("WARNING: Gettext not found, all translation (po) targets will be ignored.");
-        return Ok(Object::None);
+    let msgfmt = match resolve_command_program(vm, "msgfmt") {
+        Ok(Object::ExternalProgram(program)) => program.path,
+        Ok(Object::File(file)) => resolved_file_path(vm, &file),
+        _ => {
+            eprintln!("WARNING: Gettext not found, all translation (po) targets will be ignored.");
+            return Ok(Object::None);
+        }
     };
-    let msgfmt = std::path::absolute(&msgfmt)
-        .map_err(|error| format!("i18n.gettext: cannot resolve msgfmt: {error}"))?;
-    let msgfmt = msgfmt.to_str().ok_or("i18n.gettext: msgfmt path is not UTF-8")?;
     let args_list = VM::get_arg_string_array(args, "args");
     let msgfmt_args = VM::get_arg_string_array(args, "msgfmt_args");
     let _data_dirs = VM::get_arg_string_array(args, "data_dirs");
@@ -214,6 +213,7 @@ fn i18n_gettext(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, 
     });
 
     // For each language, compile .mo files
+    let mut compiled = Vec::new();
     for lang in &languages {
         let po_file = source_dir.join(format!("{lang}.po"));
         if !po_file.is_file() {
@@ -228,15 +228,20 @@ fn i18n_gettext(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, 
         };
         // Separate build directories let every installed file use the gettext
         // domain name, even when several languages belong to the same domain.
-        let mut command = vec![msgfmt.to_string(), "-o".to_string(), "@OUTPUT@".to_string(), "@INPUT@".to_string()];
+        let mut command = vec![msgfmt.clone(), "-o".to_string(), "@OUTPUT@".to_string(), "@INPUT@".to_string()];
         command.extend(msgfmt_args.iter().cloned());
-        let mo_id = format!("i18n_mo_{}_{}", package_name, lang);
+        let target = CustomTargetRef {
+            name: format!("{package_name}-{lang}.mo"),
+            id: format!("custom_target:{package_name}-{lang}.mo@{subdir}"),
+            outputs: vec![format!("{package_name}.mo")],
+            subdir: subdir.clone(),
+        };
         vm.build_data.custom_targets.push(CustomTarget {
-            name: format!("{}-{}.mo", package_name, lang),
-            id: mo_id,
+            name: target.name.clone(),
+            id: target.id.clone(),
             command,
             input: vec![input.to_string()],
-            output: vec![format!("{package_name}.mo")],
+            output: target.outputs.clone(),
             depends: Vec::new(),
             depend_files: Vec::new(),
             depfile: None,
@@ -247,12 +252,14 @@ fn i18n_gettext(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, 
             install_mode: None,
             install_tag: vec![Some("i18n".to_string())],
             subproject: vm.subproject_name.clone(),
-            build_by_default: true,
+            build_by_default: install,
             build_always_stale: false,
             env: std::collections::HashMap::new(),
             subdir,
         });
+        compiled.push(Object::CustomTarget(target));
     }
 
-    Ok(Object::None)
+    // Meson also returns the two targets for translators.
+    Ok(Object::Array(vec![Object::Array(compiled), Object::None, Object::None]))
 }
