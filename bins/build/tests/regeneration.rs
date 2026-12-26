@@ -1,5 +1,6 @@
 //! Edits to files that setup read regenerate the build once, and commands that
-//! are always out of date run in every build.
+//! are always out of date run in every build. Custom targets run after an edit
+//! of what they name.
 //! `tests/differential/regeneration.py` compares more edits with pinned Meson.
 
 use std::fs;
@@ -135,4 +136,26 @@ custom_target('always', output: 'always', command: ['sh', '-c', 'touch \"$1\"; e
     project.build();
     assert_eq!(project.built("copies"), "run\n");
     assert_eq!(project.built("always-runs"), "run\n".repeat(4));
+}
+
+#[test]
+fn custom_targets_follow_the_files_and_programs_they_name() {
+    let project = Project::new("named-inputs", &[
+        ("meson.build", "project('m', 'c')
+tool = executable('tool', 'tool.c')
+custom_target('out', output: 'out', command: ['sh', '-c', 'touch \"$1\"; echo run >> runs', 'sh', '@OUTPUT@'], depend_files: ['one.txt', files('two.txt')], depends: tool, build_by_default: true)
+"),
+        ("tool.c", "int main(void) { return 0; }\n"),
+        ("one.txt", ""),
+        ("two.txt", ""),
+    ]);
+    project.setup(&[]);
+    project.build();
+    for (path, contents) in [("one.txt", "edited"), ("two.txt", "edited"), ("tool.c", "int main(void) { return 1; }\n")] {
+        fs::remove_file(project.dir.join("build/runs")).unwrap();
+        project.edit(path, contents);
+        project.build();
+        project.build();
+        assert_eq!(fs::read_to_string(project.dir.join("build/runs")).unwrap_or_default(), "run\n", "{path}");
+    }
 }

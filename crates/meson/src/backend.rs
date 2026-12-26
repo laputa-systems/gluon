@@ -607,19 +607,16 @@ impl NinjaBackend {
             .map(|o| format!("{}{}", target_dir, o))
             .collect();
 
-        let inputs: Vec<String> = ct
-            .input
-            .iter()
-            .map(|i| {
-                if Path::new(i).is_absolute() {
-                    self.build_relative(i)
-                } else if ct.subdir.is_empty() {
-                    format!("{}/{}", self.build_to_source, i)
-                } else {
-                    format!("{}/{}/{}", self.build_to_source, ct.subdir, i)
-                }
-            })
-            .collect();
+        let source_path = |i: &String| {
+            if Path::new(i).is_absolute() {
+                self.build_relative(i)
+            } else if ct.subdir.is_empty() {
+                format!("{}/{}", self.build_to_source, i)
+            } else {
+                format!("{}/{}/{}", self.build_to_source, ct.subdir, i)
+            }
+        };
+        let inputs: Vec<String> = ct.input.iter().map(source_path).collect();
 
         let mut command_parts = Vec::new();
         for part in &ct.command {
@@ -738,6 +735,7 @@ impl NinjaBackend {
             }
         }
 
+        order_only.extend(ct.depend_files.iter().map(source_path));
         if ct.build_always_stale {
             order_only.push("PHONY".to_string());
         }
