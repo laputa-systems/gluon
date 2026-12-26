@@ -52,6 +52,8 @@ same passing runs and every other run of that commit passing too. Do not tag rel
 - Meson subset: differential fixtures compare setup and artifacts;
   `crates/meson/tests/configure_file.rs` checks failed `configure_file` inputs
   and commands.
+- Option files: `bins/meson/tests/option_files.rs` checks rejected statements and
+  their positions, option values, and optional subprojects.
 - Crate unit tests and engine equivalence cover public Rust behavior and generated
   Ninja manifests. Install and introspection JSON have CLI and install fixtures.
 - FFmpeg-build, Laputa and Play are [consumers](docs/testing.md#consumer-checks).
