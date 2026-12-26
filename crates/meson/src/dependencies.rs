@@ -121,13 +121,14 @@ fn special_dependency(vm: &VM, name: &str, method: &str) -> Option<Object> {
             None
         }
         "threads" if wants_system => {
-            let link_args = match compiler.as_ref().map(|c| c.id.as_str()) {
+            // The flag is for compiling too: it defines _REENTRANT.
+            let args = match compiler.as_ref().map(|c| c.id.as_str()) {
                 Some("gcc") | Some("clang") if !cfg!(target_os = "macos") => {
                     vec!["-pthread".to_string()]
                 }
                 _ => Vec::new(),
             };
-            Some(dependency(Vec::new(), link_args))
+            Some(dependency(args.clone(), args))
         }
         "iconv" => {
             if wants_builtin {
