@@ -1332,37 +1332,54 @@ fn dep_type_name(_vm: &mut VM, obj: &Object, _args: &[CallArg]) -> Result<Object
 
 fn dep_partial_dependency(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, String> {
     if let Object::Dependency(d) = obj {
-        let compile_args = VM::get_arg_bool(args, "compile_args", false);
-        let link_args = VM::get_arg_bool(args, "link_args", false);
-        let links = VM::get_arg_bool(args, "links", false);
-        let includes = VM::get_arg_bool(args, "includes", false);
-        let sources = VM::get_arg_bool(args, "sources", false);
-
-        let mut pd = DependencyData::not_found(&d.name);
-        pd.found = d.found;
-        pd.version = d.version.clone();
-        // A partial pkg-config dependency still names the same package and
-        // version requirements; only its selected usage flags are filtered.
-        if d.kind == "pkgconfig" {
-            pd.kind = d.kind.clone();
-            pd.version_reqs = d.version_reqs.clone();
-        }
-        if compile_args {
-            pd.compile_args = d.compile_args.clone();
-        }
-        if link_args || links {
-            pd.link_args = d.link_args.clone();
-        }
-        if includes {
-            pd.include_dirs = d.include_dirs.clone();
-        }
-        if sources {
-            pd.sources = d.sources.clone();
-        }
-        Ok(Object::Dependency(pd))
+        Ok(Object::Dependency(partial_dependency(d, &PartialDependency {
+            compile_args: VM::get_arg_bool(args, "compile_args", false),
+            link_args: VM::get_arg_bool(args, "link_args", false),
+            links: VM::get_arg_bool(args, "links", false),
+            includes: VM::get_arg_bool(args, "includes", false),
+            sources: VM::get_arg_bool(args, "sources", false),
+        })))
     } else {
         Err("Not a dependency".to_string())
     }
+}
+
+/// The parts that `partial_dependency()` keeps.
+struct PartialDependency {
+    compile_args: bool,
+    link_args: bool,
+    links: bool,
+    includes: bool,
+    sources: bool,
+}
+
+/// `dependency` without the parts that aren't asked for. It keeps its name, kind and version
+/// requirements, so that a generated pkg-config file still lists it.
+fn partial_dependency(dependency: &DependencyData, keep: &PartialDependency) -> DependencyData {
+    let mut partial = dependency.clone();
+    if !keep.compile_args {
+        partial.compile_args.clear();
+    }
+    if !keep.link_args {
+        partial.link_args.clear();
+    }
+    if !keep.links {
+        partial.link_with.clear();
+        partial.link_whole.clear();
+    }
+    // The directories of an external dependency come from its compile arguments.
+    if !(if dependency.is_internal { keep.includes } else { keep.compile_args }) {
+        partial.include_dirs.clear();
+    }
+    if !keep.sources {
+        partial.sources.clear();
+    }
+    for nested in &mut partial.dependencies {
+        if let Object::Dependency(nested) = nested {
+            *nested = partial_dependency(nested, keep);
+        }
+    }
+    partial
 }
 
 fn dep_include_type(_vm: &mut VM, _obj: &Object, _args: &[CallArg]) -> Result<Object, String> {

@@ -21,16 +21,6 @@ Next: 68
 - **Fix with:** reference-parity
 - **Effort:** M
 
-### GLU-61 · P2 · A partial dependency is left out of a generated pkg-config file
-
-- **Area:** meson
-- **Where:** `crates/meson/src/modules/pkgconfig.rs`, `crates/meson/src/builtins/methods.rs`
-- **Problem:** `dependency('vulkan').partial_dependency(includes: true)` no longer counts as a pkg-config dependency, so `libplacebo.pc` has no `Requires.private: vulkan`.
-- **Recommendation:** Keep the name and the pkg-config origin in the partial dependency, and list it as Meson does.
-- **Acceptance:** The `.pc` files of libplacebo match Meson 1.12.1, and the `pkgconfig-generate` fixture has a partial dependency.
-- **Fix with:** reference-parity
-- **Effort:** S
-
 ### GLU-65 · P2 · Linker argument checks use a GNU flag on macOS
 
 - **Area:** meson
