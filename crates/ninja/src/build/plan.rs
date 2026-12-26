@@ -6,6 +6,7 @@
 
 use crate::cli::Options;
 use crate::graph::State;
+use crate::manifest::canonical;
 use std::collections::HashSet;
 
 /// Pick which targets to build:
@@ -14,7 +15,7 @@ use std::collections::HashSet;
 ///   3. else every output node not consumed as input (the "root" set)
 pub fn resolve_targets(state: &State, opts: &Options) -> Vec<String> {
     if !opts.targets.is_empty() {
-        return opts.targets.clone();
+        return opts.targets.iter().cloned().map(canonical).collect();
     }
     if !state.defaults.is_empty() {
         return state.defaults.clone();

@@ -7,6 +7,8 @@
 //! The parser is intentionally tolerant: unknown statements at the top
 //! level are reported as errors with a line number.
 
+use state::depfile::canonical_path;
+use std::borrow::Cow;
 use crate::graph::{Edge, Rule, State, Subninja};
 use std::collections::HashMap;
 
@@ -125,7 +127,7 @@ fn parse_into(
             "default" => {
                 let mut targets = Vec::new();
                 while let Some(t) = p.next_path()? {
-                    targets.push(expand_simple(&t, &scope.bindings, None, None));
+                    targets.push(canonical(expand_simple(&t, &scope.bindings, None, None)));
                 }
                 p.expect_newline()?;
                 state.defaults.extend(targets);
@@ -445,9 +447,9 @@ impl<'a> Parser<'a> {
         };
         Ok(Some(Edge {
             rule: rule_key,
-            outputs: vec![out],
+            outputs: vec![canonical(out)],
             implicit_outputs: vec![],
-            inputs: vec![inp],
+            inputs: vec![canonical(inp)],
             implicit_inputs: vec![],
             order_only_inputs: vec![],
             validations: vec![],
@@ -651,11 +653,11 @@ impl<'a> Parser<'a> {
         let expand_all = |v: Vec<String>| {
             v.into_iter()
                 .map(|s| {
-                    if s.as_bytes().contains(&b'$') {
+                    canonical(if s.as_bytes().contains(&b'$') {
                         expand_simple(&s, &scope.bindings, Some(&bindings), None)
                     } else {
                         s
-                    }
+                    })
                 })
                 .collect()
         };
@@ -669,12 +671,12 @@ impl<'a> Parser<'a> {
             .cloned()
             .or_else(|| rule_obj.and_then(|r| r.bindings.get("dyndep").cloned()));
         let dyndep = dyndep_raw.map(|s| {
-            expand_simple(
+            canonical(expand_simple(
                 &s,
                 &scope.bindings,
                 Some(&bindings),
                 rule_obj.map(|r| &r.bindings),
-            )
+            ))
         });
         Ok(Edge {
             rule: rule_key,
@@ -689,6 +691,15 @@ impl<'a> Parser<'a> {
             subninja: scope.subninja,
         })
     }
+}
+
+/// The one spelling Ninja uses for a path: `./a`, `b/../a` and `a` are one file.
+pub(crate) fn canonical(path: String) -> String {
+    let resolved = match canonical_path(path.as_bytes().into()) {
+        Cow::Borrowed(_) => None,
+        Cow::Owned(resolved) => String::from_utf8(resolved).ok(),
+    };
+    resolved.unwrap_or(path)
 }
 
 /// Variable expansion. Supports `$var`, `${var}`, escapes `$$`, `$ `, `$:`,

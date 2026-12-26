@@ -72,11 +72,12 @@ fn run(opts: &cli::Options) -> Result<u8, String> {
     // then continues with the freshly loaded one. If the manifest is an
     // output of an edge, run just that edge; when it actually executed,
     // reparse and build against the new manifest.
-    if state.producers.contains_key(&opts.manifest_file) {
+    let manifest = manifest::canonical(opts.manifest_file.clone());
+    if state.producers.contains_key(&manifest) {
         let (code, work) = build::run_selection(
             &state,
             opts,
-            Some(std::slice::from_ref(&opts.manifest_file)),
+            Some(std::slice::from_ref(&manifest)),
             false,
         )?;
         if code != 0 {

@@ -15,7 +15,7 @@
 //! build.ninja, with the same escapes.
 
 use crate::graph::{Edge, State};
-use crate::manifest::{Parser, expand_simple};
+use crate::manifest::{Parser, canonical, expand_simple};
 use std::borrow::Cow;
 use std::collections::HashMap;
 
@@ -164,7 +164,7 @@ fn parse_build(parser: &mut Parser<'_>, bindings: &HashMap<String, String>) -> R
     let paths = |parser: &mut Parser<'_>| -> Result<Vec<String>, String> {
         let mut paths = Vec::new();
         while let Some(path) = parser.next_path()? {
-            paths.push(expand_simple(&path, bindings, None, None));
+            paths.push(canonical(expand_simple(&path, bindings, None, None)));
         }
         Ok(paths)
     };

@@ -767,3 +767,53 @@ build object: compile source || deps.dd
     assert_eq!(ran(&run(&dir, &[])).len(), 1);
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn every_spelling_of_a_path_is_the_same_file() {
+    let dir = scratch("path-spelling");
+    fs::create_dir(dir.join("sub")).unwrap();
+    fs::write(
+        dir.join("build.ninja"),
+        r"rule copy
+  command = cp $in $out
+rule read
+  command = cat header $in > $out
+rule check
+  command = cp source checked
+build header: copy source
+build explicit: read ./header
+build implicit: read extra | sub/../header
+build order: read extra || .//header |@ ./checked
+build checked: check source
+build ./last: copy explicit
+default ./last implicit order
+",
+    )
+    .unwrap();
+    fs::write(dir.join("extra"), "extra\n").unwrap();
+    for contents in ["one\n", "two\n"] {
+        std::thread::sleep(Duration::from_millis(20));
+        fs::write(dir.join("source"), contents).unwrap();
+        build(&dir, &["./last"]);
+        assert_eq!(fs::read_to_string(dir.join("last")).unwrap(), contents.repeat(2));
+        build(&dir, &[]);
+        assert_eq!(fs::read_to_string(dir.join("implicit")).unwrap(), format!("{contents}extra\n"));
+        assert_eq!(fs::read_to_string(dir.join("checked")).unwrap(), contents);
+        assert_eq!(ran(&run(&dir, &[])), Vec::<String>::new());
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_manifest_named_with_a_leading_dot_is_still_regenerated() {
+    let dir = scratch("manifest-spelling");
+    let manifest = "rule copy\n  command = cp $in $out\nbuild build.ninja: copy template\nbuild output: copy source\n";
+    fs::write(dir.join("build.ninja"), manifest).unwrap();
+    fs::write(dir.join("source"), "old\n").unwrap();
+    fs::write(dir.join("other"), "new\n").unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    fs::write(dir.join("template"), manifest.replace("copy source", "copy other")).unwrap();
+    build(&dir, &["-f", "./build.ninja"]);
+    assert_eq!(fs::read_to_string(dir.join("output")).unwrap(), "new\n");
+    fs::remove_dir_all(dir).unwrap();
+}

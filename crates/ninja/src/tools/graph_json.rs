@@ -17,10 +17,11 @@
 
 use crate::build::{edge_binding, is_generator};
 use crate::graph::{Edge, State};
+use crate::manifest::canonical;
 use std::collections::HashSet;
 
 pub(super) fn run(state: &State, args: &[String]) -> Result<u8, String> {
-    let targets: Vec<&String> = args.iter().filter(|s| !s.starts_with('-')).collect();
+    let targets: Vec<String> = args.iter().filter(|s| !s.starts_with('-')).cloned().map(canonical).collect();
 
     // Select edge indices to emit: all, or the transitive subtree of `targets`.
     let indices: Vec<usize> = if targets.is_empty() {
