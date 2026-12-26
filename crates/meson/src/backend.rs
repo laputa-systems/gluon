@@ -738,6 +738,10 @@ impl NinjaBackend {
             }
         }
 
+        if ct.build_always_stale {
+            order_only.push("PHONY".to_string());
+        }
+
         write!(
             out,
             "build {}: {} {}",
@@ -780,9 +784,6 @@ impl NinjaBackend {
         writeln!(out, "  DESC = Generating {}", ct.name).unwrap();
         if let Some(ref depfile) = ct.depfile {
             writeln!(out, "  DEPFILE = {}{}", target_dir, depfile).unwrap();
-        }
-        if ct.build_always_stale {
-            writeln!(out, "  restat = 0").unwrap();
         }
         writeln!(out).unwrap();
 

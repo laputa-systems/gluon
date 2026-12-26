@@ -1,4 +1,5 @@
-//! Edits to files that setup read regenerate the build once.
+//! Edits to files that setup read regenerate the build once, and commands that
+//! are always out of date run in every build.
 //! `tests/differential/regeneration.py` compares more edits with pinned Meson.
 
 use std::fs;
@@ -108,4 +109,30 @@ fn regeneration_keeps_the_environment_of_the_first_setup() {
     assert!(project.build());
     assert_eq!(project.built("build.ninja"), configured);
     assert!(!project.build());
+}
+
+#[test]
+fn always_stale_targets_run_in_every_build() {
+    let project = Project::new("always-stale", &[
+        ("meson.build", "project('m')
+tag = vcs_tag(command: ['cat', 'tag'], input: 'tag.in', output: 'tag.h')
+custom_target('copy', input: tag, output: 'copy', command: ['sh', '-c', 'cp \"$1\" \"$2\"; echo run >> copies', 'sh', '@INPUT@', '@OUTPUT@'], build_by_default: true)
+custom_target('always', output: 'always', command: ['sh', '-c', 'touch \"$1\"; echo run >> always-runs', 'sh', '@OUTPUT@'], build_always_stale: true, build_by_default: true)
+"),
+        ("tag.in", "tag @VCS_TAG@\n"),
+        ("tag", "first"),
+    ]);
+    project.setup(&[]);
+    project.build();
+    project.edit("tag", "second");
+    fs::remove_file(project.dir.join("build/copies")).unwrap();
+    project.build();
+    assert_eq!(project.built("copy"), "tag second\n");
+
+    // The tag is read again, but what uses it stays as it is.
+    project.edit("tag.in", "tag @VCS_TAG@\n");
+    project.build();
+    project.build();
+    assert_eq!(project.built("copies"), "run\n");
+    assert_eq!(project.built("always-runs"), "run\n".repeat(4));
 }
