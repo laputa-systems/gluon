@@ -137,6 +137,8 @@ pub struct VM {
     pub native_properties: HashMap<String, Object>,
     /// Options set explicitly on the command line, which outrank project defaults.
     pub cmdline_option_keys: HashSet<String>,
+    /// Options whose values come from variables like CFLAGS
+    pub env_option_keys: HashSet<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -367,7 +369,7 @@ pub struct CustomTarget {
     pub install_tag: Vec<Option<String>>,
     pub build_by_default: bool,
     pub build_always_stale: bool,
-    pub env: HashMap<String, String>,
+    pub env: EnvChanges,
     pub subdir: String,
     pub subproject: String,
 }
@@ -497,7 +499,7 @@ pub struct RunTarget {
     /// Empty for an alias of `depends`.
     pub command: Vec<String>,
     pub depends: Vec<Object>,
-    pub env: HashMap<String, String>,
+    pub env: EnvChanges,
     pub subdir: String,
     pub subproject: String,
 }
@@ -577,6 +579,7 @@ impl VM {
             caller_option_keys: HashSet::new(),
             native_properties: HashMap::new(),
             cmdline_option_keys: HashSet::new(),
+            env_option_keys: HashSet::new(),
         }
     }
 

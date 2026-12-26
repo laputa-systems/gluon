@@ -1,0 +1,2 @@
+-Dc_args=['-DFIRST=f(1,2)', '-DSECOND="a b"']
+-Dc_link_args=

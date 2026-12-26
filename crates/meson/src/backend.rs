@@ -773,9 +773,7 @@ impl NinjaBackend {
             write!(out, " | {}", escape_build_paths(&order_only)).unwrap();
         }
         writeln!(out).unwrap();
-        let mut env_keys: Vec<&String> = ct.env.keys().collect();
-        env_keys.sort();
-        let wrapped = !env_keys.is_empty() || ct.capture || ct.feed;
+        let wrapped = !ct.env.is_empty() || ct.capture || ct.feed;
         let mut argv: Vec<String> = Vec::new();
         if wrapped {
             argv.extend(self.meson_command.iter().cloned());
@@ -792,9 +790,7 @@ impl NinjaBackend {
                     .ok_or_else(|| format!("custom target {} feeds input but has none", ct.name))?;
                 argv.extend(["--feed".to_string(), input.clone()]);
             }
-            for k in env_keys {
-                argv.extend(["--env".to_string(), format!("{}={}", k, ct.env[k])]);
-            }
+            argv.extend(crate::internal::exe_env_args(&ct.env));
             argv.push("--".to_string());
         }
         argv.extend(command_parts.iter().cloned());
@@ -957,11 +953,10 @@ impl NinjaBackend {
                 writeln!(out).unwrap();
                 continue;
             }
-            let mut env: Vec<_> = target.env.iter().map(|(key, value)| format!("{key}={value}")).collect();
-            env.sort();
-            for (key, value) in crate::install::script_environment(&self.source_root, &self.build_root) {
-                env.push(format!("{key}={value}"));
-            }
+            let mut env: Vec<_> = crate::install::script_environment(&self.source_root, &self.build_root)
+                .into_iter()
+                .map(|(key, value)| format!("{key}={value}"))
+                .collect();
             env.push(format!("MESON_SUBDIR={}", target.subdir));
             let command = CustomTarget {
                 name: target.name.clone(),
@@ -980,7 +975,7 @@ impl NinjaBackend {
                 install_tag: Vec::new(),
                 build_by_default: false,
                 build_always_stale: false,
-                env: HashMap::new(),
+                env: target.env.clone(),
                 subdir: target.subdir.clone(),
                 subproject: target.subproject.clone(),
             };
@@ -2007,7 +2002,7 @@ fn shared_libraries<'a>(build_data: &'a BuildData, target: &'a BuildTarget) -> V
     found
 }
 
-fn group_libraries(args: Vec<String>) -> Vec<String> {
+pub(crate) fn group_libraries(args: Vec<String>) -> Vec<String> {
     if cfg!(target_os = "macos") {
         return args;
     }
@@ -2113,7 +2108,7 @@ fn option_bool(options: &HashMap<String, Object>, key: &str, default: bool) -> b
     }
 }
 
-fn option_string_array(options: &HashMap<String, Object>, key: &str) -> Vec<String> {
+pub(crate) fn option_string_array(options: &HashMap<String, Object>, key: &str) -> Vec<String> {
     match options.get(key) {
         Some(Object::Array(items)) => items
             .iter()
@@ -2337,7 +2332,7 @@ mod assertion_tests {
             capture: false, feed: false, install: true,
             install_dir: vec!["share/two".into()], install_mode: None, install_tag: vec![], subproject: String::new(),
             build_by_default: true, build_always_stale: false,
-            env: HashMap::new(), subdir: String::new(),
+            env: Vec::new(), subdir: String::new(),
         };
         let plan = crate::install::InstallPlan {
             source_root: "/source".into(), prefix: "/prefix".into(),
@@ -2362,6 +2357,8 @@ mod assertion_tests {
             id: "clang".into(), language: "cpp".into(), version: "23".into(),
             cmd: vec![], linker_id: String::new(), full_version: String::new(),
             defines: HashMap::new(), cpp_stdlib: Some("stdc++".into()),
+            external_args: Vec::new(),
+            external_link_args: Vec::new(),
         };
         assert_eq!(assertion_arg("c", false, Some(&compiler)), None);
         assert_eq!(assertion_arg("cpp", false, Some(&compiler)), Some("-D_GLIBCXX_ASSERTIONS=1"));

@@ -1,5 +1,14 @@
 Prefix: GLU
-Next: 68
+Next: 72
+
+### GLU-54 · P2 · edges do not wait for what a dyndep file written in the same build adds
+
+- **Area:** Ninja dyndep
+- **Where:** crates/ninja/src/build/runner.rs (`schedule`, `merge_dyndep`)
+- **Problem:** Generate `y` and the dyndep file `dd` in one build, where `dd` says that `a` reads `y`. Ninja 1.13.2 builds `dd`, `y`, then `a`. Gluon with `-j1` runs `a` before `y`, and a clean build fails because `y` is missing. After an edit that rewrites both, `a` keeps the old `y` until the next build. An output that `dd` adds has the same problem for readers that only name it in a depfile.
+- **Recommendation:** When a dyndep file is loaded, add its inputs and outputs to the scheduler's ordering and check the readers of its new outputs again, as `Plan::DyndepsLoaded` does.
+- **Fix with:** reference-parity
+- **Effort:** M
 
 ### GLU-58 · P2 · No check in this repository builds real projects
 
@@ -11,16 +20,6 @@ Next: 68
 - **Fix with:** reference-parity
 - **Effort:** M
 
-### GLU-65 · P2 · Linker argument checks use a GNU flag on macOS
-
-- **Area:** meson
-- **Where:** `crates/meson/src/compilers.rs` (`has_link_argument`, `has_multi_link_arguments`)
-- **Problem:** The checks add `-Wl,--fatal-warnings`, which Apple's linker does not know, so on macOS every check should answer no. This is read from the code and was not run on macOS. Meson uses `-Wl,-fatal_warnings` there, and does not add `-Werror`.
-- **Recommendation:** Use the flag of the detected linker, as `fatal_warnings()` in `mesonbuild/linkers/linkers.py` does.
-- **Acceptance:** The `compiler-checks` fixture compares link argument checks, on Linux and on macOS.
-- **Fix with:** reference-parity
-- **Effort:** S
-
 ### GLU-66 · P2 · The gettext targets for translators make nothing that runs
 
 - **Area:** meson
@@ -31,14 +30,25 @@ Next: 68
 - **Fix with:** reference-parity
 - **Effort:** M
 
-### GLU-54 · P2 · edges do not wait for what a dyndep file written in the same build adds
+### GLU-68 · P2 · CC_LD and CXX_LD are ignored
 
-- **Area:** Ninja dyndep
-- **Where:** crates/ninja/src/build/runner.rs (`schedule`, `merge_dyndep`)
-- **Problem:** Generate `y` and the dyndep file `dd` in one build, where `dd` says that `a` reads `y`. Ninja 1.13.2 builds `dd`, `y`, then `a`. Gluon with `-j1` runs `a` before `y`, and a clean build fails because `y` is missing. After an edit that rewrites both, `a` keeps the old `y` until the next build. An output that `dd` adds has the same problem for readers that only name it in a depfile.
-- **Recommendation:** When a dyndep file is loaded, add its inputs and outputs to the scheduler's ordering and check the readers of its new outputs again, as `Plan::DyndepsLoaded` does.
+- **Area:** meson
+- **Where:** `crates/meson/src/compilers.rs` (`detect_linker`, `set_external_args`), `crates/meson/src/backend.rs`
+- **Problem:** `CC_LD=gold meson setup` makes Meson add `-fuse-ld=gold` to every link and to the checks that link. gluon links with the default linker and says nothing. The `c_ld` entry of a machine file is ignored too.
+- **Recommendation:** Read the variables and the machine file entry as `detect_c_or_cpp_compiler` and `use_linker_args` do, and find out `get_linker_id()` with the chosen linker.
+- **Acceptance:** A differential fixture with `CC_LD` gives the same link arguments, `get_linker_id()` and link argument checks.
 - **Fix with:** reference-parity
-- **Effort:** M
+- **Effort:** S
+
+### GLU-69 · P2 · cpp_debugstl is ignored
+
+- **Area:** meson
+- **Where:** `crates/meson/src/backend.rs`, `crates/meson/src/builtins/methods.rs` (`language_option_args`)
+- **Problem:** `-Dcpp_debugstl=true` makes Meson compile and check C++ with `-D_GLIBCXX_DEBUG=1`. gluon takes the option and does nothing.
+- **Recommendation:** Add the define next to `-fno-rtti`, for targets and for checks.
+- **Acceptance:** The `cpp-builtin-options` fixture compares the arguments with the option set.
+- **Fix with:** reference-parity
+- **Effort:** S
 
 ### GLU-19 · P3 · shared libraries have no symbol-extractor edge
 
@@ -158,5 +168,25 @@ Next: 68
 - **Problem:** `custom_target(output: 'a b')` writes `build a b:`, and everything that uses it writes `a b` too. The build works only because both sides are wrong in the same way, and `ninja 'a b'` fails.
 - **Recommendation:** Escape every path on a build line with `escape_build_path`, at the places that write generated names together.
 - **Acceptance:** A differential fixture builds such a file by name and uses it as an input, in `depends:` and in an install.
+- **Fix with:** reference-parity
+- **Effort:** S
+
+### GLU-70 · P3 · System include directories are searched as ordinary ones
+
+- **Area:** meson
+- **Where:** `crates/meson/src/backend.rs`, `crates/meson/src/builtins/methods.rs` (`dependency_include_args`)
+- **Problem:** `include_directories(is_system: true)` and `include_type: 'system'` give `-isystem` in Meson. gluon writes `-I`, so warnings in those headers show up, `-Werror` fails on them, and they come before other directories.
+- **Recommendation:** Write `-isystem` for them, and leave out the compiler's default directories as `CLikeCompilerArgs.to_native` does.
+- **Acceptance:** A differential fixture with a warning in a system header builds with `werror=true`.
+- **Fix with:** reference-parity
+- **Effort:** S
+
+### GLU-71 · P3 · A newline in the argument of a command breaks build.ninja
+
+- **Area:** meson
+- **Where:** `crates/meson/src/backend.rs` (`write_custom_target`, `ninja_command`)
+- **Problem:** An argument of a custom target that holds a newline is written into `COMMAND =` as it is. The command is cut there and the build fails. Meson runs such a command through its wrapper.
+- **Recommendation:** Keep the arguments in a file that `--internal exe` reads.
+- **Acceptance:** A differential fixture runs a command with a newline in an argument.
 - **Fix with:** reference-parity
 - **Effort:** S

@@ -95,7 +95,7 @@ fn rust_bindgen(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, 
         subproject: vm.subproject_name.clone(),
         build_by_default: true,
         build_always_stale: false,
-        env: std::collections::HashMap::new(),
+        env: Vec::new(),
         subdir: vm.current_subdir.clone(),
     });
 

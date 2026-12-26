@@ -451,19 +451,21 @@ fn builtin_project(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
             } else {
                 key
             };
-            let obj = if crate::options::builtin_option_key(&key).is_some() {
-                crate::options::parse_builtin_option_value(&key, val)
-            } else {
-                crate::options::parse_option_value(val)
-            };
+            let obj = crate::options::parse_named_option_value(&key, val);
             if vm.caller_option_keys.contains(&key) || vm.cmdline_option_keys.contains(&key) {
                 // Command line and caller subproject() default_options take priority
                 vm.options.entry(key).or_insert(obj);
             } else {
                 // Override option file defaults and inherited parent values
+                vm.env_option_keys.remove(&key);
                 vm.options.insert(key, obj);
             }
         }
+    }
+
+    if !vm.is_subproject {
+        crate::compilers::link_with_env_compile_args(vm);
+        crate::compilers::update_external_args(vm);
     }
 
     // Apply type coercion and deprecated option value remapping
@@ -2322,7 +2324,7 @@ fn builtin_custom_target(vm: &mut VM, args: &[CallArg]) -> Result<Object, String
             ct_depends.push(dep);
         }
     }
-    let ct_env = custom_target_env(args);
+    let ct_env = env_argument(args)?;
 
     let id = format!("custom_target:{}@{}", name, vm.current_subdir);
     let subdir = vm.current_subdir.clone();
@@ -2359,15 +2361,9 @@ fn builtin_custom_target(vm: &mut VM, args: &[CallArg]) -> Result<Object, String
     }))
 }
 
-fn custom_target_env(args: &[CallArg]) -> HashMap<String, String> {
-    match VM::get_arg_value(args, "env") {
-        Some(Object::Environment(e)) => e.to_map(),
-        Some(Object::Dict(d)) => d
-            .iter()
-            .map(|(k, v)| (k.clone(), v.to_string_value()))
-            .collect(),
-        _ => HashMap::new(),
-    }
+/// What the `env` keyword argument changes in the environment of a command.
+fn env_argument(args: &[CallArg]) -> Result<EnvChanges, String> {
+    VM::get_arg_value(args, "env").map_or(Ok(Vec::new()), |env| env_changes(env, "set", ":"))
 }
 
 fn builtin_run_target(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
@@ -2394,7 +2390,7 @@ fn builtin_run_target(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
     if let Some(value) = VM::get_arg_value(args, "depends") {
         push_custom_target_depends(value, &mut depends);
     }
-    let env = custom_target_env(args);
+    let env = env_argument(args)?;
     Ok(record_run_target(vm, name, command, depends, env))
 }
 
@@ -2410,7 +2406,7 @@ fn builtin_alias_target(vm: &mut VM, args: &[CallArg]) -> Result<Object, String>
     for target in targets {
         push_custom_target_depends(target, &mut depends);
     }
-    Ok(record_run_target(vm, name.clone(), Vec::new(), depends, HashMap::new()))
+    Ok(record_run_target(vm, name.clone(), Vec::new(), depends, Vec::new()))
 }
 
 /// Record a target that only runs by name, and return what other targets depend on.
@@ -2419,7 +2415,7 @@ pub(crate) fn record_run_target(
     name: String,
     command: Vec<String>,
     depends: Vec<Object>,
-    env: HashMap<String, String>,
+    env: EnvChanges,
 ) -> Object {
     let target = RunTarget {
         name: name.clone(),
@@ -3082,7 +3078,7 @@ fn builtin_vcs_tag(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
         subproject: vm.subproject_name.clone(),
         build_by_default: true,
         build_always_stale: true,
-        env: HashMap::new(),
+        env: Vec::new(),
         subdir: subdir.clone(),
     });
 
@@ -3927,6 +3923,14 @@ fn builtin_subproject(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
                 new_options.insert(k.clone(), v.clone());
             }
         }
+        // CFLAGS and c_args, and those of the other languages, hold for the whole build.
+        for language in ["c", "cpp", "objc", "objcpp", "rust"] {
+            for key in [format!("{language}_args"), format!("{language}_link_args")] {
+                if let Some(value) = vm.options.get(&key) {
+                    new_options.insert(key, value.clone());
+                }
+            }
+        }
         // Keep prefixed options destined for deeper subprojects
         let prefix_check = format!("{}:", name);
         for (k, v) in &vm.options {
@@ -4191,17 +4195,17 @@ fn builtin_run_command(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> 
         cmd_parts.insert(0, "python3".to_string());
     }
 
-    let env_data = if let Some(Object::Environment(e)) = VM::get_arg_value(args, "env") {
-        e.to_map()
-    } else {
-        HashMap::new()
-    };
+    let mut env: crate::mtest::plan::Environment = std::env::vars_os().collect();
+    for (name, value) in crate::install::script_environment(&vm.source_root, &vm.build_root) {
+        env.insert(name.into(), value.into());
+    }
+    env.insert("MESON_SUBDIR".into(), vm.current_subdir.clone().into());
+    let env = crate::mtest::plan::changed(&env, &env_argument(args)?);
 
     let result = Command::new(&cmd_parts[0])
         .args(&cmd_parts[1..])
-        .envs(crate::install::script_environment(&vm.source_root, &vm.build_root))
-        .env("MESON_SUBDIR", &vm.current_subdir)
-        .envs(&env_data)
+        .env_clear()
+        .envs(env)
         .current_dir(&source_dir)
         .output();
 
@@ -4226,6 +4230,7 @@ fn builtin_run_command(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> 
             }
 
             Ok(Object::RunResult(RunResultData {
+                compiled: true,
                 returncode,
                 stdout,
                 stderr,
@@ -4236,6 +4241,7 @@ fn builtin_run_command(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> 
                 return Err(format!("Failed to execute '{}': {}", cmd_parts[0], e));
             }
             Ok(Object::RunResult(RunResultData {
+                compiled: true,
                 returncode: -1,
                 stdout: String::new(),
                 stderr: e.to_string(),

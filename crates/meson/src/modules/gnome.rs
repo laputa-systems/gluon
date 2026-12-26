@@ -113,7 +113,7 @@ fn gnome_compile_resources(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Resu
         subproject: vm.subproject_name.clone(),
         build_by_default: true,
         build_always_stale: false,
-        env: std::collections::HashMap::new(),
+        env: Vec::new(),
         subdir: vm.current_subdir.clone(),
     });
 
@@ -177,7 +177,7 @@ fn gnome_generate_gir(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Ob
         subproject: vm.subproject_name.clone(),
         build_by_default: true,
         build_always_stale: false,
-        env: std::collections::HashMap::new(),
+        env: Vec::new(),
         subdir: vm.current_subdir.clone(),
     });
 
@@ -214,7 +214,7 @@ fn gnome_compile_schemas(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result
         subproject: vm.subproject_name.clone(),
         build_by_default,
         build_always_stale: false,
-        env: std::collections::HashMap::new(),
+        env: Vec::new(),
         subdir: vm.current_subdir.clone(),
     });
 
@@ -286,7 +286,7 @@ fn gnome_gdbus_codegen(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<O
         subproject: vm.subproject_name.clone(),
         build_by_default: true,
         build_always_stale: false,
-        env: std::collections::HashMap::new(),
+        env: Vec::new(),
         subdir: vm.current_subdir.clone(),
     });
 
@@ -343,7 +343,7 @@ fn gnome_mkenums(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object,
         subproject: vm.subproject_name.clone(),
         build_by_default: true,
         build_always_stale: false,
-        env: std::collections::HashMap::new(),
+        env: Vec::new(),
         subdir: vm.current_subdir.clone(),
     });
 
@@ -396,7 +396,7 @@ fn gnome_mkenums_simple(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<
         subproject: vm.subproject_name.clone(),
         build_by_default: true,
         build_always_stale: false,
-        env: std::collections::HashMap::new(),
+        env: Vec::new(),
         subdir: vm.current_subdir.clone(),
     });
 
@@ -447,7 +447,7 @@ fn gnome_generate_vapi(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<O
         subproject: vm.subproject_name.clone(),
         build_by_default: true,
         build_always_stale: false,
-        env: std::collections::HashMap::new(),
+        env: Vec::new(),
         subdir: vm.current_subdir.clone(),
     });
 
@@ -504,7 +504,7 @@ fn gnome_yelp(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, St
         subproject: vm.subproject_name.clone(),
         build_by_default: true,
         build_always_stale: false,
-        env: std::collections::HashMap::new(),
+        env: Vec::new(),
         subdir: vm.current_subdir.clone(),
     });
 

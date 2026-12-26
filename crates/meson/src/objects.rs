@@ -309,6 +309,10 @@ pub struct CompilerData {
     pub full_version: String,
     pub defines: HashMap<String, String>,
     pub cpp_stdlib: Option<String>,
+    /// CFLAGS and `c_args`, or those of another language
+    pub external_args: Vec<String>,
+    /// LDFLAGS and `c_link_args`, or those of another language
+    pub external_link_args: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -348,38 +352,6 @@ impl EnvData {
         Self {
             values: Rc::new(RefCell::new(Vec::new())),
         }
-    }
-
-    pub fn to_map(&self) -> HashMap<String, String> {
-        let mut map = HashMap::new();
-        let values = self.values.borrow();
-        for (k, op) in values.iter() {
-            match op {
-                EnvOp::Set(v) => {
-                    map.insert(k.clone(), v.clone());
-                }
-                EnvOp::Prepend(v, sep) => {
-                    let existing = map.get(k).cloned().unwrap_or_default();
-                    if existing.is_empty() {
-                        map.insert(k.clone(), v.clone());
-                    } else {
-                        map.insert(k.clone(), format!("{}{}{}", v, sep, existing));
-                    }
-                }
-                EnvOp::Append(v, sep) => {
-                    let existing = map.get(k).cloned().unwrap_or_default();
-                    if existing.is_empty() {
-                        map.insert(k.clone(), v.clone());
-                    } else {
-                        map.insert(k.clone(), format!("{}{}{}", existing, sep, v));
-                    }
-                }
-                EnvOp::Unset => {
-                    map.remove(k);
-                }
-            }
-        }
-        map
     }
 }
 
@@ -421,6 +393,7 @@ pub struct GeneratedListData {
 
 #[derive(Debug, Clone)]
 pub struct RunResultData {
+    pub compiled: bool,
     pub returncode: i64,
     pub stdout: String,
     pub stderr: String,

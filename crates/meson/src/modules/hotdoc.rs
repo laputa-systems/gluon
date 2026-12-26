@@ -95,7 +95,7 @@ fn hotdoc_generate_doc(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<O
         subproject: vm.subproject_name.clone(),
         build_by_default,
         build_always_stale: false,
-        env: std::collections::HashMap::new(),
+        env: Vec::new(),
         subdir: vm.current_subdir.clone(),
     });
 

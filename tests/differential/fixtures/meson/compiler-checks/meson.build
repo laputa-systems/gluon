@@ -47,6 +47,28 @@ foreach language : ['c', 'cpp']
     'standard_left_out': compiler.compute_int('__STRICT_ANSI__ + 0', no_builtin_args: true),
     'other_language_c': compiler.has_argument('-Wzero-as-null-pointer-constant'),
     'other_language_cpp': compiler.has_argument('-Wstrict-prototypes'),
+    'other_language_rtti': compiler.has_argument('-fno-rtti'),
+    'warning_in_args': compiler.compiles('int main(void) { int unused; return 0; }', args: '-Werror=unused-variable'),
+    'warning_in_dependency': compiler.compiles(
+      'int main(void) { int unused; return 0; }', dependencies: declare_dependency(compile_args: ['-Wall', '-Werror'])),
+    'taken_back': compiler.get_define('FROM_DEPENDENCY', args: '-DFROM_DEPENDENCY=6', dependencies: headers),
+    'optimized': compiler.has_define('__OPTIMIZE__', args: '-O2'),
+    'not_optimized': compiler.has_define('__OPTIMIZE__'),
+    'strings_together': compiler.get_define('STRINGS', prefix: '#define STRINGS "a" "b"'),
+    'strings_adjacent': compiler.get_define('STRINGS', prefix: '#define STRINGS "a""b"'),
+    'defined_empty': compiler.has_define('EMPTY', prefix: '#define EMPTY'),
+    'file': compiler.compiles(files('sources/uses_neighbour.c')),
+    'file_links': compiler.links(files('sources/uses_neighbour.c')),
+    'large_files': compiler.get_define('_FILE_OFFSET_BITS'),
+    'implicit_function': compiler.compiles('int main(void) { return undeclared(); }'),
+    'attributes': compiler.get_supported_function_attributes('noreturn', 'counted_by', ['ifunc', 'section'], 'dllexport', 'optimize'),
+    'attribute_in_cpp': compiler.has_function_attribute('alias'),
+    'underscore_prefix': compiler.symbols_have_underscore_prefix(),
+    'link_argument': compiler.has_link_argument('-lm'),
+    'link_argument_unknown': compiler.has_link_argument('-Wl,--no-such-argument'),
+    'link_argument_warning': compiler.has_link_argument('-Wl,-z,no-such-keyword'),
+    'link_arguments': compiler.has_multi_link_arguments('-L/no/such/directory', '-lm'),
+    'link_supported': compiler.get_supported_link_arguments('-Wl,--as-needed', '-Wl,-dead_strip', '-lno-such-library'),
     'supported': compiler.get_supported_arguments('-Wall', '-Wno-such-warning', '-Wjump-misses-init'),
   }
   foreach name, answer : found
@@ -54,6 +76,11 @@ foreach language : ['c', 'cpp']
   endforeach
   ran = compiler.run(local + '\n#include <stdio.h>\nint main(void) { printf("%d", LOCAL); return 3; }', dependencies: nested)
   answers += '@0@ run: @1@ @2@ @3@'.format(language, ran.compiled(), ran.returncode(), ran.stdout())
+  broken = compiler.run('no code')
+  answers += '@0@ run without a program: @1@ @2@ @3@'.format(language, broken.compiled(), broken.returncode(), broken.stdout())
 endforeach
+
+# A define can't be looked up when the code in front of it doesn't work.
+answers += 'broken define: @0@'.format(subproject('broken-define', required: false).found())
 
 configure_file(output: 'answers.txt', command: [find_program('printf'), '%s\n', answers], capture: true, install: true, install_dir: 'share')

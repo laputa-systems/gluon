@@ -164,6 +164,63 @@ pub fn parse_builtin_option_value(key: &str, value: &str) -> Object {
     }
 }
 
+/// The value of an option on the command line or in `default_options:`
+pub fn parse_named_option_value(key: &str, value: &str) -> Object {
+    if is_language_args_option(key) {
+        parse_language_args(value)
+    } else if builtin_option_key(key).is_some() {
+        parse_builtin_option_value(key, value)
+    } else {
+        parse_option_value(value)
+    }
+}
+
+/// The value of an option in a machine file
+pub fn parse_machine_option_value(key: &str, value: &str) -> Object {
+    if is_language_args_option(key) { parse_language_args(value) } else { parse_option_value(value) }
+}
+
+/// Whether the option holds compiler or linker arguments, like `c_args` and `cpp_link_args`
+fn is_language_args_option(key: &str) -> bool {
+    let language = key.strip_suffix("_args").map(|name| name.strip_suffix("_link").unwrap_or(name));
+    matches!(language, Some("c" | "cpp" | "objc" | "objcpp" | "rust"))
+}
+
+/// Compiler or linker arguments: an array as in `meson.build`, or words as on a command line.
+fn parse_language_args(value: &str) -> Object {
+    let args = parse_string_array(value).unwrap_or_else(|| split_shell_args(value));
+    Object::Array(args.into_iter().map(Object::String).collect())
+}
+
+/// The strings of an array like `['-DA="x"', "-DB"]`, or None if the text is something else.
+fn parse_string_array(text: &str) -> Option<Vec<String>> {
+    let mut rest = text.trim().strip_prefix('[')?.trim_start();
+    let mut items = Vec::new();
+    while !rest.starts_with(']') {
+        let quote = rest.chars().next().filter(|quote| matches!(quote, '\'' | '"'))?;
+        let mut item = String::new();
+        let mut chars = rest[1..].char_indices();
+        let end = loop {
+            match chars.next()? {
+                (index, c) if c == quote => break index,
+                (_, '\\') => match chars.next()?.1 {
+                    c @ ('\\' | '\'' | '"') => item.push(c),
+                    c => item.extend(['\\', c]),
+                },
+                (_, c) => item.push(c),
+            }
+        };
+        items.push(item);
+        rest = rest[1 + end + 1..].trim_start();
+        match rest.strip_prefix(',') {
+            Some(after) => rest = after.trim_start(),
+            None if rest.starts_with(']') => {}
+            None => return None,
+        }
+    }
+    (rest == "]").then_some(items)
+}
+
 pub fn buildtype_dependents(buildtype: &str) -> Option<(&'static str, bool)> {
     match buildtype {
         "plain" => Some(("plain", false)),
@@ -792,6 +849,20 @@ mod tests {
         );
         assert_eq!(split_shell_args("  "), Vec::<String>::new());
         assert_eq!(split_shell_args("''"), vec![""]);
+    }
+
+    #[test]
+    fn language_args_are_words_or_an_array() {
+        let args = |value: &str| match parse_named_option_value("c_link_args", value) {
+            Object::Array(items) => items.iter().map(Object::to_string_value).collect::<Vec<_>>(),
+            other => panic!("not an array: {other:?}"),
+        };
+        assert_eq!(args("-DX=1 -DY='a b'"), ["-DX=1", "-DY=a b"]);
+        assert_eq!(args(r#"['-DF=f(1,2)', "-DG='x'", '-DH=\'y\'',]"#), ["-DF=f(1,2)", "-DG='x'", "-DH='y'"]);
+        assert_eq!(args("-DX=1,-DY"), ["-DX=1,-DY"]);
+        assert!(args("").is_empty());
+        assert!(args("[]").is_empty());
+        assert!(matches!(parse_named_option_value("other_args", "a b"), Object::String(_)));
     }
 
     #[test]
