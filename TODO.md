@@ -1,16 +1,6 @@
 Prefix: GLU
 Next: 68
 
-### GLU-59 · P1 · i18n.gettext() ignores the LINGUAS file
-
-- **Area:** meson
-- **Where:** `crates/meson/src/modules/i18n.rs` (`i18n_gettext`)
-- **Problem:** Without `languages:`, Meson reads the languages from the LINGUAS file beside the `.po` files. gluon makes no translation and reports nothing, so Linux-PAM 1.7.3, xkeyboard-config 2.41 and fontconfig 2.15.0 install without any. `msgfmt_args`, the `localedir` option and the returned targets are missing too.
-- **Recommendation:** Follow `gettext()` in `mesonbuild/modules/i18n.py`, including the `pot` and `update-po` targets and the warning when `msgfmt` is not found.
-- **Acceptance:** The three projects install the same files as with Meson 1.12.1, and a differential fixture covers LINGUAS and `languages:`.
-- **Fix with:** reference-parity
-- **Effort:** S
-
 ### GLU-62 · P1 · add_languages() does not write the language's compile rule
 
 - **Area:** meson
