@@ -127,6 +127,53 @@ fn recorded_header_changes_rebuild_the_output() {
 }
 
 #[test]
+fn gcc_depfile_preserves_utf8_and_escaped_hash_headers() {
+    let dir = scratch("depfile-utf8-hash");
+    fs::write(
+        dir.join("build.ninja"),
+        "rule compile\n  command = cc -MMD -MF app.d app.c -o app\n  depfile = app.d\n  deps = gcc\nbuild app: compile app.c\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("app.c"),
+        "#include \"café.h\"\n#include \"name#part.h\"\nint main(void) { return A + B; }\n",
+    )
+    .unwrap();
+    write_source(&dir.join("café.h"), "#define A 1\n", 1_700_000_000);
+    write_source(&dir.join("name#part.h"), "#define B 2\n", 1_700_000_000);
+    build(&dir, &[]);
+    assert_eq!(Command::new(dir.join("app")).status().unwrap().code(), Some(3));
+    let idle = run(&dir, &[]);
+    assert!(idle.status.success(), "{idle:?}");
+    assert_eq!(idle.stdout, b"ninja: no work to do.\n");
+
+    for (header, definition, expected) in [
+        ("café.h", "#define A 4\n", 6),
+        ("name#part.h", "#define B 5\n", 9),
+    ] {
+        let newer = fs::metadata(dir.join("app"))
+            .unwrap()
+            .modified()
+            .unwrap()
+            + Duration::from_millis(2);
+        fs::write(dir.join(header), definition).unwrap();
+        File::open(dir.join(header))
+            .unwrap()
+            .set_times(FileTimes::new().set_modified(newer))
+            .unwrap();
+        if let Ok(delay) = newer.duration_since(SystemTime::now()) {
+            std::thread::sleep(delay + Duration::from_millis(2));
+        }
+        build(&dir, &[]);
+        assert_eq!(Command::new(dir.join("app")).status().unwrap().code(), Some(expected));
+        let idle = run(&dir, &[]);
+        assert!(idle.status.success(), "{idle:?}");
+        assert_eq!(idle.stdout, b"ninja: no work to do.\n");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn missing_dependency_record_rebuilds_the_output() {
     for missing in ["absent", "truncated", "other-output"] {
         let dir = scratch("missing-dependency-record");
@@ -192,7 +239,19 @@ fn gcc_depfile_the_command_never_writes_stays_idle() {
     let idle = run(&dir, &[]);
     assert!(idle.status.success(), "{idle:?}");
     assert_eq!(idle.stdout, b"ninja: no work to do.\n");
+    // The build and immediate write can land on the same filesystem clock tick.
+    // Explicitly establish a newer input rather than requiring elapsed wall time.
+    let output_time = fs::metadata(dir.join("output")).unwrap().modified().unwrap();
+    let newer = output_time + Duration::from_millis(2);
     fs::write(dir.join("input"), "changed").unwrap();
+    File::open(dir.join("input"))
+        .unwrap()
+        .set_times(FileTimes::new().set_modified(newer))
+        .unwrap();
+    assert!(fs::metadata(dir.join("input")).unwrap().modified().unwrap() > output_time);
+    if let Ok(delay) = newer.duration_since(SystemTime::now()) {
+        std::thread::sleep(delay + Duration::from_millis(2));
+    }
     let rebuilt = run(&dir, &[]);
     assert!(rebuilt.status.success(), "{rebuilt:?}");
     assert_ne!(rebuilt.stdout, b"ninja: no work to do.\n");

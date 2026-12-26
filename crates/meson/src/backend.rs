@@ -97,7 +97,7 @@ impl NinjaBackend {
             self.write_custom_target(&mut out, ct)?;
         }
 
-        self.write_configure_file_regeneration(&mut out, build_data);
+        self.write_regeneration(&mut out, build_data);
 
         // Aliases
         self.write_aliases(&mut out, build_data)?;
@@ -873,8 +873,10 @@ impl NinjaBackend {
         order_only
     }
 
-    fn write_configure_file_regeneration(&self, out: &mut String, build_data: &BuildData) {
-        let mut inputs = Vec::new();
+    fn write_regeneration(&self, out: &mut String, build_data: &BuildData) {
+        let definitions = build_data.definition_files.iter()
+            .map(|path| self.build_relative(path)).collect::<Vec<_>>();
+        let mut inputs = definitions.clone();
         for cf in &build_data.configure_files {
             if cf.command.is_empty() {
                 continue;
@@ -893,10 +895,16 @@ impl NinjaBackend {
             }
         }
         if !inputs.is_empty() {
-            let inputs = inputs.iter().map(|path| {
-                path.replace('$', "$$").replace(' ', "$ ").replace(':', "$:")
-            }).collect::<Vec<_>>().join(" ");
+            let escape = |path: &String| path.replace('$', "$$").replace(' ', "$ ").replace(':', "$:");
+            let inputs = inputs.iter().map(escape).collect::<Vec<_>>().join(" ");
             writeln!(out, "build build.ninja: REGENERATE_BUILD {}", inputs).unwrap();
+            writeln!(out).unwrap();
+            // A changed parent definition may remove a child definition or its
+            // options; allow the regeneration command to decide whether the
+            // missing file is still required instead of Ninja refusing first.
+            for path in &definitions {
+                writeln!(out, "build {}: phony", escape(path)).unwrap();
+            }
             writeln!(out).unwrap();
         }
     }

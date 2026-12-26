@@ -429,15 +429,20 @@ fn builtin_project(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
     // These use or_insert internally, so they set defaults without overriding CLI values.
     let opts_file = format!("{}/meson.options", vm.source_root);
     let opts_file2 = format!("{}/meson_options.txt", vm.source_root);
-    let opts_source = if Path::new(&opts_file).exists() {
-        std::fs::read_to_string(&opts_file).ok()
+    let opts_path = if Path::new(&opts_file).exists() {
+        Some(opts_file)
     } else if Path::new(&opts_file2).exists() {
-        std::fs::read_to_string(&opts_file2).ok()
+        Some(opts_file2)
     } else {
         None
     };
+    let opts_source = opts_path.and_then(|path| {
+        let src = std::fs::read_to_string(&path).ok()?;
+        vm.build_data.record_definition_file(path);
+        Some(src)
+    });
     if let Some(ref src) = opts_source {
-        crate::options::parse_options_file(&src, &mut vm.options);
+        crate::options::parse_options_file(src, &mut vm.options);
     }
 
     // Apply default_options AFTER loading option files.
@@ -3493,6 +3498,7 @@ fn builtin_subdir(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
     let subdir_build = format!("{}/{}/meson.build", vm.source_root, new_subdir);
     let source = std::fs::read_to_string(&subdir_build)
         .map_err(|e| format!("Cannot read {}: {}", subdir_build, e))?;
+    vm.build_data.record_definition_file(subdir_build.clone());
 
     vm.current_subdir = new_subdir;
 
@@ -3780,14 +3786,15 @@ fn builtin_subproject(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
     // Load subproject options
     let opts_file = format!("{}/meson_options.txt", vm.source_root);
     let opts_file2 = format!("{}/meson.options", vm.source_root);
-    let opts_source = if Path::new(&opts_file2).exists() {
-        std::fs::read_to_string(&opts_file2).ok()
+    let opts_path = if Path::new(&opts_file2).exists() {
+        Some(opts_file2)
     } else if Path::new(&opts_file).exists() {
-        std::fs::read_to_string(&opts_file).ok()
+        Some(opts_file)
     } else {
         None
     };
-    if let Some(src) = opts_source {
+    if let Some(path) = opts_path && let Ok(src) = std::fs::read_to_string(&path) {
+        vm.build_data.record_definition_file(path);
         let defs = crate::options::parse_options_file_defs(&src);
         for def in defs {
             if def.yield_to_parent {
@@ -3937,6 +3944,7 @@ fn builtin_subproject(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
 
     let source = std::fs::read_to_string(&build_file)
         .map_err(|e| format!("Cannot read {}: {}", build_file, e))?;
+    vm.build_data.record_definition_file(build_file.clone());
     let mut lexer = crate::lexer::Lexer::new(&source);
     let tokens = lexer.tokenize()?;
     let mut parser = crate::parser::Parser::new(tokens);

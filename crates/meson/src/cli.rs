@@ -818,6 +818,8 @@ impl Cli {
             }
         };
 
+        interp.vm.build_data.record_definition_file(build_file);
+
         if let Err(e) = interp.run(&source) {
             eprintln!("ERROR: {}", e);
             let _ = {
