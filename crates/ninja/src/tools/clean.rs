@@ -17,6 +17,7 @@
 
 use crate::build::{edge_binding, is_generator};
 use crate::graph::State;
+use crate::manifest::canonical;
 use std::collections::HashSet;
 
 #[derive(Default)]
@@ -35,7 +36,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             cli_short_g!() => out.generator = true,
             cli_short_r!() => out.by_rule = true,
             s if s.starts_with('-') => return Err(format!("clean: unknown flag {s}")),
-            s => out.targets.push(s.to_string()),
+            s => out.targets.push(canonical(s.to_string())),
         }
     }
     Ok(out)

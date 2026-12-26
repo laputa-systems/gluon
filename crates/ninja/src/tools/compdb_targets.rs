@@ -7,6 +7,7 @@
 //! depth-first dependency order from the named targets.
 
 use crate::graph::State;
+use crate::manifest::canonical;
 use std::collections::HashSet;
 
 const USAGE: &str = "usage: ninja -t compdb [-hx] target [targets]\n\nopti\
@@ -16,7 +17,7 @@ response file invocations\n";
 pub(super) fn run(state: &State, args: &[String]) -> Result<u8, String> {
     // Filter out tool-specific flags. Targets are positional args that
     // don't start with '-'.
-    let targets: Vec<&String> = args.iter().filter(|s| !s.starts_with('-')).collect();
+    let targets: Vec<String> = args.iter().filter(|s| !s.starts_with('-')).cloned().map(canonical).collect();
     if targets.is_empty() {
         // The reference binary writes both the error and the usage to
         // stdout (the test reads check_output -> stdout only).
@@ -28,9 +29,9 @@ pub(super) fn run(state: &State, args: &[String]) -> Result<u8, String> {
         let known_output = state.producers.contains_key(t.as_str());
         let known_anywhere = known_output
             || state.edges.iter().any(|e| {
-                e.inputs.iter().any(|i| i == *t)
-                    || e.implicit_inputs.iter().any(|i| i == *t)
-                    || e.order_only_inputs.iter().any(|i| i == *t)
+                e.inputs.iter().any(|i| i == t)
+                    || e.implicit_inputs.iter().any(|i| i == t)
+                    || e.order_only_inputs.iter().any(|i| i == t)
             });
         if !known_output {
             if known_anywhere {

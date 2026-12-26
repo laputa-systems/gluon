@@ -93,7 +93,7 @@ impl Command {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct State {
     pub bindings: HashMap<String, String>,
     pub rules: HashMap<String, Rule>,
@@ -105,6 +105,15 @@ pub struct State {
 }
 
 impl State {
+    /// Where Ninja keeps the record `name`: the directory that the top-level
+    /// `builddir` variable names, or else the one the build runs in.
+    pub fn record_path(&self, name: &str) -> String {
+        match self.bindings.get("builddir").map(String::as_str) {
+            None | Some("") => name.to_string(),
+            Some(dir) => format!("{dir}/{name}"),
+        }
+    }
+
     /// The final value of a file-scope variable as seen from `subninja`, or
     /// from the top-level manifest.
     pub fn binding(&self, mut subninja: Option<usize>, name: &str) -> Option<&String> {
@@ -121,7 +130,7 @@ impl State {
 
 /// The variables a `subninja` file set itself. It reads the rest from the
 /// file that named it.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Subninja {
     pub parent: Option<usize>,
     pub bindings: HashMap<String, String>,

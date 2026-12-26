@@ -18,9 +18,7 @@ pub(super) fn run(state: &State, args: &[String]) -> Result<u8, String> {
     if args.is_empty() {
         return Err("error: expected a target to query".into());
     }
-    let deps_path = std::path::Path::new(state.bindings.get("builddir").map_or("", String::as_str))
-        .join(".ninja_deps");
-    let deps = DepsLog::load(&deps_path.to_string_lossy());
+    let deps = DepsLog::load(&state.record_path(".ninja_deps"));
     let mut uses = HashMap::<String, Uses>::new();
     for (index, edge) in state.edges.iter().enumerate() {
         for path in inputs(edge) {

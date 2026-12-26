@@ -11,6 +11,7 @@
 
 use crate::build::shell_path;
 use crate::graph::State;
+use crate::manifest::canonical;
 use std::collections::HashSet;
 
 #[derive(Default)]
@@ -62,7 +63,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             cli_long_no_shell_escape!() => a.no_shell_escape = true,
             cli_long_print0!() => a.print0 = true,
             s if s.starts_with('-') => return Err(format!("inputs: unknown flag {s}")),
-            _ => a.targets.push(arg.clone()),
+            _ => a.targets.push(canonical(arg.clone())),
         }
     }
     Ok(a)

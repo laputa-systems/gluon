@@ -1,0 +1,16 @@
+rule copy
+  command = cp $in $out
+rule compile
+  command = cat '$module' $in > $out
+build tool.dd: copy tool.dd.in
+build tool: compile source || tool.dd
+  module = modules dir/tool
+  dyndep = tool.dd
+build modules$ dir/tool: copy module
+build scan: copy tool
+build output.dd: copy output.dd.in | scan
+build output: compile source || output.dd
+  module = modules dir/output
+  dyndep = output.dd
+build modules$ dir/output: copy tool
+default output
