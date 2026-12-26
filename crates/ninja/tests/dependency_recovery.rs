@@ -12,8 +12,15 @@ fn ninja_child() {
     if ninja::main_from(argv) != ExitCode::SUCCESS { std::process::exit(1); }
 }
 
+fn scratch_path(timestamp: u128) -> PathBuf {
+    // Parallel tests can observe the same clock tick, particularly on macOS.
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let sequence = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    std::env::temp_dir().join(format!("gluon-recovery-{}-{timestamp}-{sequence}", std::process::id()))
+}
+
 fn scratch() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("gluon-recovery-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+    let dir = scratch_path(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos());
     fs::create_dir(&dir).unwrap();
     fs::write(dir.join("build.ninja"), "rule copy\n  command = cp -p header app && printf 'app: header\\n' > app.d\n  depfile = app.d\n  deps = gcc\n  restat = 1\nbuild app: copy\n").unwrap();
     source(&dir, "first", 1_700_000_000);
@@ -33,6 +40,19 @@ fn run(dir: &Path, args: &str) -> Output {
 fn build(dir: &Path) {
     let result = run(dir, "");
     assert!(result.status.success(), "{result:?}");
+}
+
+#[test]
+fn parallel_scratch_paths_are_distinct_at_same_clock_tick() {
+    let timestamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let paths = std::thread::scope(|scope| {
+        let handles = (0..8).map(|_| scope.spawn(move || scratch_path(timestamp))).collect::<Vec<_>>();
+        handles.into_iter().map(|handle| handle.join().unwrap()).collect::<Vec<_>>()
+    });
+    let distinct = paths.iter().collect::<std::collections::HashSet<_>>();
+    assert_eq!(distinct.len(), paths.len(), "parallel fixtures reused a directory");
+    for path in &paths { fs::create_dir(path).unwrap(); }
+    for path in paths { fs::remove_dir(path).unwrap(); }
 }
 
 #[test]
