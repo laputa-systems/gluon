@@ -38,15 +38,6 @@ Next: 57
 - **Fix with:** reference-parity
 - **Effort:** S
 
-### GLU-26 · P3 · find_library with dirs skips the link check and system directories
-
-- **Area:** meson
-- **Where:** `crates/meson/src/compilers.rs` (`find_library`)
-- **Problem:** with `dirs:` Meson tries each naming pattern in the given directories and then in the compiler's system library directories, and link-checks each candidate (except static-only requests). gluon only checks whether the file exists in `dirs` and returns the first match, so a library present only in a system directory is reported missing, and a file that does not link is accepted.
-- **Recommendation:** Mirror `_find_library_real`: search `extra_dirs` followed by `get_library_dirs()` and probe candidates by linking a shared library.
-- **Fix with:** reference-parity
-- **Effort:** M
-
 ### GLU-33 · P3 · musl build check pins a Docker image that does not exist
 
 - **Area:** tests
@@ -55,15 +46,6 @@ Next: 57
 - **Recommendation:** Pin an image that exists by digest (for example a `rust` stable slim image) and let rustup install the channel from `rust-toolchain.toml` inside it, then delete the unread toolchain fields from PINS so `rust-toolchain.toml` is the only toolchain pin. Acceptance: `tests/upstream/musl.sh` pulls its image, builds both static binaries and runs their `--version` on a clean host.
 - **Fix with:** single-source-of-truth
 - **Effort:** S
-
-### GLU-35 · P3 · Meson target introspection omits custom targets
-
-- **Area:** Meson introspection
-- **Where:** crates/meson/src/backend.rs (`write_introspection`, intro-targets.json)
-- **Problem:** Declare custom_target('copy', output: 'data.out', command: [find_program('touch'), '@OUTPUT@']). Reference Meson includes copy in intro-targets.json. Gluon emits the Ninja target and returns an empty target array.
-- **Recommendation:** Generate entries for supported custom targets using the owning build data. Compare ID, outputs and type to pinned Meson.
-- **Fix with:** reference-parity
-- **Effort:** M
 
 ### GLU-36 · P3 · Meson setup silently accepts malformed option files
 
