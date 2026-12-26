@@ -410,9 +410,168 @@ fn reduce(expr: &ast::Expression) -> Result<Object, String> {
 pub struct OptionDef {
     pub name: String,
     pub opt_type: String,
+    pub constraints: OptionConstraints,
     pub default_value: Object,
     pub yield_to_parent: bool,
     pub deprecated: Option<DeprecatedInfo>,
+}
+
+/// Definition constraints needed when a configured project option is reused.
+#[derive(Debug, Clone, Default)]
+pub struct OptionConstraints {
+    choices: Vec<String>,
+    min: Option<i64>,
+    max: Option<i64>,
+}
+
+impl OptionConstraints {
+    fn accepts(&self, kind: &str, value: &Object) -> bool {
+        match (kind, value) {
+            ("string", Object::String(_)) | ("boolean", Object::Bool(_)) | ("feature", Object::Feature(_)) => true,
+            ("combo", Object::String(s)) => self.choices.contains(s),
+            ("integer", Object::Int(n)) => self.min.is_none_or(|min| *n >= min) && self.max.is_none_or(|max| *n <= max),
+            ("array", Object::Array(items)) => items.iter().all(|item| matches!(item, Object::String(s) if self.choices.is_empty() || self.choices.contains(s))),
+            _ => false,
+        }
+    }
+}
+
+/// A typed, successful configured value, with the constraints that admitted it.
+#[derive(Debug, Clone)]
+pub(crate) struct ConfiguredProjectOption {
+    kind: String,
+    constraints: OptionConstraints,
+    value: Object,
+}
+
+/// Project namespaces are Meson's logical subproject names; the root is "".
+/// This is private configuration state, not command-line text or introspection.
+pub(crate) type ProjectOptionSnapshot = HashMap<String, HashMap<String, ConfiguredProjectOption>>;
+
+impl ConfiguredProjectOption {
+    pub(crate) fn capture(def: &OptionDef, value: &Object) -> Option<Self> {
+        // Existing initial-setup admission is unchanged. An invalid effective
+        // value is not certified as a reusable configured value.
+        def.constraints.accepts(&def.opt_type, value).then(|| Self {
+            kind: def.opt_type.clone(), constraints: def.constraints.clone(), value: value.clone(),
+        })
+    }
+
+    /// Reconfiguration first evaluates a fresh override against the existing
+    /// definition, then retains it only while the new definition admits it.
+    pub(crate) fn retained(&self, def: &OptionDef, qualified: &str, fresh: Option<&str>) -> Result<Option<Object>, String> {
+        if self.kind != def.opt_type {
+            // Type transitions have distinct reference behavior. Do not
+            // reinterpret a stored value as a different declared type.
+            return Ok(None);
+        }
+        let value = if let Some(raw) = fresh {
+            let parsed = match self.kind.as_str() {
+                "string" | "combo" => Object::String(raw.to_string()),
+                // The shared named parser handles scalar values. Strings and
+                // combo choices remain literal, and project-array literals use
+                // the existing option-file string-array parser below.
+                "boolean" | "integer" | "feature" => parse_named_option_value(&def.name, raw),
+                "array" => {
+                    let items = if raw.starts_with('[') { string_array(raw)? }
+                    else if raw.is_empty() { Vec::new() }
+                    else { raw.split(',').map(|s| s.trim().to_string()).collect() };
+                    Object::Array(items.into_iter().map(Object::String).collect())
+                }
+                _ => Object::None,
+            };
+            if !self.constraints.accepts(&self.kind, &parsed) {
+                return Err(format!("Value {raw:?} is not valid for the configured option {:?}", def.name));
+            }
+            parsed
+        } else {
+            self.value.clone()
+        };
+        if def.constraints.accepts(&def.opt_type, &value) {
+            Ok(Some(value))
+        } else {
+            eprintln!("WARNING: Old value(s) of {qualified} are no longer valid, resetting to default ({}).", def.default_value.to_display_string());
+            Ok(Some(def.default_value.clone()))
+        }
+    }
+}
+
+pub(crate) fn project_option_key(key: &str) -> (&str, &str) {
+    key.split_once(':').unwrap_or(("", key))
+}
+
+pub(crate) fn snapshot_contains(snapshot: &ProjectOptionSnapshot, key: &str) -> bool {
+    let (project, name) = project_option_key(key);
+    snapshot.get(project).is_some_and(|options| options.contains_key(name))
+}
+
+pub(crate) fn write_project_options(snapshot: &ProjectOptionSnapshot) -> deser_value::Value {
+    let mut projects = deser_value::Map::new();
+    // Stable ordering keeps comparable private receipts deterministic.
+    let mut names: Vec<_> = snapshot.keys().collect();
+    names.sort();
+    for project in names {
+        let mut values = deser_value::Map::new();
+        let mut keys: Vec<_> = snapshot[project].keys().collect();
+        keys.sort();
+        for key in keys {
+            let option = &snapshot[project][key];
+            let value = match &option.value {
+                Object::Bool(v) => deser_value::Value::from(*v),
+                Object::Int(v) => deser_value::Value::from(*v),
+                Object::String(s) => deser_value::Value::from(s.clone()),
+                Object::Feature(v) => deser_value::Value::from(match v {
+                    FeatureState::Auto => "auto", FeatureState::Enabled => "enabled", FeatureState::Disabled => "disabled",
+                }),
+                Object::Array(items) => deser_value::Value::from(items.iter().map(|item| match item {
+                    Object::String(s) => s.clone(), _ => unreachable!("configured array options contain only strings"),
+                }).collect::<Vec<_>>()),
+                _ => unreachable!("configured project options have a validated type"),
+            };
+            let mut record = deser_value::Map::new();
+            record.insert("type", option.kind.clone());
+            record.insert("value", value);
+            record.insert("choices", option.constraints.choices.clone());
+            if let Some(min) = option.constraints.min { record.insert("min", min); }
+            if let Some(max) = option.constraints.max { record.insert("max", max); }
+            values.insert(key.clone(), deser_value::Value::from(record));
+        }
+        projects.insert(project.clone(), deser_value::Value::from(values));
+    }
+    deser_value::Value::from(projects)
+}
+
+pub(crate) fn read_project_options(value: &deser_value::Value) -> Result<ProjectOptionSnapshot, String> {
+    let invalid = || "invalid configured project option snapshot".to_string();
+    let mut projects = ProjectOptionSnapshot::new();
+    for (project, values) in value.as_map().ok_or_else(invalid)?.iter() {
+        let mut options = HashMap::new();
+        for (name, record) in values.as_map().ok_or_else(invalid)?.iter() {
+            let fields = record.as_map().ok_or_else(invalid)?;
+            let kind = fields.get("type").and_then(|value| value.as_str()).ok_or_else(invalid)?.to_string();
+            let raw = fields.get("value").ok_or_else(invalid)?;
+            let value = match kind.as_str() {
+                "string" | "combo" => Object::String(raw.as_str().ok_or_else(invalid)?.to_string()),
+                "boolean" => Object::Bool(raw.as_bool().ok_or_else(invalid)?),
+                "integer" => Object::Int(raw.as_i64().ok_or_else(invalid)?),
+                "feature" => match raw.as_str() {
+                    Some("auto") => Object::Feature(FeatureState::Auto), Some("enabled") => Object::Feature(FeatureState::Enabled),
+                    Some("disabled") => Object::Feature(FeatureState::Disabled), _ => return Err(invalid()),
+                },
+                "array" => Object::Array(raw.as_seq().ok_or_else(invalid)?.iter().map(|item| item.as_str().map(|s| Object::String(s.to_string())).ok_or_else(invalid)).collect::<Result<_, _>>()?),
+                _ => return Err(invalid()),
+            };
+            let constraints = OptionConstraints {
+                choices: fields.get("choices").and_then(|value| value.as_seq()).ok_or_else(invalid)?.iter().map(|item| item.as_str().map(str::to_owned).ok_or_else(invalid)).collect::<Result<_, _>>()?,
+                min: fields.get("min").map(|v| v.as_i64().ok_or_else(invalid)).transpose()?,
+                max: fields.get("max").map(|v| v.as_i64().ok_or_else(invalid)).transpose()?,
+            };
+            if !constraints.accepts(&kind, &value) { return Err(invalid()); }
+            options.insert(name.as_str().ok_or_else(invalid)?.to_string(), ConfiguredProjectOption { kind, constraints, value });
+        }
+        projects.insert(project.as_str().ok_or_else(invalid)?.to_string(), options);
+    }
+    Ok(projects)
 }
 
 /// Information about deprecated option
@@ -542,11 +701,12 @@ fn option_definition(statement: &ast::Statement) -> Result<OptionDef, String> {
     if is_reserved_option_name(&name) {
         return Err(format!("Option name {name} is reserved."));
     }
-    let default_value = option_default(&name, &opt_type, &mut keywords)?;
+    let mut constraints = OptionConstraints::default();
+    let default_value = option_default(&name, &opt_type, &mut keywords, &mut constraints)?;
     if let Some((unknown, _)) = keywords.0.first() {
         return Err(format!("{opt_type} option got unknown keyword argument '{unknown}'"));
     }
-    Ok(OptionDef { name, opt_type, default_value, yield_to_parent, deprecated })
+    Ok(OptionDef { name, opt_type, constraints, default_value, yield_to_parent, deprecated })
 }
 
 /// The keyword arguments of one `option()` call that are still unchecked.
@@ -590,7 +750,7 @@ fn string_value(name: &str, value: Object) -> Result<String, String> {
 }
 
 /// Take the arguments that belong to `opt_type` and return the default value.
-fn option_default(name: &str, opt_type: &str, keywords: &mut Keywords) -> Result<Object, String> {
+fn option_default(name: &str, opt_type: &str, keywords: &mut Keywords, constraints: &mut OptionConstraints) -> Result<Object, String> {
     let one_of = |value: String, choices: &[String]| {
         if choices.contains(&value) {
             Ok(value)
@@ -617,12 +777,14 @@ fn option_default(name: &str, opt_type: &str, keywords: &mut Keywords) -> Result
                 }
                 Some(_) => return Err("integer options must have integer values".to_string()),
             };
-            if let Some(min) = keywords.integer("min")?
+            constraints.min = keywords.integer("min")?;
+            if let Some(min) = constraints.min
                 && value < min
             {
                 return Err(format!("Value {value} for option '{name}' is less than minimum value {min}."));
             }
-            if let Some(max) = keywords.integer("max")?
+            constraints.max = keywords.integer("max")?;
+            if let Some(max) = constraints.max
                 && value > max
             {
                 return Err(format!("Value {value} for option '{name}' is more than maximum value {max}."));
@@ -633,10 +795,12 @@ fn option_default(name: &str, opt_type: &str, keywords: &mut Keywords) -> Result
             let choices = keywords.strings("choices")?.filter(|choices| !choices.is_empty())
                 .ok_or("combo option needs the keyword argument 'choices' with at least one string")?;
             let value = keywords.string("value")?.unwrap_or_else(|| choices[0].clone());
-            one_of(value, &choices).map(Object::String)
+            constraints.choices = choices;
+            one_of(value, &constraints.choices).map(Object::String)
         }
         "array" => {
             let choices = keywords.strings("choices")?.unwrap_or_default();
+            constraints.choices = choices.clone();
             let value = match keywords.take("value") {
                 None => choices.clone(),
                 Some(Object::String(s)) => string_array(&s)?,

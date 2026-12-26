@@ -468,6 +468,47 @@ run_compare_ninja() {
   return 0
 }
 
+# Keep the failed stage visible even when a long suite's summary tail omits it.
+# Only this synthetic fixture needs extra cross-platform diagnostic detail.
+report_meson_failure() {
+  local id=$1 work="$TMPBASE/$1/ref" source="$TMPBASE/$1/src" log build provider
+  grep -F "FAIL $id " "$TMPBASE/results.log" | head -20 || true
+  [ "$id" = meson/dependency-include-type ] || return 0
+
+  for log in setup.log cand_setup.log build.log cand_build.log noop.log cand_noop.log \
+      test1.log cand_test1.log test1.err cand_test1.err; do
+    [ -f "$work/$log" ] || continue
+    printf '\n--- %s ---\n' "$log"
+    # Bound the diagnostic while keeping the final compiler/assertion error.
+    tail -80 "$work/$log" | cut -c1-2000
+  done
+  for build in "$work/build" "$TMPBASE/$id/cand/builddir"; do
+    printf '\n--- %s sanitized test results ---\n' "$build"
+    python3 "$DIFF_DIR/test_results.py" "$build" testlog | tail -100 | cut -c1-2000
+    if [ -f "$build/compile_commands.json" ]; then
+      printf '\n--- %s selected compiler commands ---\n' "$build"
+      python3 - "$build/compile_commands.json" <<'PYTHON'
+import json
+import sys
+
+for entry in json.load(open(sys.argv[1])):
+    # Bound output to this fixture's source, output and compiler argv.
+    print(json.dumps({key: entry[key] for key in ('file', 'output', 'command', 'arguments')
+                      if key in entry})[:4000])
+PYTHON
+    fi
+  done
+  if [ -x "$source/bin/pkg-config" ]; then
+    printf '\n--- fixture pkg-config version and provider Cflags ---\n'
+    PATH="$source/bin:$PATH" "$source/bin/pkg-config" --version
+    for provider in preserve system non-system split; do
+      printf '%s: ' "$provider"
+      PATH="$source/bin:$PATH" "$source/bin/pkg-config" --cflags "glu70-$provider"
+    done
+  fi
+  return 0
+}
+
 : >"$TMPBASE/results.log"
 overall=0
 
@@ -499,6 +540,7 @@ for d in $meson_dirs; do
     echo "EXPECTED-FAIL $id : $(ledger_cause "$id")"
   elif [ "$result" = "fail" ]; then
     echo "FAIL $id (unledgered mismatch, see $TMPBASE/results.log)"
+    report_meson_failure "$id" || true
     overall=1
   else
     echo "PASS $id"

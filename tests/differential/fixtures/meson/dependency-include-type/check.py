@@ -17,10 +17,11 @@ for kind in ('preserve', 'system', 'non-system'):
         name = kind + '-' + suffix
         positive = suffix in ('system', 'default') or (kind == 'system' and suffix in ('first', 'preserved', 'omitted'))
         if positive:
-            assert run(build / name).returncode == 1, name  # provider's first header wins
+            result = run(build / name)
+            assert result.returncode == 1, (name, result.returncode, result.stdout, result.stderr)  # provider's first header wins
         else:
             result = run(ninja, '-C', build, name)
-            assert result.returncode != 0 and 'unused_provider_function' in result.stdout + result.stderr, name
+            assert result.returncode != 0 and 'unused_provider_function' in result.stdout + result.stderr, (name, result.returncode, result.stdout, result.stderr)
             assert not (build / name).exists(), name
     pcs = [(build / 'meson-private' / (kind + '-' + suffix + '.pc')).read_text().replace(kind + '-' + suffix, '<name>')
            for suffix in ('system', 'reset')]
@@ -28,13 +29,16 @@ for kind in ('preserve', 'system', 'non-system'):
     assert 'Requires: glu70-' + kind in pcs[0], pcs
     assert '/ordinary' not in pcs[0] and '/native' not in pcs[0], pcs
 
-assert run(build / 'split-system').returncode == 1
+result = run(build / 'split-system')
+assert result.returncode == 1, ('split-system', result.returncode, result.stdout, result.stderr)
 result = run(ninja, '-C', build, 'split-normal')
-assert result.returncode != 0 and 'unused_provider_function' in result.stdout + result.stderr
-assert run(build / 'internal-system').returncode == 0
-assert run(build / 'internal-reset').returncode == 0
+assert result.returncode != 0 and 'unused_provider_function' in result.stdout + result.stderr, ('split-normal', result.returncode, result.stdout, result.stderr)
+result = run(build / 'internal-system')
+assert result.returncode == 0, ('internal-system', result.returncode, result.stdout, result.stderr)
+result = run(build / 'internal-reset')
+assert result.returncode == 0, ('internal-reset', result.returncode, result.stdout, result.stderr)
 result = run(ninja, '-C', build, 'internal-normal')
-assert result.returncode != 0 and 'unused_declared_function' in result.stdout + result.stderr
+assert result.returncode != 0 and 'unused_declared_function' in result.stdout + result.stderr, ('internal-normal', result.returncode, result.stdout, result.stderr)
 
 # The wrapper changes its own declared includes, not its external child's
 # ordinary provider include. Classify joined/paired flags independent of text.

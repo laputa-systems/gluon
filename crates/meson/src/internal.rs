@@ -91,8 +91,27 @@ pub fn exe_env_args(changes: &EnvChanges) -> Vec<String> {
     args
 }
 
+/// The generated sidecar is an alternative to the inline executor arguments,
+/// never a recursive or mixed argument expansion.
+fn exe_request(args: &[String]) -> Result<ExeRequest, String> {
+    match args {
+        [flag, path] if flag == cli_long_args_file!() => {
+            let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
+            let value: deser_value::Value = deser_json::from_str(&text)
+                .map_err(|e| format!("invalid argument file {path}: {e}"))?;
+            let invalid = || format!("argument file {path} must contain an array of strings");
+            let words = value.as_seq().ok_or_else(invalid)?.iter()
+                .map(|item| item.as_str().map(str::to_owned).ok_or_else(invalid))
+                .collect::<Result<Vec<_>, _>>()?;
+            parse_exe(&words)
+        }
+        [flag, ..] if flag == cli_long_args_file!() => Err("--args-file requires exactly one file and no other arguments".to_string()),
+        _ => parse_exe(args),
+    }
+}
+
 fn exe(args: &[String]) -> Result<i32, String> {
-    let request = parse_exe(args)?;
+    let request = exe_request(args)?;
     let mut command = Command::new(&request.argv[0]);
     command.args(&request.argv[1..]);
     if !request.env.is_empty() {
@@ -275,6 +294,43 @@ mod tests {
         let mut args = exe_env_args(&changes);
         args.extend(words(&["--", "gen"]));
         assert_eq!(parse_exe(&args).unwrap().env, changes);
+    }
+
+    #[test]
+    fn exe_argument_file_is_strict_and_preserves_inline_argument_semantics() {
+        let dir = std::env::temp_dir().join(format!("gluon-exe-args-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("arguments with spaces.json");
+        let name = file.to_str().unwrap();
+        let input = dir.join("feed");
+        let output = dir.join("captured");
+        std::fs::write(&input, b"feed\n\0bytes\n").unwrap();
+        let inline = words(&["--capture", output.to_str().unwrap(), "--feed", input.to_str().unwrap(),
+            "--env", "TEST=line\nnext", "--env-append", "TEST", "end", ":",
+            "--", "/bin/cat"]);
+        std::fs::write(&file, deser_json::to_string(&deser_value::Value::from(inline.clone())).unwrap()).unwrap();
+        let file_args = words(&["--args-file", name]);
+        assert_eq!(exe_request(&file_args).unwrap(), parse_exe(&inline).unwrap());
+        assert_eq!(exe(&file_args).unwrap(), 0);
+        assert_eq!(std::fs::read(&output).unwrap(), b"feed\n\0bytes\n");
+        let sentinel = dir.join("must-not-exist");
+        for text in ["{", "null", "{\"args\":[]}", "[]", "[\"--\"]", "[\"--\", 7]", "[\"--args-file\", \"other\"]"] {
+            std::fs::write(&file, text).unwrap();
+            assert!(exe(&file_args).is_err(), "{text}");
+        }
+        let command = words(&["--", "/bin/sh", "-c", "exit 37"]);
+        std::fs::write(&file, deser_json::to_string(&deser_value::Value::from(command)).unwrap()).unwrap();
+        assert_eq!(exe(&file_args).unwrap(), 37);
+        let command = words(&["--", "/bin/sh", "-c", "touch \"$1\"", "sh", sentinel.to_str().unwrap()]);
+        std::fs::write(&file, deser_json::to_string(&deser_value::Value::from(command)).unwrap()).unwrap();
+        for args in [words(&["--args-file"]), words(&["--args-file", name, "--"]), words(&["--args-file", name, "--help"]),
+            words(&["--capture", output.to_str().unwrap(), "--args-file", name])] {
+            assert!(exe(&args).is_err(), "{args:?}");
+        }
+        assert!(!sentinel.exists());
+        std::fs::remove_file(&file).unwrap();
+        assert!(exe(&file_args).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -48,6 +48,8 @@ struct SetupArgs {
     native_file: Option<String>,
     reconfigure: bool,
     wipe: bool,
+    previous_project_options: Option<options::ProjectOptionSnapshot>,
+    fresh_project_options: Vec<(String, String)>,
 }
 
 struct ConfigureArgs {
@@ -251,6 +253,8 @@ impl Cli {
             native_file,
             reconfigure,
             wipe,
+            previous_project_options: None,
+            fresh_project_options: Vec::new(),
         })
     }
 
@@ -488,6 +492,21 @@ impl Cli {
         let name = args.first()?;
         if name == cli_short_h!() || name == cli_long_help!() { return Some(CliCommand::Help(Some(cli_long_internal!().into()))); }
         if name == cli_command_gettext!() && args.len() > 2 { return None; }
+        if name == cli_command_exe!() {
+            // The file form is exclusive. Refuse mixed invocations even if
+            // a help flag appeared earlier, but do not inspect flag values
+            // or the child command after the separator.
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--" => break,
+                    cli_long_args_file!() => return None,
+                    cli_long_capture!() | cli_long_feed!() | cli_long_env!() | cli_long_env_unset!() => i += 2,
+                    cli_long_env_prepend!() | cli_long_env_append!() => i += 4,
+                    _ => i += 1,
+                }
+            }
+        }
         let mut i = 1;
         while i < args.len() {
             let arg = args[i].as_str();
@@ -746,6 +765,13 @@ impl Cli {
 
         // Apply CLI options
         interp.set_options(&args.options);
+        if let Some(previous) = &args.previous_project_options {
+            interp.vm.previous_project_options = previous.clone();
+            interp.vm.fresh_project_options = args.fresh_project_options.iter().map(|(key, value)| {
+                let (project, name) = options::project_option_key(key);
+                (format!("{project}:{name}"), value.clone())
+            }).collect();
+        }
 
         // Read and execute meson.build
         let source = match std::fs::read_to_string(&build_file) {
@@ -899,7 +925,7 @@ impl Cli {
         }
 
         // Write build options for reconfigure
-        let cmd_line = deser_value::value!({
+        let mut cmd_line = deser_value::value!({
             "source_dir": source_dir.clone(),
             "build_dir": build_dir.clone(),
             "options": args.options.iter().map(|(k, v)| format!("{}={}", k, v)).collect::<Vec<_>>(),
@@ -913,10 +939,16 @@ impl Cli {
                 .filter_map(|name| Some(((*name).to_string(), std::env::var(name).ok()?)))
                 .collect::<deser_value::Map>(),
         });
-        let _ = std::fs::write(
-            format!("{}/meson-private/cmd_line.txt", build_dir),
-            JSON_PRETTY.to_string(&cmd_line).unwrap(),
-        );
+        // Leave an earlier successful snapshot in place while running postconf
+        // scripts, which historically run after the command line is written.
+        if let Some(previous) = &args.previous_project_options {
+            cmd_line.as_map_mut().unwrap().insert("project_options", options::write_project_options(previous));
+        }
+        let command_line = Path::new(&private_dir).join("cmd_line.txt");
+        if let Err(e) = publish_command_line(&command_line, &JSON_PRETTY.to_string(&cmd_line).unwrap()) {
+            eprintln!("ERROR writing configured command line: {e}");
+            return 1;
+        }
 
         if let Err(e) = crate::install::run_postconf_scripts(
             &interp.vm.build_data.postconf_scripts,
@@ -932,6 +964,13 @@ impl Cli {
                     .open(&log_path)
                     .and_then(|mut f| writeln!(f, "ERROR: {}", e))
             };
+            return 1;
+        }
+
+        // Publish resolved project values only after successful configuration.
+        cmd_line.as_map_mut().unwrap().insert("project_options", options::write_project_options(&interp.vm.configured_project_options));
+        if let Err(e) = publish_command_line(&command_line, &JSON_PRETTY.to_string(&cmd_line).unwrap()) {
+            eprintln!("ERROR writing configured project options: {e}");
             return 1;
         }
 
@@ -978,6 +1017,14 @@ impl Cli {
         }
 
         let source_dir = saved["source_dir"].as_str().unwrap_or(".").to_string();
+        // Old command lines lack this field and continue to replay as before.
+        let previous_project_options = match saved.as_map().and_then(|map| map.get("project_options")) {
+            None => None,
+            Some(value) => match options::read_project_options(value) {
+                Ok(snapshot) => Some(snapshot),
+                Err(e) => { eprintln!("ERROR: {e}"); return 1; }
+            },
+        };
         let mut all_options = Vec::new();
 
         // Previous options
@@ -985,7 +1032,12 @@ impl Cli {
             for opt in opts {
                 if let Some(s) = opt.as_str() {
                     if let Some(eq) = s.find('=') {
-                        all_options.push((s[..eq].to_string(), s[eq + 1..].to_string()));
+                        let key = &s[..eq];
+                        // Captured project values now come from the typed
+                        // snapshot, not a replay of an obsolete explicit flag.
+                        if !previous_project_options.as_ref().is_some_and(|snapshot| options::snapshot_contains(snapshot, key)) {
+                            all_options.push((key.to_string(), s[eq + 1..].to_string()));
+                        }
                     }
                 }
             }
@@ -1002,6 +1054,8 @@ impl Cli {
             native_file: native_file.or_else(|| saved["native_file"].as_str().filter(|path| !path.is_empty())).map(str::to_owned),
             reconfigure: false,
             wipe: false,
+            previous_project_options,
+            fresh_project_options: options.to_vec(),
         })
     }
 
@@ -1457,6 +1511,27 @@ pub fn split_command(value: &str) -> Vec<String> {
     value.split_whitespace().map(str::to_string).collect()
 }
 
+/// Publish the updated private command line without a partial snapshot or
+/// following a preexisting temporary path. A failed write leaves the prior one.
+fn publish_command_line(path: &Path, contents: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let temporary = path.with_extension(format!("txt.new-{}", std::process::id()));
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temporary)?;
+    let result = (|| {
+        // The previous direct overwrite preserved existing permissions.
+        match std::fs::metadata(path) {
+            Ok(metadata) => file.set_permissions(metadata.permissions())?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
+            Err(e) => return Err(e),
+        }
+        file.write_all(contents.as_bytes())?;
+        drop(file);
+        std::fs::rename(&temporary, path)
+    })();
+    if result.is_err() { let _ = std::fs::remove_file(&temporary); }
+    result
+}
+
 /// Variables that choose compilers, flags and dependencies. Meson reads them
 /// when a build directory is first set up and keeps what it found.
 const CONFIGURATION_VARIABLES: [&str; 20] = [
@@ -1625,6 +1700,23 @@ fn archiver_args(archiver: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn internal_argument_file_rejects_mixed_help_without_inspecting_child_arguments() {
+        let parse = |words: &[&str]| Cli::parse_internal_help(&words.iter().map(|word| word.to_string()).collect::<Vec<_>>());
+        for words in [
+            &["exe", "--args-file", "file", "--help"][..],
+            &["exe", "--help", "--args-file", "file"],
+            &["exe", "--capture", "out", "--help", "--args-file", "file"],
+            &["exe", "--env-append", "KEY", "value", ":", "--help", "--args-file", "file"],
+            &["exe", "--args-file", "--help"],
+            &["exe", "--", "command", "--args-file", "--help"],
+        ] {
+            assert!(parse(words).is_none(), "{words:?}");
+        }
+        assert!(matches!(parse(&["exe", "--help"]), Some(CliCommand::Help(_))));
+        assert!(matches!(parse(&["exe", "--capture", "--args-file", "--help"]), Some(CliCommand::Help(_))));
+    }
 
     fn test_cli(build_dir: &str, no_rebuild: bool) -> Cli {
         let mut args = vec![
