@@ -264,14 +264,14 @@ fn producer_is_ready(
             return Ok(false);
         }
         if edge.is_phony() {
-            let mtime = newest_input_mtime(&edge, &phony_mtimes);
-            let file_alias = is_zero_input_phony(&edge);
-            let missing = file_alias && phony_output_missing(&edge);
+            let newest_input = newest_input_mtime(&edge, &phony_mtimes);
+            let missing = is_zero_input_phony(&edge) && phony_output_missing(&edge);
             for output in edge.outputs.iter().chain(&edge.implicit_outputs) {
-                phony_mtimes.insert(output.clone(), if file_alias { mtime_of(output) } else { mtime });
-                if missing || (!file_alias && edge.inputs.is_empty() && edge.implicit_inputs.is_empty()) {
+                let mtime = mtime_of(output);
+                if missing {
                     dirty.insert(output.clone());
                 }
+                phony_mtimes.insert(output.clone(), mtime.or(newest_input));
             }
             continue;
         }
@@ -459,9 +459,7 @@ fn schedule(
     let mut phony_mtimes = HashMap::new();
     for &edge_idx in plan.iter() {
         let edge = &edges[edge_idx];
-        if edge.is_phony() && edge.inputs.is_empty() && edge.implicit_inputs.is_empty()
-            && (!is_zero_input_phony(edge) || phony_output_missing(edge))
-        {
+        if is_zero_input_phony(edge) && phony_output_missing(edge) {
             for o in edge.outputs.iter().chain(&edge.implicit_outputs) {
                 dirty.insert(o.clone());
             }
@@ -619,8 +617,7 @@ fn schedule(
                         .chain(&edge.implicit_inputs)
                         .any(|input| dirty.contains(input));
                     for output in edge.outputs.iter().chain(&edge.implicit_outputs) {
-                        let mtime = if is_zero_input_phony(&edge) { mtime_of(output) } else { newest_input };
-                        phony_mtimes.insert(output.clone(), mtime);
+                        phony_mtimes.insert(output.clone(), mtime_of(output).or(newest_input));
                         if input_dirty {
                             dirty.insert(output.clone());
                         }
