@@ -199,7 +199,7 @@ fn a_header_missing_when_the_build_starts_counts_as_missing() {
     // The writer brings the header back with a time older than the reader.
     let edges = "\
 build writer: run source
-  do = cp source writer; touch -d @1000 header.h
+  do = cp source writer; touch -t 200101010000 header.h
 build reader: report || writer
   do = cp source reader
   reports = header.h
