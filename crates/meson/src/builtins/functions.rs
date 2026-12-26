@@ -2964,9 +2964,10 @@ fn file_stem_of(path: &str) -> String {
 }
 
 fn builtin_vcs_tag(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
-    let input = VM::get_arg_str(args, "input", usize::MAX)
-        .unwrap_or("")
-        .to_string();
+    let mut input = Vec::new();
+    if let Some(value) = VM::get_arg_value(args, "input") {
+        collect_input_parts(vm, value, &mut input)?;
+    }
     let output = VM::get_arg_str(args, "output", usize::MAX)
         .ok_or("vcs_tag requires 'output'")?
         .to_string();
@@ -2982,17 +2983,26 @@ fn builtin_vcs_tag(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
         format!("{}/{}", vm.source_root, vm.current_subdir)
     };
 
+    let install = VM::get_arg_bool(args, "install", false);
+    let install_dir = VM::get_arg_str(args, "install_dir", usize::MAX).map(String::from);
+    if install && install_dir.is_none() {
+        return Err("vcs_tag: \"install_dir\" keyword argument must be set when \"install\" is true.".to_string());
+    }
+
     // As Meson: an explicit command runs as given (its program resolved like
     // find_program); otherwise a git checkout at or above the source directory
     // supplies `git describe`, and without one the fallback is the tag.
-    let mut vcs_command = VM::get_arg_string_array(args, "command");
-    if let Some(program) = vcs_command.first_mut() {
-        if let Ok(Object::ExternalProgram(found)) = resolve_command_program(vm, program) {
-            *program = found.path;
-        }
+    let mut vcs_command = Vec::new();
+    let mut depends = Vec::new();
+    if let Some(value) = VM::get_arg_value(args, "command") {
+        // Without its program the command fails, and the fallback is the tag.
+        let value = resolve_command_first(vm, value).unwrap_or_else(|_| value.clone());
+        collect_command_parts(vm, &value, &mut vcs_command, &mut depends);
+        wrap_script_command(&mut vcs_command);
     } else if Path::new(&source_dir).ancestors().any(|dir| dir.join(".git").exists()) {
-        if let Ok(Object::ExternalProgram(git)) = resolve_command_program(vm, "git") {
-            vcs_command = vec![git.path, "describe".into(), "--dirty=+".into(), "--always".into()];
+        if let Ok(git) = resolve_command_program(vm, "git") {
+            collect_command_parts(vm, &git, &mut vcs_command, &mut depends);
+            vcs_command.extend(["describe".into(), "--dirty=+".into(), "--always".into()]);
         }
     }
 
@@ -3016,21 +3026,17 @@ fn builtin_vcs_tag(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
         name: format!("vcs_tag_{}", output),
         id: id.clone(),
         command,
-        input: if input.is_empty() {
-            vec![]
-        } else {
-            vec![input]
-        },
+        input,
         output: vec![output.clone()],
-        depends: Vec::new(),
+        depends,
         depend_files: Vec::new(),
         depfile: None,
         capture: false,
         feed: false,
-        install: false,
-        install_dir: Vec::new(),
-        install_mode: None,
-        install_tag: Vec::new(),
+        install,
+        install_dir: install_dir.into_iter().collect(),
+        install_mode: get_install_mode(args, install)?,
+        install_tag: strings_or_false(args, "install_tag"),
         subproject: vm.subproject_name.clone(),
         build_by_default: true,
         build_always_stale: true,

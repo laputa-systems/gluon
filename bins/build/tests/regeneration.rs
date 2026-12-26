@@ -116,11 +116,12 @@ fn regeneration_keeps_the_environment_of_the_first_setup() {
 fn always_stale_targets_run_in_every_build() {
     let project = Project::new("always-stale", &[
         ("meson.build", "project('m')
-tag = vcs_tag(command: ['cat', 'tag'], input: 'tag.in', output: 'tag.h')
+tag = vcs_tag(command: [files('tag.sh'), 'tag'], input: files('tag.in'), output: 'tag.h', install: true, install_dir: 'share')
 custom_target('copy', input: tag, output: 'copy', command: ['sh', '-c', 'cp \"$1\" \"$2\"; echo run >> copies', 'sh', '@INPUT@', '@OUTPUT@'], build_by_default: true)
 custom_target('always', output: 'always', command: ['sh', '-c', 'touch \"$1\"; echo run >> always-runs', 'sh', '@OUTPUT@'], build_always_stale: true, build_by_default: true)
 "),
         ("tag.in", "tag @VCS_TAG@\n"),
+        ("tag.sh", "#!/bin/sh\ncat \"$1\"\n"),
         ("tag", "first"),
     ]);
     project.setup(&[]);
@@ -136,6 +137,14 @@ custom_target('always', output: 'always', command: ['sh', '-c', 'touch \"$1\"; e
     project.build();
     assert_eq!(project.built("copies"), "run\n");
     assert_eq!(project.built("always-runs"), "run\n".repeat(4));
+
+    project.edit("tag.sh", "#!/bin/sh\necho third\n");
+    project.build();
+    assert_eq!(project.built("copy"), "tag third\n");
+    let installed = project.dir.join("installed");
+    let output = project.tool(&["meson", "install", "-C", "build", "--destdir", installed.to_str().unwrap()], &[]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(fs::read_to_string(installed.join("usr/local/share/tag.h")).unwrap(), "tag third\n");
 }
 
 #[test]
