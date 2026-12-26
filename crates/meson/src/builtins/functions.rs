@@ -3987,7 +3987,7 @@ tree - it's not recommended to do this."
                     ));
                 }
             }
-            let full = if vm.current_subdir.is_empty() {
+            let full = if s.starts_with('/') || vm.current_subdir.is_empty() {
                 s.clone()
             } else {
                 format!("{}/{}", vm.current_subdir, s)
