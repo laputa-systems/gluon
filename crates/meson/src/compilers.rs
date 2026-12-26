@@ -223,6 +223,28 @@ pub fn check_header(compiler: &CompilerData, header: &str) -> bool {
     try_compile_code(compiler, &code, &[])
 }
 
+/// Existence and usability are distinct C/C++ DSL probes. Keep the internal
+/// check_header above as the compile-only detection check.
+pub(crate) fn probe_c_header(
+    compiler: &CompilerData,
+    header: &str,
+    prefix: &str,
+    extra: &[String],
+    usable: bool,
+) -> bool {
+    if usable {
+        let code = format!("{prefix}\n#include <{header}>");
+        try_compile_code(compiler, &code, extra)
+    } else {
+        // The fallback for preprocessors without __has_include runs in the
+        // same probe; a failed preprocessor is not retried as a compile check.
+        let code = format!(
+            "{prefix}\n#ifdef __has_include\n#if !__has_include(\"{header}\")\n#error \"Header '{header}' could not be found\"\n#endif\n#else\n#include <{header}>\n#endif"
+        );
+        try_preprocess_code(compiler, &code, extra).is_some()
+    }
+}
+
 /// Check if a symbol exists in a header
 pub fn check_header_symbol(
     compiler: &CompilerData,

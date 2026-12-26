@@ -2647,6 +2647,12 @@ fn module_found(_vm: &mut VM, obj: &Object, _args: &[CallArg]) -> Result<Object,
 
 /// Resolve include_directories and dependencies kwargs to -I flags
 fn resolve_include_dirs(vm: &VM, args: &[CallArg]) -> Result<Vec<String>, String> {
+    let mut result = resolve_direct_include_dirs(vm, args)?;
+    result.extend(resolve_dependency_include_dirs(vm, args));
+    Ok(result)
+}
+
+fn resolve_direct_include_dirs(vm: &VM, args: &[CallArg]) -> Result<Vec<String>, String> {
     let mut result = Vec::new();
     let inc_value = VM::get_arg_value(args, "include_directories");
 
@@ -2685,6 +2691,11 @@ fn resolve_include_dirs(vm: &VM, args: &[CallArg]) -> Result<Vec<String>, String
         }
     }
 
+    Ok(result)
+}
+
+fn resolve_dependency_include_dirs(vm: &VM, args: &[CallArg]) -> Vec<String> {
+    let mut result = Vec::new();
     // Also resolve include dirs from dependencies kwarg
     let dep_value = VM::get_arg_value(args, "dependencies");
     let process_dep = |dep: &Object, result: &mut Vec<String>| {
@@ -2715,7 +2726,7 @@ fn resolve_include_dirs(vm: &VM, args: &[CallArg]) -> Result<Vec<String>, String
         _ => {}
     }
 
-    Ok(result)
+    result
 }
 
 /// Flatten positional arguments into a list of strings.
@@ -2927,28 +2938,91 @@ fn compiler_cmd_array(_vm: &mut VM, obj: &Object, _args: &[CallArg]) -> Result<O
     }
 }
 
-fn compiler_has_header(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, String> {
-    if let Object::Compiler(c) = obj {
-        if let Some(result) = check_required_disabled(args, "compiler.has_header") {
-            return result;
+fn compiler_has_header(vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, String> {
+    compiler_header_probe(vm, obj, args, false)
+}
+
+/// The selected C/C++ GNU-style compiler methods have separate existence and
+/// usability probes; internal detection retains the historical check_header.
+fn compiler_header_probe(
+    vm: &VM,
+    obj: &Object,
+    args: &[CallArg],
+    usable: bool,
+) -> Result<Object, String> {
+    let Object::Compiler(c) = obj else {
+        return Err("Not a compiler".to_string());
+    };
+    let c_like = matches!(c.language.as_str(), "c" | "cpp" | "c++")
+        && matches!(c.id.as_str(), "gcc" | "clang");
+    let method = if usable && c_like { "compiler.check_header" } else { "compiler.has_header" };
+    if c_like {
+        if let Some(other) = VM::get_arg_value(args, "required") {
+            if !matches!(other, Object::Bool(_) | Object::Feature(_)) {
+                return Err(format!(
+                    "{method} keyword argument 'required' was of type {} but should have been one of: bool, Feature",
+                    other.type_name()
+                ));
+            }
         }
-        let header = VM::get_positional_args(args)
-            .first()
-            .map(|v| v.to_string_value())
-            .unwrap_or_default();
-        let result = crate::compilers::check_header(c, &header);
-        check_required_result(
-            args,
-            result,
-            &format!(
-                "{} header '{}' not found",
-                c.language.to_uppercase(),
-                header
-            ),
-        )
-    } else {
-        Err("Not a compiler".to_string())
     }
+    if let Some(result) = check_required_disabled(args, method) {
+        return result;
+    }
+    let header = VM::get_positional_args(args)
+        .first()
+        .map(|v| v.to_string_value())
+        .unwrap_or_default();
+    let result = if c_like {
+        let extra = header_probe_args(vm, args)?;
+        let prefix = crate::compilers::get_prefix_from_args(args);
+        crate::compilers::probe_c_header(c, &header, &prefix, &extra, usable)
+    } else {
+        crate::compilers::check_header(c, &header)
+    };
+    let failure = if usable && c_like { "not usable" } else { "not found" };
+    let language = if c_like && matches!(c.language.as_str(), "cpp" | "c++") {
+        "C++".to_string()
+    } else {
+        c.language.to_uppercase()
+    };
+    check_required_result(args, result, &format!("{language} header '{header}' {failure}"))
+}
+
+/// Direct declaration includes precede explicit includes, and dependency
+/// include paths follow both. Ordinary dependency compiler flags precede
+/// explicit flags, so explicit definitions can override dependency definitions.
+fn header_probe_args(vm: &VM, args: &[CallArg]) -> Result<Vec<String>, String> {
+    let mut result = resolve_direct_include_dirs(vm, args)?;
+    let mut dep_include_args = Vec::new();
+    let mut add_dep = |value: &Object| {
+        if let Object::Dependency(dep) = value {
+            let mut flags = dep.compile_args.iter();
+            while let Some(flag) = flags.next() {
+                if flag.starts_with("-I") {
+                    dep_include_args.push(flag.clone());
+                    if flag == "-I" {
+                        if let Some(path) = flags.next() {
+                            dep_include_args.push(path.clone());
+                        }
+                    }
+                } else {
+                    result.push(flag.clone());
+                }
+            }
+        }
+    };
+    match VM::get_arg_value(args, "dependencies") {
+        Some(Object::Array(deps)) => {
+            for dep in deps { add_dep(dep); }
+        }
+        Some(dep) => add_dep(dep),
+        None => {}
+    };
+    result.extend(crate::compilers::extra_args_from_callargs(args));
+    result.extend(resolve_dependency_include_dirs(vm, args));
+    result.extend(dep_include_args);
+    Ok(result)
 }
 
 fn compiler_has_header_symbol(
@@ -3000,8 +3074,8 @@ fn compiler_has_header_symbol(
     }
 }
 
-fn compiler_check_header(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, String> {
-    compiler_has_header(_vm, obj, args)
+fn compiler_check_header(vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, String> {
+    compiler_header_probe(vm, obj, args, true)
 }
 
 fn args_with_language_std(vm: &VM, compiler: &CompilerData, args: &[CallArg]) -> Vec<CallArg> {
