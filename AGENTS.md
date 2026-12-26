@@ -55,6 +55,8 @@ same passing runs and every other run of that commit passing too. Do not tag rel
   and commands.
 - Option files: `bins/meson/tests/option_files.rs` checks rejected statements and
   their positions, option values, and optional subprojects.
+- Regeneration: `bins/build/tests/regeneration.rs` checks that definition edits
+  rewrite `build.ninja` once and keep the first setup's compiler and flags.
 - Crate unit tests and engine equivalence cover public Rust behavior and generated
   Ninja manifests. Install and introspection JSON have CLI and install fixtures.
 - FFmpeg-build, Laputa and Play are [consumers](docs/testing.md#consumer-checks).

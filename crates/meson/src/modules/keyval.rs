@@ -27,6 +27,7 @@ fn keyval_load(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, S
             .join(&path_str)
     };
 
+    vm.add_definition_file(&full_path);
     let content = std::fs::read_to_string(&full_path)
         .map_err(|e| format!("keyval.load: cannot read '{}': {}", full_path.display(), e))?;
 
