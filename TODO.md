@@ -31,6 +31,15 @@ Next: 68
 - **Fix with:** reference-parity
 - **Effort:** M
 
+### GLU-54 · P2 · edges do not wait for what a dyndep file written in the same build adds
+
+- **Area:** Ninja dyndep
+- **Where:** crates/ninja/src/build/runner.rs (`schedule`, `merge_dyndep`)
+- **Problem:** Generate `y` and the dyndep file `dd` in one build, where `dd` says that `a` reads `y`. Ninja 1.13.2 builds `dd`, `y`, then `a`. Gluon with `-j1` runs `a` before `y`, and a clean build fails because `y` is missing. After an edit that rewrites both, `a` keeps the old `y` until the next build. An output that `dd` adds has the same problem for readers that only name it in a depfile.
+- **Recommendation:** When a dyndep file is loaded, add its inputs and outputs to the scheduler's ordering and check the readers of its new outputs again, as `Plan::DyndepsLoaded` does.
+- **Fix with:** reference-parity
+- **Effort:** M
+
 ### GLU-19 · P3 · shared libraries have no symbol-extractor edge
 
 - **Area:** meson
@@ -110,15 +119,6 @@ Next: 68
 - **Problem:** `meson test` refuses `--gdb`, `--gdb-path` and `--interactive` by name, and a test setup with `gdb: true` fails. The JUnit log (`meson-logs/testlog.junit.xml`) is written and compared with Meson's in the differential fixture.
 - **Recommendation:** Add the interactive modes only when a consumer needs them.
 - **Acceptance:** A consumer that needs gdb or interactive runs gets them with Meson 1.12.1 behavior.
-- **Fix with:** reference-parity
-- **Effort:** M
-
-### GLU-51 · P3 · a generated header known only from a depfile is not built first
-
-- **Area:** Ninja dependency discovery
-- **Where:** crates/ninja/src/build/plan.rs (`build_plan_with_producers`), crates/ninja/src/build/runner.rs (`load_discovered`)
-- **Problem:** Build `out` from an edge whose depfile names `gen.h`, generate `gen.h` from `src`, and declare no dependency between the two edges. After `out` and `gen.h` are built, edit `src` and build `out`. Ninja 1.13.2 adds recorded dependencies to the graph, so it runs both edges. Gluon plans from the manifest alone and reports no work, leaving `out` stale. An order-only input on `gen.h`, which Meson writes, avoids it.
-- **Recommendation:** Load recorded dependencies before planning so that their producers join the plan and its ordering, and report a cycle as Ninja does.
 - **Fix with:** reference-parity
 - **Effort:** M
 

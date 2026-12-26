@@ -7,6 +7,7 @@ pub use state::log;
 mod command;
 pub(crate) mod dyndep;
 mod expand;
+mod files;
 mod interrupt;
 mod jobserver;
 pub mod plan;

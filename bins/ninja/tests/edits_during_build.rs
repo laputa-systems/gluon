@@ -136,3 +136,57 @@ fn a_log_from_an_earlier_version_neither_hides_an_edit_nor_forces_a_build() {
     assert!(!build(&dir), "the old log forced a build");
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn an_output_that_a_failed_command_wrote_is_built_again() {
+    // Ninja 1.13.2 takes the half-written output for a finished one.
+    for bindings in ["", "  restat = 1\n", "  generator = 1\n", "  depfile = $out.d\n"] {
+        let manifest = format!(
+            "rule copy\n  command = echo half > $out; test ! -e broken && cp source $out && echo '$out: source' > $out.d\n{bindings}build out: copy source\n"
+        );
+        let dir = scratch("failed", &manifest);
+        assert!(build(&dir));
+        fs::remove_file(dir.join("out")).unwrap();
+        fs::write(dir.join("broken"), "").unwrap();
+        assert!(!ninja(&dir).output().unwrap().status.success());
+        fs::remove_file(dir.join("broken")).unwrap();
+        assert!(build(&dir), "kept the half-written output{bindings}");
+        assert_eq!(fs::read_to_string(dir.join("out")).unwrap(), "old");
+        assert!(!build(&dir));
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn a_failed_command_that_wrote_nothing_leaves_its_output_current() {
+    let manifest = "rule copy\n  command = test ! -e broken && cp source $out\nbuild out: copy source\n";
+    let dir = scratch("untouched", manifest);
+    assert!(build(&dir));
+    fs::write(dir.join("broken"), "").unwrap();
+    fs::write(dir.join("build.ninja"), manifest.replace("cp ", "cp -f ")).unwrap();
+    assert!(!ninja(&dir).output().unwrap().status.success());
+    fs::write(dir.join("build.ninja"), manifest).unwrap();
+    assert!(!build(&dir));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_output_that_another_edge_or_a_person_changes_stays_current() {
+    let manifest = "\
+rule first
+  command = cp source first
+rule second
+  command = sleep 0.02 && echo more >> first && cp first second
+build first: first source
+build second: second || first
+";
+    let dir = scratch("two-writers", manifest);
+    assert!(build(&dir));
+    for _ in 0..2 {
+        assert!(!build(&dir), "the second command's edit forced a build");
+    }
+    fs::write(dir.join("second"), "by hand").unwrap();
+    assert!(!build(&dir));
+    assert_eq!(fs::read_to_string(dir.join("second")).unwrap(), "by hand");
+    fs::remove_dir_all(dir).unwrap();
+}
