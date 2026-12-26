@@ -51,7 +51,8 @@ fn zero_input_phony_observes_existing_files_and_forces_missing_outputs() {
     let output_mtime = fs::metadata(dir.join("out")).unwrap().modified().unwrap();
     fs::write(dir.join("input"), "second").unwrap();
     let newer = output_mtime + Duration::from_millis(1);
-    while SystemTime::now() <= newer { std::thread::sleep(Duration::from_millis(1)); }
+    // The next command must start in a later tick of the file clock.
+    std::thread::sleep(newer.duration_since(SystemTime::now()).unwrap_or_default() + Duration::from_millis(20));
     File::open(dir.join("input")).unwrap().set_times(FileTimes::new().set_modified(newer)).unwrap();
     assert!(String::from_utf8_lossy(&run(&dir, &["-n"]).stdout).contains("cp input out"));
     assert_eq!(fs::read_to_string(dir.join("out")).unwrap(), "first");
