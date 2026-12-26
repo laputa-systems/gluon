@@ -143,15 +143,27 @@ fn custom_targets_follow_the_files_and_programs_they_name() {
     let project = Project::new("named-inputs", &[
         ("meson.build", "project('m', 'c')
 tool = executable('tool', 'tool.c')
-custom_target('out', output: 'out', command: ['sh', '-c', 'touch \"$1\"; echo run >> runs', 'sh', '@OUTPUT@'], depend_files: ['one.txt', files('two.txt')], depends: tool, build_by_default: true)
+both = both_libraries('both', 'both.c')
+custom_target('out', output: 'out', command: ['sh', '-c', 'touch \"$1\"; echo run >> runs', 'sh', '@OUTPUT@'], input: 'in put.txt', depend_files: ['one.txt', [files('two words.txt', 'a:b$c.txt')]], depends: [[tool], [[both]]], build_by_default: true)
 "),
         ("tool.c", "int main(void) { return 0; }\n"),
+        ("both.c", "int both(void) { return 0; }\n"),
+        ("in put.txt", ""),
         ("one.txt", ""),
-        ("two.txt", ""),
+        ("two words.txt", ""),
+        ("a:b$c.txt", ""),
     ]);
     project.setup(&[]);
     project.build();
-    for (path, contents) in [("one.txt", "edited"), ("two.txt", "edited"), ("tool.c", "int main(void) { return 1; }\n")] {
+    let edits = [
+        ("in put.txt", "edited"),
+        ("one.txt", "edited"),
+        ("two words.txt", "edited"),
+        ("a:b$c.txt", "edited"),
+        ("tool.c", "int main(void) { return 1; }\n"),
+        ("both.c", "int both(void) { return 1; }\n"),
+    ];
+    for (path, contents) in edits {
         fs::remove_file(project.dir.join("build/runs")).unwrap();
         project.edit(path, contents);
         project.build();

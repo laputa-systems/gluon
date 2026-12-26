@@ -2286,17 +2286,8 @@ fn builtin_custom_target(vm: &mut VM, args: &[CallArg]) -> Result<Object, String
     let build_always_stale = VM::get_arg_bool(args, "build_always_stale", false);
     let depfile = VM::get_arg_str(args, "depfile", usize::MAX).map(String::from);
     let mut ct_depends: Vec<Object> = Vec::new();
-    if let Some(dep_val) = VM::get_arg_value(args, "depends") {
-        let items = match dep_val {
-            Object::Array(items) => items.as_slice(),
-            item => std::slice::from_ref(item),
-        };
-        for item in items {
-            ct_depends.push(match item {
-                Object::BuildTarget(target) => built_target_file(target),
-                other => other.clone(),
-            });
-        }
+    if let Some(depends) = VM::get_arg_value(args, "depends") {
+        push_custom_target_depends(depends, &mut ct_depends);
     }
     for dep in command_deps {
         if !ct_depends
@@ -4999,6 +4990,7 @@ fn collect_command_parts(
             deps.push(built_target_file(t));
             command.push(target_output_path(&vm.build_root, &t.subdir, output));
         }
+        Object::BothLibraries(shared, _) => collect_command_parts(vm, shared, command, deps),
         Object::CustomTarget(r) => {
             if let Some(output) = r.outputs.first() {
                 deps.push(Object::File(FileData {
@@ -5020,6 +5012,28 @@ fn collect_command_parts(
             }
         }
         other => command.push(other.to_string_value()),
+    }
+}
+
+fn push_custom_target_depends(value: &Object, depends: &mut Vec<Object>) {
+    match value {
+        Object::Array(items) => {
+            for item in items {
+                push_custom_target_depends(item, depends);
+            }
+        }
+        Object::BothLibraries(shared, _) => push_custom_target_depends(shared, depends),
+        Object::BuildTarget(target) => depends.push(built_target_file(target)),
+        Object::ExternalProgram(program) => {
+            if Path::new(&program.path).is_absolute() {
+                depends.push(Object::File(FileData {
+                    path: program.path.clone(),
+                    subdir: String::new(),
+                    is_built: false,
+                }));
+            }
+        }
+        other => depends.push(other.clone()),
     }
 }
 
