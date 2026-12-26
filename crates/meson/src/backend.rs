@@ -638,11 +638,6 @@ impl NinjaBackend {
             }
         };
         let inputs: Vec<String> = ct.input.iter().map(source_path).collect();
-        // Build lines name generated files as their own edges do, unescaped.
-        let listed_path = |i: &String| {
-            let path = source_path(i);
-            if Path::new(i).starts_with(&self.build_root) { path } else { escape_build_path(&path) }
-        };
 
         let mut command_parts = Vec::new();
         for part in &ct.command {
@@ -742,7 +737,7 @@ impl NinjaBackend {
                 }
                 Object::File(f) => {
                     if Path::new(&f.path).is_absolute() {
-                        order_only.push(listed_path(&f.path));
+                        order_only.push(source_path(&f.path));
                     } else if f.is_built {
                         let d = if f.subdir.is_empty() {
                             String::new()
@@ -761,7 +756,7 @@ impl NinjaBackend {
             }
         }
 
-        order_only.extend(ct.depend_files.iter().map(listed_path));
+        order_only.extend(ct.depend_files.iter().map(source_path));
         if ct.build_always_stale {
             order_only.push("PHONY".to_string());
         }
@@ -769,13 +764,13 @@ impl NinjaBackend {
         write!(
             out,
             "build {}: {} {}",
-            outputs.join(" "),
+            escape_build_paths(outputs),
             rule,
-            ct.input.iter().map(listed_path).collect::<Vec<_>>().join(" ")
+            escape_build_paths(&inputs)
         )
         .unwrap();
         if !order_only.is_empty() {
-            write!(out, " | {}", order_only.join(" ")).unwrap();
+            write!(out, " | {}", escape_build_paths(&order_only)).unwrap();
         }
         writeln!(out).unwrap();
         let mut env_keys: Vec<&String> = ct.env.keys().collect();
@@ -858,7 +853,7 @@ impl NinjaBackend {
         for (input, output) in pp.inputs.iter().zip(pp.outputs.iter()) {
             write!(out, "build {}: {} {}", output, rule, self.build_relative(input)).unwrap();
             if !order_only.is_empty() {
-                write!(out, " | {}", order_only.join(" ")).unwrap();
+                write!(out, " | {}", escape_build_paths(&order_only)).unwrap();
             }
             writeln!(out).unwrap();
             writeln!(out, "  DEPFILE = {}.d", output).unwrap();
@@ -956,8 +951,9 @@ impl NinjaBackend {
     fn write_aliases(&self, out: &mut String, build_data: &BuildData) -> Result<(), String> {
         for target in &build_data.run_targets {
             let name = target.ninja_name();
+            let listed_name = escape_build_path(&name);
             if target.command.is_empty() {
-                writeln!(out, "build {name}: phony {}", self.order_only_paths(&target.depends).join(" ")).unwrap();
+                writeln!(out, "build {listed_name}: phony {}", escape_build_paths(&self.order_only_paths(&target.depends))).unwrap();
                 writeln!(out).unwrap();
                 continue;
             }
@@ -989,7 +985,7 @@ impl NinjaBackend {
                 subproject: target.subproject.clone(),
             };
             let output = format!("meson-internal__{name}");
-            writeln!(out, "build {name}: phony {output}").unwrap();
+            writeln!(out, "build {listed_name}: phony {}", escape_build_path(&output)).unwrap();
             writeln!(out).unwrap();
             self.write_custom_command(out, &command, &[output], &format!("Running external command {}", target.name))?;
             writeln!(out, "  pool = console").unwrap();
@@ -1190,7 +1186,7 @@ impl NinjaBackend {
             }
         }
 
-        writeln!(out, "build all: phony {}", defaults.join(" ")).unwrap();
+        writeln!(out, "build all: phony {}", escape_build_paths(&defaults)).unwrap();
         writeln!(out).unwrap();
         writeln!(out, "default all").unwrap();
 
@@ -2041,6 +2037,12 @@ fn group_libraries(args: Vec<String>) -> Vec<String> {
 /// Escape a path for a build line, where a space or a colon would end it.
 fn escape_build_path(path: &str) -> String {
     path.replace('$', "$$").replace(' ', "$ ").replace(':', "$:")
+}
+
+/// Escape raw path tokens only when emitting a Ninja build line. Command
+/// arguments use shell quoting instead, and must never contain these escapes.
+fn escape_build_paths(paths: &[String]) -> String {
+    paths.iter().map(|path| escape_build_path(path)).collect::<Vec<_>>().join(" ")
 }
 
 fn quote_argument(argument: &str) -> String {
