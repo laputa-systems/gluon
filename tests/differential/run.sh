@@ -176,6 +176,45 @@ compare_test_commands() {
   return 0
 }
 
+# Runs each line of the fixture's install-commands file, `EXIT ARGS...`, as
+# `meson install ARGS` in both build directories, each into a new DESTDIR.
+# Compares the exit status and the installed trees.
+compare_install_commands() {
+  local id=$1 src=$2 ref_build=$3 cand_build=$4 work=$5
+  local expected rest ref_exit cand_exit step=0 tool
+  local -a args
+  while IFS=' ' read -r expected rest; do
+    [ -z "$expected" ] && continue
+    IFS=' ' read -r -a args <<<"$rest"
+    step=$((step+1))
+    NINJA="$ref_ninja" DESTDIR="$work/dest$step" "$ref_meson" install -C "$ref_build" ${args[@]+"${args[@]}"} >"$work/install$step.log" 2>&1 </dev/null
+    ref_exit=$?
+    PATH="$CAND_BIN:$PATH" DESTDIR="$work/cand_dest$step" "$GLUON_MESON" install -C "$cand_build" ${args[@]+"${args[@]}"} >"$work/cand_install$step.log" 2>&1 </dev/null
+    cand_exit=$?
+    if [ "$ref_exit" != "$expected" ] || [ "$cand_exit" != "$expected" ]; then
+      printf 'FAIL %s "meson install %s" exit expected=%s ref=%s cand=%s\n' "$id" "$rest" "$expected" "$ref_exit" "$cand_exit" >>"$TMPBASE/results.log"
+      return 1
+    fi
+    for tool in '' cand_; do
+      if [ -e "$work/${tool}dest$step" ]; then
+        python3 "$DIFF_DIR/install_snapshot.py" "$work/${tool}dest$step" >"$work/${tool}tree$step.txt" || return 1
+      else
+        printf 'nothing written\n' >"$work/${tool}tree$step.txt"
+      fi
+    done
+    if ! cmp -s "$work/tree$step.txt" "$work/cand_tree$step.txt"; then
+      printf 'FAIL %s "meson install %s" installed trees differ\n' "$id" "$rest" >>"$TMPBASE/results.log"
+      diff "$work/tree$step.txt" "$work/cand_tree$step.txt" >>"$TMPBASE/results.log"
+      return 1
+    fi
+  done <"$src/install-commands"
+  if [ "$step" = 0 ]; then
+    printf 'FAIL %s install-commands is empty\n' "$id" >>"$TMPBASE/results.log"
+    return 1
+  fi
+  return 0
+}
+
 run_compare_meson() {
   id=$1
   name=$2
@@ -349,6 +388,9 @@ run_compare_meson() {
         return 1
       fi
     fi
+  fi
+  if [ -f "$src/install-commands" ]; then
+    compare_install_commands "$id" "$src" "$ref_build" "$cand_build" "$work" || return 1
   fi
   if [ -f "$src/test-commands" ]; then
     compare_test_commands "$id" "$src" "$ref_build" "$cand_build" "$work" "$src_copy" || return 1

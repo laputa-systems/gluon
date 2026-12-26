@@ -2210,7 +2210,7 @@ mod assertion_tests {
             command: vec![], input: vec![], output: vec!["a".into(), "b".into()],
             depends: vec![], depend_files: vec![], depfile: None,
             capture: false, feed: false, install: true,
-            install_dir: vec!["share/two".into()], install_tag: vec![],
+            install_dir: vec!["share/two".into()], install_mode: None, install_tag: vec![], subproject: String::new(),
             build_by_default: true, build_always_stale: false,
             env: HashMap::new(), subdir: String::new(),
         };
@@ -2220,6 +2220,7 @@ mod assertion_tests {
                 source: "/build/b".into(), destination: "share/two/b".into(),
                 mode: None, kind: "target".into(), follow_symlinks: None,
                 install_rpath: None, build_rpaths: vec![],
+                ..Default::default()
             }],
             ..Default::default()
         };

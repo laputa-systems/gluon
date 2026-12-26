@@ -89,7 +89,9 @@ fn rust_bindgen(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, 
         feed: false,
         install: false,
         install_dir: Vec::new(),
+        install_mode: None,
         install_tag: Vec::new(),
+        subproject: vm.subproject_name.clone(),
         build_by_default: true,
         build_always_stale: false,
         env: std::collections::HashMap::new(),
@@ -148,6 +150,7 @@ fn rust_proc_macro(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Objec
         install: false,
         install_dir: None,
         install_mode: None,
+        install_tag: None,
         install_rpath: String::new(),
         build_rpath: String::new(),
         pic: Some(true),
@@ -173,6 +176,7 @@ fn rust_proc_macro(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Objec
         soversion: None,
         darwin_versions: None,
         shared_library_only: false,
+        subproject: vm.subproject_name.clone(),
     };
 
     let target_ref = BuildTargetRef {

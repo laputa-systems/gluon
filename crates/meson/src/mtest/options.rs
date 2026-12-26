@@ -135,7 +135,7 @@ impl TestOptions {
 }
 
 /// Splits `--flag=value` and `-fvalue`.
-fn split_flag(arg: &str) -> (&str, Option<&str>) {
+pub(crate) fn split_flag(arg: &str) -> (&str, Option<&str>) {
     if arg.starts_with("--") {
         return arg.split_once('=').map_or((arg, None), |(flag, value)| (flag, Some(value)));
     }

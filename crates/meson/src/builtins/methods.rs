@@ -2144,7 +2144,9 @@ fn meson_add_install_script(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Res
     vm.build_data.install_scripts.push(InstallScriptData {
         command,
         skip_if_destdir: VM::get_arg_bool(args, "skip_if_destdir", false),
+        dry_run: VM::get_arg_bool(args, "dry_run", false),
         install_tag: VM::get_arg_str(args, "install_tag", usize::MAX).map(String::from),
+        subproject: vm.subproject_name.clone(),
     });
     Ok(Object::None)
 }
@@ -2553,7 +2555,9 @@ fn generator_process(vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Obje
                 feed: false,
                 install: false,
                 install_dir: Vec::new(),
+                install_mode: None,
                 install_tag: Vec::new(),
+                subproject: vm.subproject_name.clone(),
                 build_by_default: true,
                 build_always_stale: false,
                 env: HashMap::new(),

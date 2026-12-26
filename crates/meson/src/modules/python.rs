@@ -179,6 +179,7 @@ fn python_extension_module(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Resu
         install,
         install_dir,
         install_mode: None,
+        install_tag: None,
         install_rpath: String::new(),
         build_rpath: String::new(),
         pic: Some(true),
@@ -208,6 +209,7 @@ fn python_extension_module(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Resu
         soversion: None,
         darwin_versions: None,
         shared_library_only: false,
+        subproject: vm.subproject_name.clone(),
     };
 
     let target_ref = BuildTargetRef {
