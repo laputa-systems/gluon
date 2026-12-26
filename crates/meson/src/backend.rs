@@ -2230,6 +2230,24 @@ pub fn write_introspection(
             targets.push(custom_target_introspection(target, &install_plan.source_root, build_root, install_plan)?);
         }
     }
+    for target in &build_data.run_targets {
+        let name = &target.name;
+        let id = if target.subdir.is_empty() {
+            format!("{name}@run")
+        } else {
+            let hash = crate::file_hash::Algorithm::Sha256.digest(target.subdir.as_bytes())
+                .map_err(|error| format!("Cannot hash run target subdirectory: {error}"))?;
+            format!("{}@@{name}@run", &hash[..7])
+        };
+        let defined_in = Path::new(&install_plan.source_root).join(&target.subdir).join("meson.build").to_string_lossy().into_owned();
+        let filename = Path::new(build_root).join(&target.subdir).join(name).to_string_lossy().into_owned();
+        targets.push(deser_value::value!({
+            "name": name.clone(), "id": id,
+            "type": if target.command.is_empty() { "alias" } else { "run" },
+            "defined_in": defined_in, "filename": [filename],
+            "build_by_default": false, "installed": false,
+        }));
+    }
     std::fs::write(
         format!("{}/intro-targets.json", intro_dir),
         JSON_PRETTY.to_string(&deser_value::Value::from(targets)).unwrap(),

@@ -487,6 +487,7 @@ impl Cli {
     fn parse_internal_help(args: &[String]) -> Option<CliCommand> {
         let name = args.first()?;
         if name == cli_short_h!() || name == cli_long_help!() { return Some(CliCommand::Help(Some(cli_long_internal!().into()))); }
+        if name == cli_command_gettext!() && args.len() > 2 { return None; }
         let mut i = 1;
         while i < args.len() {
             let arg = args[i].as_str();

@@ -2414,7 +2414,7 @@ fn builtin_alias_target(vm: &mut VM, args: &[CallArg]) -> Result<Object, String>
 }
 
 /// Record a target that only runs by name, and return what other targets depend on.
-fn record_run_target(
+pub(crate) fn record_run_target(
     vm: &mut VM,
     name: String,
     command: Vec<String>,
