@@ -1,5 +1,55 @@
 Prefix: GLU
-Next: 57
+Next: 63
+
+### GLU-59 · P1 · i18n.gettext() ignores the LINGUAS file
+
+- **Area:** meson
+- **Where:** `crates/meson/src/modules/i18n.rs` (`i18n_gettext`)
+- **Problem:** Without `languages:`, Meson reads the languages from the LINGUAS file beside the `.po` files. gluon makes no translation and reports nothing, so Linux-PAM 1.7.3, xkeyboard-config 2.41 and fontconfig 2.15.0 install without any. `msgfmt_args`, the `localedir` option and the returned targets are missing too.
+- **Recommendation:** Follow `gettext()` in `mesonbuild/modules/i18n.py`, including the `pot` and `update-po` targets and the warning when `msgfmt` is not found.
+- **Acceptance:** The three projects install the same files as with Meson 1.12.1, and a differential fixture covers LINGUAS and `languages:`.
+- **Fix with:** reference-parity
+- **Effort:** S
+
+### GLU-60 · P1 · A C program that takes C++ objects links with the C linker
+
+- **Area:** meson
+- **Where:** `crates/meson/src/backend.rs` (`link_language`, `extracted_objects`)
+- **Problem:** Meson picks the linker from the languages of a target's sources and of the objects it takes with `objects:`. gluon looks at the sources only, so the tests of libplacebo 6.338.2 do not link.
+- **Recommendation:** Count the languages of extracted objects when choosing the linker, as `process_compilers_late()` does.
+- **Acceptance:** libplacebo builds with `-Dtests=true`, and a differential fixture links a C program with the objects of a C++ library.
+- **Fix with:** reference-parity
+- **Effort:** S
+
+### GLU-62 · P1 · add_languages() does not write the language's compile rule
+
+- **Area:** meson
+- **Where:** `crates/meson/src/builtins/functions.rs` (`builtin_add_languages`), `crates/meson/src/backend.rs` (`write_rules`)
+- **Problem:** The backend writes rules for the languages in `project()` only. A project that adds C++ later stops at setup with `unknown build rule 'cpp_COMPILER'`, as wayland 1.22.0 does when its tests are on.
+- **Recommendation:** Record the added language in the project.
+- **Acceptance:** wayland builds with its tests, and a differential fixture adds a language after `project()`.
+- **Fix with:** reference-parity
+- **Effort:** S
+
+### GLU-58 · P2 · No check in this repository builds real projects
+
+- **Area:** tests
+- **Where:** `tests/consumers`, `docs/testing.md`
+- **Problem:** The differential fixtures are small, so faults that only real projects reach are found after a release, in the consumers' repositories.
+- **Recommendation:** Set up, build and install pinned releases of 13 projects with the pinned Meson and Ninja and with gluon, in new build directories, and compare the setup result, the installed paths, their modes and the contents of generated files.
+- **Acceptance:** One command reports each project as passed, failed or not run. A missing archive or build dependency is reported as not run and never as a pass.
+- **Fix with:** reference-parity
+- **Effort:** M
+
+### GLU-61 · P2 · A partial dependency is left out of a generated pkg-config file
+
+- **Area:** meson
+- **Where:** `crates/meson/src/modules/pkgconfig.rs`, `crates/meson/src/builtins/methods.rs`
+- **Problem:** `dependency('vulkan').partial_dependency(includes: true)` no longer counts as a pkg-config dependency, so `libplacebo.pc` has no `Requires.private: vulkan`.
+- **Recommendation:** Keep the name and the pkg-config origin in the partial dependency, and list it as Meson does.
+- **Acceptance:** The `.pc` files of libplacebo match Meson 1.12.1, and the `pkgconfig-generate` fixture has a partial dependency.
+- **Fix with:** reference-parity
+- **Effort:** S
 
 ### GLU-19 · P3 · shared libraries have no symbol-extractor edge
 
@@ -92,3 +142,4 @@ Next: 57
 - **Acceptance:** An install as root with an owner and a group gives the same ownership as Meson 1.12.1.
 - **Fix with:** reference-parity
 - **Effort:** S
+
