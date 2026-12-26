@@ -612,19 +612,21 @@ impl NinjaBackend {
             .map(|o| format!("{}{}", target_dir, o))
             .collect();
 
-        let inputs: Vec<String> = ct
-            .input
-            .iter()
-            .map(|i| {
-                if Path::new(i).is_absolute() {
-                    self.build_relative(i)
-                } else if ct.subdir.is_empty() {
-                    format!("{}/{}", self.build_to_source, i)
-                } else {
-                    format!("{}/{}/{}", self.build_to_source, ct.subdir, i)
-                }
-            })
-            .collect();
+        let source_path = |i: &String| {
+            if Path::new(i).is_absolute() {
+                self.build_relative(i)
+            } else if ct.subdir.is_empty() {
+                format!("{}/{}", self.build_to_source, i)
+            } else {
+                format!("{}/{}/{}", self.build_to_source, ct.subdir, i)
+            }
+        };
+        let inputs: Vec<String> = ct.input.iter().map(source_path).collect();
+        // Build lines name generated files as their own edges do, unescaped.
+        let listed_path = |i: &String| {
+            let path = source_path(i);
+            if Path::new(i).starts_with(&self.build_root) { path } else { escape_build_path(&path) }
+        };
 
         let mut command_parts = Vec::new();
         for part in &ct.command {
@@ -724,7 +726,7 @@ impl NinjaBackend {
                 }
                 Object::File(f) => {
                     if Path::new(&f.path).is_absolute() {
-                        order_only.push(self.build_relative(&f.path));
+                        order_only.push(listed_path(&f.path));
                     } else if f.is_built {
                         let d = if f.subdir.is_empty() {
                             String::new()
@@ -743,12 +745,17 @@ impl NinjaBackend {
             }
         }
 
+        order_only.extend(ct.depend_files.iter().map(listed_path));
+        if ct.build_always_stale {
+            order_only.push("PHONY".to_string());
+        }
+
         write!(
             out,
             "build {}: {} {}",
             outputs.join(" "),
             rule,
-            inputs.join(" ")
+            ct.input.iter().map(listed_path).collect::<Vec<_>>().join(" ")
         )
         .unwrap();
         if !order_only.is_empty() {
@@ -785,9 +792,6 @@ impl NinjaBackend {
         writeln!(out, "  DESC = Generating {}", ct.name).unwrap();
         if let Some(ref depfile) = ct.depfile {
             writeln!(out, "  DEPFILE = {}{}", target_dir, depfile).unwrap();
-        }
-        if ct.build_always_stale {
-            writeln!(out, "  restat = 0").unwrap();
         }
         writeln!(out).unwrap();
 
@@ -923,7 +927,7 @@ impl NinjaBackend {
             return;
         }
         let files = build_data.definition_files.iter().map(|path| {
-            self.build_relative(path).replace('$', "$$").replace(' ', "$ ").replace(':', "$:")
+            escape_build_path(&self.build_relative(path))
         }).collect::<Vec<_>>().join(" ");
         writeln!(out, "build build.ninja: REGENERATE_BUILD {files}").unwrap();
         writeln!(out, "  pool = console").unwrap();
@@ -1977,6 +1981,11 @@ fn group_libraries(args: Vec<String>) -> Vec<String> {
     grouped.insert(last + 1, "-Wl,--end-group".to_string());
     grouped.insert(first, "-Wl,--start-group".to_string());
     grouped
+}
+
+/// Escape a path for a build line, where a space or a colon would end it.
+fn escape_build_path(path: &str) -> String {
+    path.replace('$', "$$").replace(' ', "$ ").replace(':', "$:")
 }
 
 fn quote_argument(argument: &str) -> String {

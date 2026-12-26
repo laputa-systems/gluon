@@ -319,6 +319,23 @@ default direct implicit ordered through-alias result
 }
 
 #[test]
+fn restat_is_on_for_any_value_but_an_empty_one() {
+    for (value, runs) in [("0", "run\nrun\n"), ("", "run\nrun\nrun\n")] {
+        let dir = scratch("restat-value");
+        let manifest = format!("rule stable\n  command = test -f out || touch out; echo run >> runs\n  restat = {value}\nbuild out: stable input\n");
+        fs::write(dir.join("build.ninja"), manifest).unwrap();
+        fs::write(dir.join("input"), "first").unwrap();
+        build(&dir, &[]);
+        std::thread::sleep(Duration::from_millis(25));
+        fs::write(dir.join("input"), "second").unwrap();
+        build(&dir, &[]);
+        build(&dir, &[]);
+        assert_eq!(fs::read_to_string(dir.join("runs")).unwrap(), runs, "restat = {value:?}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn stale_generated_dyndep_cannot_supply_a_missing_manifest_input() {
     let dir = scratch("stale-dyndep");
     let manifest = r"rule write_dd

@@ -2256,6 +2256,11 @@ fn builtin_custom_target(vm: &mut VM, args: &[CallArg]) -> Result<Object, String
         collect_input_parts(vm, input_obj, &mut input)?;
     }
 
+    let mut depend_files = Vec::new();
+    if let Some(files) = VM::get_arg_value(args, "depend_files") {
+        collect_input_parts(vm, files, &mut depend_files)?;
+    }
+
     let mut output = Vec::new();
     match VM::get_arg_value(args, "output") {
         Some(Object::Array(arr)) => {
@@ -2281,14 +2286,8 @@ fn builtin_custom_target(vm: &mut VM, args: &[CallArg]) -> Result<Object, String
     let build_always_stale = VM::get_arg_bool(args, "build_always_stale", false);
     let depfile = VM::get_arg_str(args, "depfile", usize::MAX).map(String::from);
     let mut ct_depends: Vec<Object> = Vec::new();
-    if let Some(dep_val) = VM::get_arg_value(args, "depends") {
-        match dep_val {
-            Object::Array(arr) => ct_depends.extend(arr.iter().cloned()),
-            Object::CustomTarget(_) | Object::CustomTargetIndex(_, _) | Object::File(_) => {
-                ct_depends.push(dep_val.clone());
-            }
-            _ => {}
-        }
+    if let Some(depends) = VM::get_arg_value(args, "depends") {
+        push_custom_target_depends(depends, &mut ct_depends);
     }
     for dep in command_deps {
         if !ct_depends
@@ -2317,7 +2316,7 @@ fn builtin_custom_target(vm: &mut VM, args: &[CallArg]) -> Result<Object, String
         input,
         output: output.clone(),
         depends: ct_depends,
-        depend_files: Vec::new(),
+        depend_files,
         depfile,
         capture,
         feed,
@@ -4990,14 +4989,11 @@ fn collect_command_parts(
             }
         }
         Object::BuildTarget(t) => {
-            let output = t.outputs.first().cloned().unwrap_or_else(|| t.name.clone());
-            deps.push(Object::File(FileData {
-                path: output.clone(),
-                subdir: t.subdir.clone(),
-                is_built: true,
-            }));
-            command.push(target_output_path(&vm.build_root, &t.subdir, &output));
+            let output = t.outputs.first().unwrap_or(&t.name);
+            deps.push(built_target_file(t));
+            command.push(target_output_path(&vm.build_root, &t.subdir, output));
         }
+        Object::BothLibraries(shared, _) => collect_command_parts(vm, shared, command, deps),
         Object::CustomTarget(r) => {
             if let Some(output) = r.outputs.first() {
                 deps.push(Object::File(FileData {
@@ -5020,6 +5016,36 @@ fn collect_command_parts(
         }
         other => command.push(other.to_string_value()),
     }
+}
+
+fn push_custom_target_depends(value: &Object, depends: &mut Vec<Object>) {
+    match value {
+        Object::Array(items) => {
+            for item in items {
+                push_custom_target_depends(item, depends);
+            }
+        }
+        Object::BothLibraries(shared, _) => push_custom_target_depends(shared, depends),
+        Object::BuildTarget(target) => depends.push(built_target_file(target)),
+        Object::ExternalProgram(program) => {
+            if Path::new(&program.path).is_absolute() {
+                depends.push(Object::File(FileData {
+                    path: program.path.clone(),
+                    subdir: String::new(),
+                    is_built: false,
+                }));
+            }
+        }
+        other => depends.push(other.clone()),
+    }
+}
+
+fn built_target_file(target: &BuildTargetRef) -> Object {
+    Object::File(FileData {
+        path: target.outputs.first().unwrap_or(&target.name).clone(),
+        subdir: target.subdir.clone(),
+        is_built: true,
+    })
 }
 
 pub(crate) fn collect_input_parts(vm: &VM, obj: &Object, input: &mut Vec<String>) -> Result<(), String> {

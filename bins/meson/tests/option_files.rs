@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 struct Project {
@@ -13,11 +13,11 @@ struct Project {
 
 impl Project {
     fn new(files: &[(&str, &[u8])]) -> Self {
-        // Parallel tests can read the same clock value, so count too.
-        static NEXT: AtomicU64 = AtomicU64::new(0);
+        // Tests that start in the same tick of the clock need different names.
+        static CREATED: AtomicUsize = AtomicUsize::new(0);
+        let created = CREATED.fetch_add(1, Ordering::Relaxed);
         let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let count = NEXT.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("gluon-options-{}-{nonce}-{count}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("gluon-options-{}-{nonce}-{created}", std::process::id()));
         for (path, contents) in files {
             let path = dir.join(path);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -53,6 +53,16 @@ impl Drop for Project {
 }
 
 const PROJECT: (&str, &[u8]) = ("meson.build", b"project('m')\n");
+
+#[test]
+fn projects_made_at_the_same_time_have_their_own_directories() {
+    let projects = std::thread::scope(|scope| {
+        let made: Vec<_> = (0..64).map(|_| scope.spawn(|| Project::new(&[("meson.build", b"project('m')")]))).collect();
+        made.into_iter().map(|project| project.join().unwrap()).collect::<Vec<_>>()
+    });
+    let directories: std::collections::HashSet<_> = projects.iter().map(|project| &project.dir).collect();
+    assert_eq!(directories.len(), projects.len());
+}
 
 #[test]
 fn a_rejected_option_file_fails_setup_at_its_position() {
