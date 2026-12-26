@@ -15,7 +15,8 @@ exit successfully without executing an edge. `make test-ci` exercises
 the file and idle checks with injected failures.
 The harness also runs `tests/differential/depfiles.py REFERENCE CANDIDATE`,
 which gives both Ninjas the same depfiles, with and without `deps = gcc`,
-and compares warm builds, header edits and recorded paths.
+and compares warm builds, header edits and recorded paths. It also compares
+random graphs whose depfiles name generated files.
 `tests/differential/regeneration.py` edits each file of one project and
 compares which edits rewrite `build.ninja` and when the build is idle again.
 For linked binaries and archives compared by symbols, the harness reads

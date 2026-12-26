@@ -45,8 +45,8 @@ same passing runs and every other run of that commit passing too. Do not tag rel
   `incremental::missing_dependency_record_rebuilds_the_output` checks missing
   dependency records.
 - Depfiles: `incremental::recorded_header_changes_rebuild_the_output` checks
-  persisted header dependencies; `bins/ninja/tests/depfile.rs` checks header names
-  and depfile spellings; `state::depfile` tests cover parsing. Dyndep
+  persisted header dependencies; `bins/ninja/tests/depfile.rs` checks header names,
+  depfile spellings and generated headers; `state::depfile` tests cover parsing. Dyndep
   readiness and dry runs have incremental tests and differential fixtures.
 - CLI exits: `tests/differential/test-ninja-observables.sh` checks failure and
   no-op status accounting; Meson `cli::tests` check test-command failures.
