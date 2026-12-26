@@ -102,7 +102,7 @@ fn scanner_target(vm: &mut VM, name: String, source: &str, output: String, comma
         subproject: vm.subproject_name.clone(),
         build_by_default: false,
         build_always_stale: false,
-        env: std::collections::HashMap::new(),
+        env: Vec::new(),
         subdir: vm.current_subdir.clone(),
     });
     Object::CustomTarget(CustomTargetRef {

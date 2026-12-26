@@ -2,6 +2,9 @@ use std::fs::File;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use crate::mtest::plan::{EnvChanges, changed};
+use crate::objects::EnvOp;
+
 /// The `meson --internal` helpers generated build edges run, so that an
 /// edge needing capture, feed, an environment, a copy or a fresh archive
 /// stays a plain argument list instead of shell syntax.
@@ -23,11 +26,11 @@ pub fn run(args: &[String]) -> i32 {
     }
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq)]
 pub struct ExeRequest {
     pub capture: Option<String>,
     pub feed: Option<String>,
-    pub env: Vec<(String, String)>,
+    pub env: EnvChanges,
     pub argv: Vec<String>,
 }
 
@@ -36,7 +39,8 @@ pub fn parse_exe(args: &[String]) -> Result<ExeRequest, String> {
     let mut index = 0;
     while index < args.len() {
         let flag = args[index].as_str();
-        let value = || args.get(index + 1).cloned().ok_or_else(|| format!("{flag} requires a value"));
+        let nth = |n: usize| args.get(index + n).cloned().ok_or_else(|| format!("{flag} requires a value"));
+        let value = || nth(1);
         match flag {
             "--" => {
                 request.argv = args[index + 1..].to_vec();
@@ -47,8 +51,17 @@ pub fn parse_exe(args: &[String]) -> Result<ExeRequest, String> {
             cli_long_env!() => {
                 let pair = value()?;
                 let (key, val) = pair.split_once('=').ok_or_else(|| format!("--env needs KEY=VALUE, got '{pair}'"))?;
-                request.env.push((key.to_string(), val.to_string()));
+                request.env.push((key.to_string(), EnvOp::Set(val.to_string())));
             }
+            cli_long_env_prepend!() => {
+                request.env.push((nth(1)?, EnvOp::Prepend(nth(2)?, nth(3)?)));
+                index += 2;
+            }
+            cli_long_env_append!() => {
+                request.env.push((nth(1)?, EnvOp::Append(nth(2)?, nth(3)?)));
+                index += 2;
+            }
+            cli_long_env_unset!() => request.env.push((value()?, EnvOp::Unset)),
             other => return Err(format!("unexpected argument '{other}' before --")),
         }
         index += 2;
@@ -59,10 +72,31 @@ pub fn parse_exe(args: &[String]) -> Result<ExeRequest, String> {
     Ok(request)
 }
 
+/// The arguments that make `exe` change its environment like this.
+pub fn exe_env_args(changes: &EnvChanges) -> Vec<String> {
+    let mut args = Vec::new();
+    for (name, op) in changes {
+        match op {
+            EnvOp::Set(value) => args.extend([cli_long_env!().to_string(), format!("{name}={value}")]),
+            EnvOp::Prepend(value, separator) => {
+                args.extend([cli_long_env_prepend!(), name, value, separator].map(str::to_string));
+            }
+            EnvOp::Append(value, separator) => {
+                args.extend([cli_long_env_append!(), name, value, separator].map(str::to_string));
+            }
+            EnvOp::Unset => args.extend([cli_long_env_unset!(), name].map(str::to_string)),
+        }
+    }
+    args
+}
+
 fn exe(args: &[String]) -> Result<i32, String> {
     let request = parse_exe(args)?;
     let mut command = Command::new(&request.argv[0]);
-    command.args(&request.argv[1..]).envs(request.env.iter().map(|(k, v)| (k, v)));
+    command.args(&request.argv[1..]);
+    if !request.env.is_empty() {
+        command.env_clear().envs(changed(&std::env::vars_os().collect(), &request.env));
+    }
     if let Some(feed) = &request.feed {
         command.stdin(File::open(feed).map_err(|e| format!("cannot open {feed}: {e}"))?);
     }
@@ -152,12 +186,25 @@ mod tests {
             ExeRequest {
                 capture: Some("out.h".into()),
                 feed: Some("in.txt".into()),
-                env: vec![("A".into(), "1=2".into())],
+                env: vec![("A".into(), EnvOp::Set("1=2".into()))],
                 argv: words(&["gen", "-x"]),
             }
         );
         assert!(parse_exe(&words(&["--capture", "out.h"])).is_err());
         assert!(parse_exe(&words(&["--env", "NOEQUALS", "--", "gen"])).is_err());
+    }
+
+    #[test]
+    fn exe_reads_back_every_environment_change() {
+        let changes: EnvChanges = vec![
+            ("A".into(), EnvOp::Set("1=2".into())),
+            ("PATH".into(), EnvOp::Prepend("/x y".into(), ":".into())),
+            ("PATH".into(), EnvOp::Append("--".into(), ";".into())),
+            ("GONE".into(), EnvOp::Unset),
+        ];
+        let mut args = exe_env_args(&changes);
+        args.extend(words(&["--", "gen"]));
+        assert_eq!(parse_exe(&args).unwrap().env, changes);
     }
 
     #[test]

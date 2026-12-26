@@ -353,38 +353,6 @@ impl EnvData {
             values: Rc::new(RefCell::new(Vec::new())),
         }
     }
-
-    pub fn to_map(&self) -> HashMap<String, String> {
-        let mut map = HashMap::new();
-        let values = self.values.borrow();
-        for (k, op) in values.iter() {
-            match op {
-                EnvOp::Set(v) => {
-                    map.insert(k.clone(), v.clone());
-                }
-                EnvOp::Prepend(v, sep) => {
-                    let existing = map.get(k).cloned().unwrap_or_default();
-                    if existing.is_empty() {
-                        map.insert(k.clone(), v.clone());
-                    } else {
-                        map.insert(k.clone(), format!("{}{}{}", v, sep, existing));
-                    }
-                }
-                EnvOp::Append(v, sep) => {
-                    let existing = map.get(k).cloned().unwrap_or_default();
-                    if existing.is_empty() {
-                        map.insert(k.clone(), v.clone());
-                    } else {
-                        map.insert(k.clone(), format!("{}{}{}", existing, sep, v));
-                    }
-                }
-                EnvOp::Unset => {
-                    map.remove(k);
-                }
-            }
-        }
-        map
-    }
 }
 
 impl Default for EnvData {

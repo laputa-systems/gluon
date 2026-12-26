@@ -59,7 +59,7 @@ fn icestorm_project(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Obje
         subproject: vm.subproject_name.clone(),
         build_by_default: true,
         build_always_stale: false,
-        env: std::collections::HashMap::new(),
+        env: Vec::new(),
         subdir: vm.current_subdir.clone(),
     });
 
@@ -96,7 +96,7 @@ fn icestorm_project(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Obje
         subproject: vm.subproject_name.clone(),
         build_by_default: true,
         build_always_stale: false,
-        env: std::collections::HashMap::new(),
+        env: Vec::new(),
         subdir: vm.current_subdir.clone(),
     });
 
@@ -133,7 +133,7 @@ fn icestorm_project(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Obje
         subproject: vm.subproject_name.clone(),
         build_by_default: true,
         build_always_stale: false,
-        env: std::collections::HashMap::new(),
+        env: Vec::new(),
         subdir: vm.current_subdir.clone(),
     });
 
@@ -142,7 +142,7 @@ fn icestorm_project(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Obje
         name: format!("{}-upload", project_name),
         command: vec!["iceprog".to_string(), bin_file.clone()],
         depends: vec![Object::CustomTarget(ct.clone())],
-        env: std::collections::HashMap::new(),
+        env: Vec::new(),
         subdir: vm.current_subdir.clone(),
         subproject: vm.subproject_name.clone(),
     });

@@ -369,7 +369,7 @@ pub struct CustomTarget {
     pub install_tag: Vec<Option<String>>,
     pub build_by_default: bool,
     pub build_always_stale: bool,
-    pub env: HashMap<String, String>,
+    pub env: EnvChanges,
     pub subdir: String,
     pub subproject: String,
 }
@@ -499,7 +499,7 @@ pub struct RunTarget {
     /// Empty for an alias of `depends`.
     pub command: Vec<String>,
     pub depends: Vec<Object>,
-    pub env: HashMap<String, String>,
+    pub env: EnvChanges,
     pub subdir: String,
     pub subproject: String,
 }

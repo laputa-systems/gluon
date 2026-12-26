@@ -2615,7 +2615,7 @@ fn generator_process(vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Obje
                 subproject: vm.subproject_name.clone(),
                 build_by_default: true,
                 build_always_stale: false,
-                env: HashMap::new(),
+                env: Vec::new(),
                 subdir: vm.current_subdir.clone(),
             };
             vm.build_data.custom_targets.push(ct);

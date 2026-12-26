@@ -88,7 +88,7 @@ fn i18n_merge_file(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Objec
         subproject: vm.subproject_name.clone(),
         build_by_default: true,
         build_always_stale: false,
-        env: std::collections::HashMap::new(),
+        env: Vec::new(),
         subdir: vm.current_subdir.clone(),
     });
 
@@ -179,7 +179,7 @@ fn i18n_gettext(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, 
         subproject: vm.subproject_name.clone(),
         build_by_default: false,
         build_always_stale: true,
-        env: std::collections::HashMap::new(),
+        env: Vec::new(),
         subdir: vm.current_subdir.clone(),
     });
 
@@ -208,7 +208,7 @@ fn i18n_gettext(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, 
         subproject: vm.subproject_name.clone(),
         build_by_default: false,
         build_always_stale: true,
-        env: std::collections::HashMap::new(),
+        env: Vec::new(),
         subdir: vm.current_subdir.clone(),
     });
 
@@ -254,7 +254,7 @@ fn i18n_gettext(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, 
             subproject: vm.subproject_name.clone(),
             build_by_default: install,
             build_always_stale: false,
-            env: std::collections::HashMap::new(),
+            env: Vec::new(),
             subdir,
         });
         compiled.push(Object::CustomTarget(target));
