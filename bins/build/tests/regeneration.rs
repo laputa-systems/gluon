@@ -1,0 +1,111 @@
+//! Edits to files that setup read regenerate the build once.
+//! `tests/differential/regeneration.py` compares more edits with pinned Meson.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+struct Project {
+    dir: PathBuf,
+}
+
+impl Project {
+    fn new(name: &str, files: &[(&str, &str)]) -> Self {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("gluon-regeneration-{name}-{}-{nonce}", std::process::id()));
+        for (path, contents) in files {
+            let path = dir.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, contents).unwrap();
+        }
+        Self { dir }
+    }
+
+    fn tool(&self, args: &[&str], env: &[(&str, &str)]) -> Output {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_gluon-build"));
+        for name in ["CC", "CFLAGS", "CPPFLAGS", "LDFLAGS"] {
+            command.env_remove(name);
+        }
+        command.args(args).envs(env.iter().copied()).current_dir(&self.dir).output().unwrap()
+    }
+
+    fn setup(&self, env: &[(&str, &str)]) {
+        let output = self.tool(&["meson", "setup", "build"], env);
+        assert!(output.status.success(), "{output:?}");
+    }
+
+    /// Build and report whether build.ninja was rewritten.
+    fn build(&self) -> bool {
+        let written = || fs::metadata(self.dir.join("build/build.ninja")).unwrap().modified().unwrap();
+        let before = written();
+        let output = self.tool(&["ninja", "-C", "build"], &[]);
+        assert!(output.status.success(), "{output:?}");
+        written() != before
+    }
+
+    fn edit(&self, path: &str, contents: &str) {
+        std::thread::sleep(Duration::from_millis(20));
+        fs::write(self.dir.join(path), contents).unwrap();
+    }
+
+    fn built(&self, path: &str) -> String {
+        fs::read_to_string(Path::new(&self.dir).join("build").join(path)).unwrap()
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[test]
+fn definition_edits_regenerate_once() {
+    let project = Project::new("definitions", &[
+        ("meson.build", "project('m')\nsubdir('sub')\nsubproject('sp')\n"),
+        ("meson.options", "option('top', type: 'string', value: 'a')\n"),
+        ("sub/meson.build", "configure_file(output: 'sub.h', configuration: {'VALUE': 1})\n"),
+        ("subprojects/sp/meson.build", "project('sp')\n"),
+        ("subprojects/sp/meson_options.txt", "option('nested', type: 'boolean')\n"),
+        ("unused.txt", ""),
+    ]);
+    project.setup(&[]);
+    assert!(!project.build());
+
+    project.edit("sub/meson.build", "configure_file(output: 'sub.h', configuration: {'VALUE': 2})\n");
+    assert!(project.build());
+    assert!(project.built("sub/sub.h").contains("#define VALUE 2"));
+    assert!(!project.build());
+
+    for path in ["meson.build", "meson.options", "subprojects/sp/meson.build", "subprojects/sp/meson_options.txt"] {
+        project.edit(path, &fs::read_to_string(project.dir.join(path)).unwrap());
+        assert!(project.build(), "{path} did not regenerate");
+        assert!(!project.build(), "{path} regenerated twice");
+    }
+    project.edit("unused.txt", "");
+    assert!(!project.build());
+
+    project.edit("meson.build", "project('m')\n");
+    fs::remove_dir_all(project.dir.join("sub")).unwrap();
+    assert!(project.build());
+    assert!(!project.build());
+}
+
+#[test]
+fn regeneration_keeps_the_environment_of_the_first_setup() {
+    let project = Project::new("environment", &[
+        ("meson.build", "project('m', 'c')\nexecutable('app', 'app.c')\n"),
+        ("app.c", "int main(void) { return VALUE; }\n"),
+    ]);
+    project.setup(&[("CC", "cc"), ("CFLAGS", "-DVALUE=0")]);
+    let configured = project.built("build.ninja");
+    assert!(configured.contains("-DVALUE=0"));
+    assert!(!project.build());
+
+    // Without the saved flags this fails to compile.
+    project.edit("meson.build", "project('m', 'c')\nexecutable('app', 'app.c')\n");
+    assert!(project.build());
+    assert_eq!(project.built("build.ninja"), configured);
+    assert!(!project.build());
+}

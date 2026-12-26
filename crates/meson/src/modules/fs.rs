@@ -217,6 +217,7 @@ fn fs_is_absolute(_vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Objec
 
 fn fs_read(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, String> {
     let (full, path_str) = resolve_path_from_arg(vm, args)?;
+    vm.add_definition_file(&full);
     let encoding = VM::get_arg_str(args, "encoding", 1).unwrap_or("utf-8");
 
     let text = if encoding == "utf-16" {

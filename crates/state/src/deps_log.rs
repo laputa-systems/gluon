@@ -22,8 +22,10 @@
 //! behavior of silently restarting from a clean log.
 
 use std::collections::HashMap;
+use std::ffi::{OsStr, OsString};
 use std::fs::OpenOptions;
 use std::io::{Read, Write};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
 pub const CURRENT_VERSION: i32 = 4;
 pub const SIGNATURE: &[u8] = b"# ninjadeps\n";
@@ -37,8 +39,9 @@ pub struct DepsRecord {
     /// `BuildLog` uses (nanoseconds since the Unix epoch, truncated
     /// to `u64`). `0` means "unknown".
     pub mtime_ns: u64,
-    /// Resolved input paths in the order they were recorded.
-    pub deps: Vec<String>,
+    /// Resolved input paths in the order they were recorded. A header name
+    /// need not be UTF-8.
+    pub deps: Vec<OsString>,
 }
 
 /// Parsed `.ninja_deps`. The writer adds new entries as edges complete;
@@ -52,20 +55,20 @@ pub struct DepsLog {
     file: Option<std::fs::File>,
     /// Path -> assigned id. Persisted implicitly by the order of path
     /// records on disk; rebuilt from scratch in `load`.
-    path_ids: HashMap<String, i32>,
+    path_ids: HashMap<OsString, i32>,
     /// id -> path, indexed by id. Used to resolve deps records.
-    paths: Vec<String>,
+    paths: Vec<OsString>,
 }
 
 impl DepsLog {
     /// List paths in the order they were assigned IDs in the dependency log.
-    pub fn paths(&self) -> impl Iterator<Item = &str> {
-        self.paths.iter().map(String::as_str)
+    pub fn paths(&self) -> impl Iterator<Item = &OsStr> {
+        self.paths.iter().map(OsString::as_os_str)
     }
 
     /// Find the lowest-ID output whose recorded dependencies include this path.
     pub fn first_dependent(&self, path: &str) -> Option<&str> {
-        self.paths().find(|out| {
+        self.paths().filter_map(OsStr::to_str).find(|out| {
             self.records.get(*out).is_some_and(|record| record.deps.iter().any(|dep| dep == path))
         })
     }
@@ -149,8 +152,10 @@ impl DepsLog {
                     log.truncate_to(good_offset);
                     break;
                 }
-                let out_path = log.paths[out_id as usize].clone();
-                log.records.insert(out_path, DepsRecord { mtime_ns, deps });
+                // Manifests are UTF-8, so no edge can ask for any other output.
+                if let Some(out_path) = log.paths[out_id as usize].to_str() {
+                    log.records.insert(out_path.to_owned(), DepsRecord { mtime_ns, deps });
+                }
             } else {
                 if size < 4 {
                     log.truncate_to(good_offset);
@@ -168,16 +173,11 @@ impl DepsLog {
                 while end > 0 && payload[end - 1] == 0 && (path_size - end) < 3 {
                     end -= 1;
                 }
-                let path_str = match std::str::from_utf8(&payload[..end]) {
-                    Ok(s) => s.to_string(),
-                    Err(_) => {
-                        log.truncate_to(good_offset);
-                        break;
-                    }
-                };
+                payload.truncate(end);
+                let recorded = OsString::from_vec(payload);
                 let id = log.paths.len() as i32;
-                log.path_ids.insert(path_str.clone(), id);
-                log.paths.push(path_str);
+                log.path_ids.insert(recorded.clone(), id);
+                log.paths.push(recorded);
             }
 
             good_offset += 4 + size as u64;
@@ -204,7 +204,7 @@ impl DepsLog {
     /// for previously-unseen paths first. Skipped (without touching
     /// the file) when the record matches a cached one, mirroring
     /// reference ninja's `made_change` short-circuit.
-    pub fn record(&mut self, out: &str, mtime_ns: u64, deps: &[String]) -> std::io::Result<()> {
+    pub fn record(&mut self, out: &str, mtime_ns: u64, deps: &[OsString]) -> std::io::Result<()> {
         if let Some(existing) = self.records.get(out)
             && existing.mtime_ns == mtime_ns
             && existing.deps.len() == deps.len()
@@ -215,7 +215,7 @@ impl DepsLog {
 
         self.ensure_open()?;
 
-        let out_id = self.intern_path(out)?;
+        let out_id = self.intern_path(OsStr::new(out))?;
         let mut dep_ids = Vec::with_capacity(deps.len());
         for d in deps {
             dep_ids.push(self.intern_path(d)?);
@@ -312,7 +312,7 @@ impl DepsLog {
         Ok(())
     }
 
-    fn intern_path(&mut self, p: &str) -> std::io::Result<i32> {
+    fn intern_path(&mut self, p: &OsStr) -> std::io::Result<i32> {
         if let Some(&id) = self.path_ids.get(p) {
             return Ok(id);
         }
@@ -336,8 +336,8 @@ impl DepsLog {
         buf.extend_from_slice(&cksum.to_le_bytes());
         let f = self.file.as_mut().unwrap();
         f.write_all(&buf)?;
-        self.path_ids.insert(p.to_string(), id);
-        self.paths.push(p.to_string());
+        self.path_ids.insert(p.to_owned(), id);
+        self.paths.push(p.to_owned());
         Ok(id)
     }
 }
@@ -372,8 +372,8 @@ mod tests {
     fn round_trip_two_outputs_with_overlap() {
         let path = tmp_path("roundtrip");
         let mut log = DepsLog::load(&path);
-        let deps_a = vec!["a.h".to_string(), "common.h".to_string()];
-        let deps_b = vec!["b.h".to_string(), "common.h".to_string()];
+        let deps_a = vec!["a.h".into(), "common.h".into()];
+        let deps_b = vec!["b.h".into(), "common.h".into()];
         log.record("a.o", 100, &deps_a).unwrap();
         log.record("b.o", 200, &deps_b).unwrap();
         log.close();
@@ -387,6 +387,21 @@ mod tests {
         assert_eq!(b.mtime_ns, 200);
         assert_eq!(b.deps, deps_b);
 
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn a_path_that_is_not_utf8_keeps_the_records_after_it() {
+        let path = tmp_path("bytes");
+        let header = OsString::from_vec(b"caf\xe9.h".to_vec());
+        let mut log = DepsLog::load(&path);
+        log.record("a.o", 1, &[header.clone()]).unwrap();
+        log.record("b.o", 2, &["b.h".into()]).unwrap();
+        log.close();
+
+        let reloaded = DepsLog::load(&path);
+        assert_eq!(reloaded.records["a.o"].deps, [header]);
+        assert_eq!(reloaded.records["b.o"].deps, ["b.h"]);
         std::fs::remove_file(&path).ok();
     }
 
@@ -406,8 +421,8 @@ mod tests {
     fn mid_stream_truncation_recovers_prefix() {
         let path = tmp_path("trunc");
         let mut log = DepsLog::load(&path);
-        log.record("a.o", 1, &["a.h".to_string()]).unwrap();
-        log.record("b.o", 2, &["b.h".to_string()]).unwrap();
+        log.record("a.o", 1, &["a.h".into()]).unwrap();
+        log.record("b.o", 2, &["b.h".into()]).unwrap();
         log.close();
 
         {
@@ -419,19 +434,19 @@ mod tests {
         let reloaded = DepsLog::load(&path);
         assert!(std::path::Path::new(&path).exists());
         assert_eq!(reloaded.records.len(), 2);
-        assert_eq!(reloaded.records["a.o"].deps, vec!["a.h".to_string()]);
+        assert_eq!(reloaded.records["a.o"].deps, ["a.h"]);
         assert_eq!(reloaded.records["b.o"].mtime_ns, 2);
 
         let again = DepsLog::load(&path);
         assert_eq!(again.records.len(), 2);
 
         let mut log = DepsLog::load(&path);
-        log.record("c.o", 3, &["c.h".to_string()]).unwrap();
+        log.record("c.o", 3, &["c.h".into()]).unwrap();
         log.close();
         let with_new = DepsLog::load(&path);
         assert_eq!(with_new.records.len(), 3);
-        assert_eq!(with_new.records["a.o"].deps, vec!["a.h".to_string()]);
-        assert_eq!(with_new.records["c.o"].deps, vec!["c.h".to_string()]);
+        assert_eq!(with_new.records["a.o"].deps, ["a.h"]);
+        assert_eq!(with_new.records["c.o"].deps, ["c.h"]);
 
         std::fs::remove_file(&path).ok();
     }
@@ -440,7 +455,7 @@ mod tests {
     fn duplicate_record_is_skipped() {
         let path = tmp_path("dup");
         let mut log = DepsLog::load(&path);
-        let deps = vec!["a.h".to_string()];
+        let deps = vec!["a.h".into()];
         log.record("a.o", 7, &deps).unwrap();
         let size_after_first = std::fs::metadata(&path).unwrap().len();
         log.record("a.o", 7, &deps).unwrap();
@@ -453,18 +468,18 @@ mod tests {
     fn recompact_round_trips() {
         let path = tmp_path("recompact");
         let mut log = DepsLog::load(&path);
-        log.record("a.o", 10, &["a.h".to_string(), "x.h".to_string()])
+        log.record("a.o", 10, &["a.h".into(), "x.h".into()])
             .unwrap();
-        log.record("b.o", 20, &["b.h".to_string(), "x.h".to_string()])
+        log.record("b.o", 20, &["b.h".into(), "x.h".into()])
             .unwrap();
-        log.record("a.o", 11, &["a.h".to_string()]).unwrap();
+        log.record("a.o", 11, &["a.h".into()]).unwrap();
         log.close();
 
         DepsLog::recompact(&path).unwrap();
         let reloaded = DepsLog::load(&path);
         assert_eq!(reloaded.records.len(), 2);
         assert_eq!(reloaded.records["a.o"].mtime_ns, 11);
-        assert_eq!(reloaded.records["a.o"].deps, vec!["a.h".to_string()]);
+        assert_eq!(reloaded.records["a.o"].deps, ["a.h"]);
         std::fs::remove_file(&path).ok();
     }
 }

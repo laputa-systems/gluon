@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 /// CLI: parse command-line arguments and dispatch to subcommands.
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -761,9 +762,16 @@ impl Cli {
             }
         };
 
-        interp.vm.build_data.record_definition_file(build_file);
+        interp.vm.add_definition_file(&build_file);
+        let machine_files = [
+            args.cross_file.as_ref().map(PathBuf::from),
+            args.native_file.as_ref().map(|path| Path::new(&source_dir).join(path)),
+        ];
+        for path in machine_files.into_iter().flatten() {
+            interp.vm.add_definition_file(std::fs::canonicalize(&path).unwrap_or(path));
+        }
 
-        if let Err(e) = interp.run(&source) {
+        if let Err(e) = interp.run(&source).and_then(|()| reject_future_files(&interp.vm.build_data.definition_files)) {
             eprintln!("ERROR: {}", e);
             let _ = {
                 use std::io::Write;
@@ -899,6 +907,9 @@ impl Cli {
                 let path = if path.is_absolute() { path.to_path_buf() } else { Path::new(&source_dir).join(path) };
                 std::fs::canonicalize(&path).unwrap_or(path).to_string_lossy().into_owned()
             }).unwrap_or_default(),
+            "environment": CONFIGURATION_VARIABLES.iter()
+                .filter_map(|name| Some(((*name).to_string(), std::env::var(name).ok()?)))
+                .collect::<deser_value::Map>(),
         });
         let _ = std::fs::write(
             format!("{}/meson-private/cmd_line.txt", build_dir),
@@ -958,6 +969,11 @@ impl Cli {
 
         let content = std::fs::read_to_string(&cmd_file).unwrap_or_default();
         let saved: deser_value::Value = deser_json::from_str(&content).unwrap_or_default();
+
+        if let Err(e) = restore_environment(&saved["environment"]) {
+            eprintln!("ERROR: {}", e);
+            return 1;
+        }
 
         let source_dir = saved["source_dir"].as_str().unwrap_or(".").to_string();
         let mut all_options = Vec::new();
@@ -1437,6 +1453,56 @@ pub(crate) fn meson_invocation() -> Vec<String> {
 
 pub fn split_command(value: &str) -> Vec<String> {
     value.split_whitespace().map(str::to_string).collect()
+}
+
+/// Variables that choose compilers, flags and dependencies. Meson reads them
+/// when a build directory is first set up and keeps what it found.
+const CONFIGURATION_VARIABLES: [&str; 20] = [
+    "AR", "CC", "CFLAGS", "CMAKE_PREFIX_PATH", "CPPFLAGS", "CXX", "CXXFLAGS", "DC", "FC", "LDFLAGS",
+    "OBJC", "OBJCFLAGS", "OBJCXX", "OBJCXXFLAGS", "PKG_CONFIG", "PKG_CONFIG_LIBDIR", "PKG_CONFIG_PATH",
+    "PKG_CONFIG_SYSROOT_DIR", "RUSTC", "VALAC",
+];
+
+/// Start over with the first setup's variables if they differ now, so that a
+/// regeneration started from another shell keeps the configured toolchain.
+fn restore_environment(saved: &deser_value::Value) -> Result<(), String> {
+    if saved.as_map().is_none() {
+        return Ok(());
+    }
+    let changed: Vec<_> = CONFIGURATION_VARIABLES.iter()
+        .map(|name| (*name, saved[*name].as_str()))
+        .filter(|(name, value)| std::env::var(name).ok().as_deref() != *value)
+        .collect();
+    if changed.is_empty() {
+        return Ok(());
+    }
+    let program = std::env::current_exe().map_err(|e| format!("cannot find the running program: {e}"))?;
+    let mut command = Command::new(program);
+    command.args(std::env::args_os().skip(1));
+    for (name, value) in changed {
+        match value {
+            Some(value) => command.env(name, value),
+            None => command.env_remove(name),
+        };
+    }
+    Err(format!("cannot restart with the configured environment: {}", command.exec()))
+}
+
+/// A definition file dated in the future would regenerate the build forever.
+fn reject_future_files(paths: &[String]) -> Result<(), String> {
+    let now = std::time::SystemTime::now();
+    for path in paths {
+        let modified = std::fs::metadata(path).and_then(|file| file.modified());
+        if let Some(ahead) = modified.ok().and_then(|modified| modified.duration_since(now).ok())
+            && ahead > std::time::Duration::from_millis(1)
+        {
+            return Err(format!(
+                "Clock skew detected. File {path} has a time stamp {:.4}s in the future.",
+                ahead.as_secs_f64()
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn record_strip_program(build_dir: &str, machine: &HashMap<String, HashMap<String, String>>) {
