@@ -3744,7 +3744,10 @@ fn run_subproject_file(vm: &mut VM, build_file: &str) -> Result<(), String> {
     let program = parser.parse()?;
     let mut compiler_obj = crate::compiler::Compiler::new();
     compiler_obj.compile(&program)?;
-    vm.execute(&compiler_obj.chunk).map(|_| ())
+    match vm.execute(&compiler_obj.chunk) {
+        Err(e) if e != "SUBDIR_DONE" => Err(e),
+        _ => Ok(()),
+    }
 }
 
 fn load_project_options(vm: &mut VM) -> Result<Vec<crate::options::OptionDef>, String> {

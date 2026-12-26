@@ -86,7 +86,7 @@ pub type MethodFn = fn(&mut VM, &Object, &[CallArg]) -> Result<Object, String>;
 pub struct TestcaseContext {
     pub expected_error: String,
     pub end_ip: usize,
-    pub saved_stack_len: usize,
+    pub depth: Depth,
 }
 
 /// Result of executing a single VM step
@@ -98,6 +98,15 @@ enum StepResult {
     /// Halt execution
     Halt,
 }
+
+/// How much the statements that are being run have put on the stacks.
+#[derive(Debug, Clone, Copy)]
+pub struct Depth {
+    stack: usize,
+    loops: usize,
+    arg_names: usize,
+}
+
 pub struct VM {
     pub stack: Vec<Object>,
     pub variables: HashMap<String, Object>,
@@ -628,44 +637,63 @@ impl VM {
         }
     }
 
+    /// Run a file. It may be run in the middle of a statement of another file,
+    /// by `subdir()`, `subproject()` or a dependency fallback, and it may stop
+    /// early, so whatever it leaves behind goes before that statement goes on.
     pub fn execute(&mut self, chunk: &Chunk) -> Result<Object, String> {
+        let start = self.depth();
+        let testcases = self.testcase_stack.len();
+        let result = self.run_chunk(chunk, testcases);
+        let value = if self.stack.len() > start.stack { self.stack.pop() } else { None };
+        self.unwind(start);
+        self.testcase_stack.truncate(testcases);
+        result.map(|()| value.unwrap_or(Object::None))
+    }
+
+    fn depth(&self) -> Depth {
+        Depth {
+            stack: self.stack.len(),
+            loops: self.iter_stack.len(),
+            arg_names: self.arg_names.len(),
+        }
+    }
+
+    fn unwind(&mut self, depth: Depth) {
+        self.stack.truncate(depth.stack);
+        self.iter_stack.truncate(depth.loops);
+        self.arg_names.truncate(depth.arg_names);
+    }
+
+    /// Run a chunk. Its errors go to its own testcases, which are those after
+    /// the first `outer_testcases`.
+    fn run_chunk(&mut self, chunk: &Chunk, outer_testcases: usize) -> Result<(), String> {
         let mut ip = 0;
         while ip < chunk.code.len() {
             match self.execute_step(chunk, ip) {
                 Ok(StepResult::Next) => ip += 1,
                 Ok(StepResult::Jump(target)) => ip = target,
                 Ok(StepResult::Halt) => break,
-                Err(e) => {
-                    let mut current_error = e;
-                    loop {
-                        if let Some(ctx) = self.testcase_stack.last().cloned() {
-                            if glob_match(&ctx.expected_error, &current_error) {
-                                // Error matched expected pattern - testcase passes
-                                self.testcase_stack.pop();
-                                self.stack.truncate(ctx.saved_stack_len);
-                                ip = ctx.end_ip;
-                                break;
-                            } else {
-                                // Error caught but did not match - pop and create mismatch error
-                                self.testcase_stack.pop();
-                                self.stack.truncate(ctx.saved_stack_len);
-                                ip = ctx.end_ip;
-                                current_error = format!(
-                                    "Expecting error '{}' but got '{}'",
-                                    ctx.expected_error.trim(),
-                                    current_error.trim()
-                                );
-                                // Continue loop to check outer testcase
-                            }
-                        } else {
-                            return Err(current_error);
-                        }
+                Err(mut error) => loop {
+                    if self.testcase_stack.len() == outer_testcases {
+                        return Err(error);
                     }
-                    continue;
-                }
+                    let Some(testcase) = self.testcase_stack.pop() else {
+                        return Err(error);
+                    };
+                    self.unwind(testcase.depth);
+                    ip = testcase.end_ip;
+                    if glob_match(&testcase.expected_error, &error) {
+                        break;
+                    }
+                    error = format!(
+                        "Expecting error '{}' but got '{}'",
+                        testcase.expected_error.trim(),
+                        error.trim()
+                    );
+                },
             }
         }
-        Ok(self.stack.pop().unwrap_or(Object::None))
+        Ok(())
     }
 
     fn execute_step(&mut self, chunk: &Chunk, ip: usize) -> Result<StepResult, String> {
@@ -1108,7 +1136,7 @@ impl VM {
                 }
             }
             OpCode::Break => {
-                unreachable!("Break should be compiled as Jump");
+                self.iter_stack.pop();
             }
             OpCode::Continue => {
                 unreachable!("Continue should be compiled as Jump");
@@ -1133,7 +1161,7 @@ impl VM {
                 self.testcase_stack.push(TestcaseContext {
                     expected_error,
                     end_ip,
-                    saved_stack_len: self.stack.len(),
+                    depth: self.depth(),
                 });
             }
             OpCode::TestcaseNoError => {
