@@ -3107,9 +3107,9 @@ fn language_option_args(vm: &VM, compiler: &CompilerData) -> Vec<String> {
         if matches!(vm.options.get("cpp_eh"), Some(Object::String(value)) if value == "none") {
             result.push("-fno-exceptions".to_string());
         }
-        if matches!(vm.options.get("cpp_rtti"), Some(Object::Bool(false))) {
-            result.push("-fno-rtti".to_string());
-        }
+        let rtti = !matches!(vm.options.get("cpp_rtti"), Some(Object::Bool(false)));
+        let debugstl = matches!(vm.options.get("cpp_debugstl"), Some(Object::Bool(true)));
+        result.extend(crate::options::cpp_rtti_debugstl_args(&compiler.id, &compiler.version, rtti, debugstl));
     }
     let std = match compiler.language.as_str() {
         "c" => vm.build_data.c_std.as_str(),

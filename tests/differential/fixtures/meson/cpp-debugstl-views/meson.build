@@ -1,0 +1,21 @@
+project('cpp-debugstl-views', 'c', 'cpp', default_options: ['cpp_debugstl=bad', 'cpp_rtti=false'])
+# The valid command-line setting replaces the ineffective invalid project default.
+assert(get_option('cpp_debugstl'))
+cpp = meson.get_compiler('cpp')
+c = meson.get_compiler('c')
+code = '#if !defined(_GLIBCXX_DEBUG) || _GLIBCXX_DEBUG != 1\n#error missing debug STL\n#endif\nint main(void) { return 0; }'
+assert(cpp.compiles(code))
+assert(cpp.get_define('_GLIBCXX_DEBUG') == '1')
+assert(not cpp.compiles(code, no_builtin_args: true))
+assert(not cpp.compiles(code, args: ['-U_GLIBCXX_DEBUG']))
+assert(not c.compiles(code))
+executable('enabled', 'probe.cpp', 'control.c', cpp_args: ['-DEXPECT_DEBUG=1'])
+executable('disabled', 'probe.cpp', 'control.c', override_options: ['cpp_debugstl=true', 'cpp_debugstl=false'], cpp_args: ['-DEXPECT_DEBUG=0'])
+executable('last-valid', 'probe.cpp', 'control.c', override_options: ['cpp_debugstl=bad', 'cpp_debugstl=TRUE'], cpp_args: ['-DEXPECT_DEBUG=1'])
+executable('dict-off', 'probe.cpp', 'control.c', override_options: {'cpp_debugstl': false}, cpp_args: ['-DEXPECT_DEBUG=0'])
+executable('undef', 'probe.cpp', 'control.c', override_options: ['cpp_debugstl=true'], cpp_args: ['-U_GLIBCXX_DEBUG', '-DEXPECT_DEBUG=0'])
+# A C-only target does not consume this C++ option, even in a mixed project.
+executable('c-only', 'c-only.c', override_options: ['cpp_debugstl=bad'])
+subproject('child', default_options: ['cpp_debugstl=false'])
+subproject('inherit')
+test('debug STL option views', find_program('check.py'), args: [meson.current_build_dir(), cpp.get_id(), cpp.version()])

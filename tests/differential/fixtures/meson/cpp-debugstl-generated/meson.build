@@ -1,0 +1,7 @@
+project('cpp-debugstl-generated', 'cpp', default_options: ['cpp_debugstl=true'])
+copy = find_program('cp')
+off = configure_file(input: 'probe.in', output: 'off.cpp', copy: true)
+on = custom_target('gen-on', input: 'probe.in', output: 'on.cpp', command: [copy, '@INPUT@', '@OUTPUT@'])
+executable('off', off, override_options: ['cpp_debugstl=false'], cpp_args: ['-DEXPECT=0'])
+executable('on', on, override_options: ['cpp_debugstl=true'], cpp_args: ['-DEXPECT=1'])
+subproject('child', default_options: ['cpp_debugstl=false'])

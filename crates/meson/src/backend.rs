@@ -1246,11 +1246,7 @@ impl NinjaBackend {
 
     fn detect_file_language(&self, source: &str, fallback: &str) -> String {
         let lower = source.to_lowercase();
-        if lower.ends_with(".cc")
-            || lower.ends_with(".cpp")
-            || lower.ends_with(".cxx")
-            || lower.ends_with(".c++")
-        {
+        if cpp_compile_suffix(&lower) {
             "cpp".to_string()
         } else if lower.ends_with(".mm") {
             "objcpp".to_string()
@@ -1826,7 +1822,16 @@ impl NinjaBackend {
                     Some(value) => value != "false",
                     None => option_bool(options, "cpp_rtti", true),
                 };
-                if !rtti {
+                if language_key == "cpp" {
+                    let compiler = build_data.compilers.get(language_key);
+                    let debugstl = compiler.is_some_and(|c| matches!(c.id.as_str(), "gcc" | "clang"))
+                        && match override_value("cpp_debugstl") {
+                            Some(value) => value == "true",
+                            None => option_bool(options, "cpp_debugstl", false),
+                        };
+                    let version = compiler.map(|c| c.version.as_str()).unwrap_or("");
+                    args.extend(crate::options::cpp_rtti_debugstl_args(compiler_id, version, rtti, debugstl));
+                } else if !rtti {
                     args.push("-fno-rtti".to_string());
                 }
             }
@@ -1947,6 +1952,25 @@ impl NinjaBackend {
         }
     }
 
+}
+
+/// The suffixes selected for the backend's C++ compile rule, not link
+/// language inference. Call with the case-folded actual path.
+fn cpp_compile_suffix(lower: &str) -> bool {
+    [".cc", ".cpp", ".cxx", ".c++"].iter().any(|extension| lower.ends_with(extension))
+}
+
+/// The target's encoded sources may include generated compilable files and
+/// non-compiling placeholders. Match the actual compile-rule classifier.
+pub(crate) fn source_compiles_as_cpp(source: &str) -> bool {
+    let path = if let Some(path) = source.strip_prefix("<genout:").and_then(|path| path.strip_suffix('>')) {
+        path
+    } else if source.starts_with("<generated:") || source.starts_with("<orderonly:") || source.starts_with("<object:") {
+        return false;
+    } else {
+        source
+    };
+    cpp_compile_suffix(&path.to_lowercase())
 }
 
 /// `source` may be a generated one, `<genout:PATH>`.
@@ -2497,6 +2521,16 @@ mod assertion_tests {
         assert!(std::fs::symlink_metadata(&path).unwrap().file_type().is_symlink());
         assert_eq!(std::fs::read(&target).unwrap(), bytes);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn cpp_option_admission_uses_the_compile_rule_for_encoded_sources() {
+        for source in ["main.cpp", "src/main.CPP", "<genout:sub/main.cc>", "main.c++"] {
+            assert!(source_compiles_as_cpp(source), "{source}");
+        }
+        for source in ["main.c", "main.mm", "<orderonly:main.cpp>", "<generated:main.cpp>", "<object:main.cpp>"] {
+            assert!(!source_compiles_as_cpp(source), "{source}");
+        }
     }
 
     #[test]

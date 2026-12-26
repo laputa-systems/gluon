@@ -1,0 +1,6 @@
+project('cpp-debugstl-default', 'cpp')
+assert(not get_option('cpp_debugstl'))
+cpp = meson.get_compiler('cpp')
+assert(not cpp.compiles('#ifndef _GLIBCXX_DEBUG\n#error absent\n#endif\nint main() { return 0; }'))
+executable('plain', 'plain.cpp')
+executable('on', 'on.cpp', override_options: ['cpp_debugstl=true'])

@@ -856,6 +856,43 @@ fn is_reserved_option_name(name: &str) -> bool {
         })
 }
 
+/// The C++ debug-STL compiler option accepts only boolean spellings.
+pub(crate) fn cpp_debugstl_value(value: Option<&Object>) -> Result<bool, String> {
+    match value {
+        None => Ok(false),
+        Some(Object::Bool(value)) => Ok(*value),
+        Some(Object::String(value)) if value.eq_ignore_ascii_case("true") => Ok(true),
+        Some(Object::String(value)) if value.eq_ignore_ascii_case("false") => Ok(false),
+        Some(value) => Err(format!("cpp_debugstl value {} is not boolean (true or false)", value.to_display_string())),
+    }
+}
+
+/// The supported GNU/Clang C++ option flags, in compiler-specific order.
+/// Clang 18 and newer also select libc++'s debug hardening mode. Do not
+/// enable the incompatible legacy libc++ debug ABI.
+pub(crate) fn cpp_rtti_debugstl_args(compiler_id: &str, version: &str, rtti: bool, debugstl: bool) -> Vec<String> {
+    let mut args = Vec::new();
+    let stl: &[&str] = match (debugstl, compiler_id) {
+        (true, "clang") if version_compare(version, ">=18") => &[
+            "-D_GLIBCXX_DEBUG=1",
+            "-U_LIBCPP_HARDENING_MODE",
+            "-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_DEBUG",
+        ],
+        (true, "gcc" | "clang") => &["-D_GLIBCXX_DEBUG=1"],
+        _ => &[],
+    };
+    if compiler_id == "clang" {
+        args.extend(stl.iter().map(|value| value.to_string()));
+    }
+    if !rtti {
+        args.push("-fno-rtti".to_string());
+    }
+    if compiler_id != "clang" {
+        args.extend(stl.iter().map(|value| value.to_string()));
+    }
+    args
+}
+
 /// Compare a version string against a constraint like ">=1.0", "<2.0", "==1.5"
 pub fn version_compare(version: &str, constraint: &str) -> bool {
     let constraint = constraint.trim();
@@ -1004,6 +1041,29 @@ pub(crate) fn builtin_default(name: &str, values: &HashMap<String, Object>) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cpp_debugstl_is_a_strict_boolean_and_has_compiler_specific_order() {
+        assert_eq!(cpp_debugstl_value(None), Ok(false));
+        for value in ["true", "TRUE", "TrUe"] {
+            assert_eq!(cpp_debugstl_value(Some(&Object::String(value.into()))), Ok(true));
+        }
+        for value in ["false", "FALSE", "FaLsE"] {
+            assert_eq!(cpp_debugstl_value(Some(&Object::String(value.into()))), Ok(false));
+        }
+        for value in [Object::Int(1), Object::Int(0), Object::String("bogus".into())] {
+            assert!(cpp_debugstl_value(Some(&value)).is_err());
+        }
+        assert_eq!(cpp_rtti_debugstl_args("gcc", "14.2.0", false, true), ["-fno-rtti", "-D_GLIBCXX_DEBUG=1"]);
+        // Compiler-class policy checks; these are not Clang execution proof.
+        assert_eq!(cpp_rtti_debugstl_args("clang", "17.0.0", false, true), ["-D_GLIBCXX_DEBUG=1", "-fno-rtti"]);
+        assert_eq!(cpp_rtti_debugstl_args("clang", "18.1.0", false, true), [
+            "-D_GLIBCXX_DEBUG=1", "-U_LIBCPP_HARDENING_MODE",
+            "-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_DEBUG", "-fno-rtti",
+        ]);
+        assert_eq!(cpp_rtti_debugstl_args("clang", "18.1.0", false, false), ["-fno-rtti"]);
+        assert!(cpp_rtti_debugstl_args("msvc", "19.0", true, true).is_empty());
+    }
 
     #[test]
     fn split_shell_args_follows_posix_quoting() {

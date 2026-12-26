@@ -285,6 +285,18 @@ pub fn resolve_script_interp(cmd: String, mut args: Vec<String>) -> (String, Vec
     (real_interp, new_args)
 }
 
+fn supports_cpp_debugstl(vm: &VM) -> bool {
+    vm.build_data.compilers.get("cpp").is_some_and(|compiler| matches!(compiler.id.as_str(), "gcc" | "clang"))
+}
+
+fn normalize_cpp_debugstl(vm: &mut VM) -> Result<(), String> {
+    if supports_cpp_debugstl(vm) && vm.options.contains_key("cpp_debugstl") {
+        let enabled = crate::options::cpp_debugstl_value(vm.options.get("cpp_debugstl"))?;
+        vm.options.insert("cpp_debugstl".to_string(), Object::Bool(enabled));
+    }
+    Ok(())
+}
+
 fn builtin_project(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
     let positional = VM::get_positional_args(args);
     let name = positional
@@ -467,6 +479,9 @@ fn builtin_project(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
         crate::compilers::link_with_env_compile_args(vm);
         crate::compilers::update_external_args(vm);
     }
+
+    // Validate the effective compiler option, after caller/CLI precedence.
+    normalize_cpp_debugstl(vm)?;
 
     // Apply type coercion and deprecated option value remapping
     {
@@ -820,7 +835,25 @@ fn build_target_common(
         }
         depends
     };
-    let override_options = VM::get_arg_string_array(args, "override_options");
+    let mut override_options = VM::get_arg_string_array(args, "override_options");
+    let has_cpp_sources = sources.iter().any(|source| crate::backend::source_compiles_as_cpp(source));
+    if has_cpp_sources && supports_cpp_debugstl(vm) {
+        let override_value = override_options.iter().rev()
+            .find_map(|option| option.strip_prefix("cpp_debugstl="))
+            .map(|value| Object::String(value.to_string()));
+        let dictionary_value = match VM::get_arg_value(args, "override_options") {
+            Some(Object::Dict(values)) => values.iter().rev().find_map(|(key, value)| (key == "cpp_debugstl").then_some(value)),
+            _ => None,
+        };
+        let debugstl = crate::options::cpp_debugstl_value(
+            dictionary_value.or(override_value.as_ref()).or_else(|| vm.options.get("cpp_debugstl")),
+        )?;
+        // Retain only the effective value of this one option, so a subproject's
+        // own setting is not later replaced by the root project's global map.
+        // All other target options keep their original ordering.
+        override_options.retain(|option| !option.starts_with("cpp_debugstl="));
+        override_options.push(format!("cpp_debugstl={debugstl}"));
+    }
     let per_kind = match target_type {
         TargetType::StaticLibrary => "static",
         TargetType::SharedLibrary | TargetType::SharedModule => "shared",
@@ -3953,6 +3986,7 @@ fn builtin_subproject(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
             "cpp_std",
             "cpp_eh",
             "cpp_rtti",
+            "cpp_debugstl",
         ];
         // Keep built-in options
         for key in &builtin_options {
@@ -4566,6 +4600,13 @@ fn builtin_get_option(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
         return Err(format!("Invalid option name '{}'", name));
     }
 
+    if name == "cpp_debugstl" {
+        if !supports_cpp_debugstl(vm) {
+            return Err("Tried to access unknown option 'cpp_debugstl'".to_string());
+        }
+        return crate::options::cpp_debugstl_value(vm.options.get(&name)).map(Object::Bool);
+    }
+
     if let Some(val) = vm.options.get(&name) {
         // Apply auto_features override for feature options with Auto value
         if let Object::Feature(FeatureState::Auto) = val {
@@ -4874,6 +4915,7 @@ fn builtin_add_languages(vm: &mut VM, args: &[CallArg]) -> Result<Object, String
             }
         }
     }
+    normalize_cpp_debugstl(vm)?;
     Ok(Object::Bool(all_found))
 }
 
