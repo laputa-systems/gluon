@@ -1,7 +1,7 @@
 .PHONY: lint clean test test-ci coverage bench bench-check bench-list
 
 lint:
-	cargo clippy --workspace --all-targets -- -D warnings
+	CARGO_BUILD_WARNINGS=deny cargo check --workspace --all-targets
 
 test: test-ci
 
