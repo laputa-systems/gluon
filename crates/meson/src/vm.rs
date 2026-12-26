@@ -5,6 +5,7 @@ use crate::objects::{ConfigData, EnvData};
 use std::cell::RefCell;
 /// Stack-based virtual machine for executing Meson bytecode.
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::rc::Rc;
 
 /// Represents a callable argument (positional or keyword)
@@ -152,8 +153,6 @@ pub struct ProjectInfo {
 
 #[derive(Debug, Clone, Default)]
 pub struct BuildData {
-    /// Successfully read build and option definition files, in discovery order.
-    pub definition_files: Vec<String>,
     pub targets: Vec<BuildTarget>,
     pub custom_targets: Vec<CustomTarget>,
     /// The indexes in `custom_targets` of explicit custom_target declarations.
@@ -174,6 +173,8 @@ pub struct BuildData {
     pub postconf_scripts: Vec<Vec<String>>,
     pub dist_scripts: Vec<Vec<String>>,
     pub configure_files: Vec<ConfigureFile>,
+    /// Files whose edit must regenerate the build, in the order setup read them.
+    pub definition_files: Vec<String>,
     pub dependencies: HashMap<String, Object>,
     pub subprojects: HashMap<String, Object>,
     pub generators: Vec<GeneratorDef>,
@@ -198,12 +199,6 @@ impl BuildData {
     pub(crate) fn record_custom_target(&mut self, target: CustomTarget) {
         self.custom_target_definitions.insert(self.custom_targets.len());
         self.custom_targets.push(target);
-    }
-
-    pub(crate) fn record_definition_file(&mut self, path: String) {
-        if !self.definition_files.contains(&path) {
-            self.definition_files.push(path);
-        }
     }
 }
 
@@ -571,6 +566,38 @@ impl VM {
             caller_option_keys: HashSet::new(),
             native_properties: HashMap::new(),
             cmdline_option_keys: HashSet::new(),
+        }
+    }
+
+    /// Regenerate the build when `path` changes, as Meson's `add_build_def_file`
+    /// does. Paths that name no source file, such as setup's own outputs, are
+    /// left out.
+    pub fn add_definition_file(&mut self, path: impl AsRef<Path>) {
+        let path = path.as_ref();
+        let Ok(resolved) = std::fs::canonicalize(path) else {
+            return;
+        };
+        let in_build_dir = std::fs::canonicalize(&self.build_root)
+            .is_ok_and(|build_root| resolved.starts_with(build_root));
+        if in_build_dir || !resolved.is_file() || resolved.starts_with("/dev") {
+            return;
+        }
+        let path = path.to_string_lossy().into_owned();
+        if !self.build_data.definition_files.contains(&path) {
+            self.build_data.definition_files.push(path);
+        }
+    }
+
+    /// Regenerate when the program or a file argument of a command that setup
+    /// ran in `dir` changes.
+    pub fn add_command_definition_files(&mut self, command: &[String], dir: &Path) {
+        if let Some((program, args)) = command.split_first() {
+            if let Some(program) = crate::builtins::functions::resolve_program_path(self, program) {
+                self.add_definition_file(program);
+            }
+            for arg in args {
+                self.add_definition_file(dir.join(arg));
+            }
         }
     }
 

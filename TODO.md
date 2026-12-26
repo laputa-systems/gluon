@@ -133,6 +133,24 @@ Next: 63
 - **Fix with:** reference-parity
 - **Effort:** M
 
+### GLU-51 · P3 · a generated header known only from a depfile is not built first
+
+- **Area:** Ninja dependency discovery
+- **Where:** crates/ninja/src/build/plan.rs (`build_plan_with_producers`), crates/ninja/src/build/runner.rs (`load_discovered`)
+- **Problem:** Build `out` from an edge whose depfile names `gen.h`, generate `gen.h` from `src`, and declare no dependency between the two edges. After `out` and `gen.h` are built, edit `src` and build `out`. Ninja 1.13.2 adds recorded dependencies to the graph, so it runs both edges. Gluon plans from the manifest alone and reports no work, leaving `out` stale. An order-only input on `gen.h`, which Meson writes, avoids it.
+- **Recommendation:** Load recorded dependencies before planning so that their producers join the plan and its ordering, and report a cycle as Ninja does.
+- **Fix with:** reference-parity
+- **Effort:** M
+
+### GLU-52 · P3 · reconfiguring takes a new option default that Meson ignores
+
+- **Area:** Meson options
+- **Where:** crates/meson/src/cli.rs (`reconfigure`), crates/meson/src/builtins/functions.rs (project option loading)
+- **Problem:** Set up a project with `option('o', type: 'string', value: 'x')`, change the default to `'y'` and reconfigure, or build, which regenerates. Meson 1.12.1 stores option values and `get_option('o')` stays `x`. Gluon stores only the command line and evaluates the option files again, so it becomes `y`.
+- **Recommendation:** Store the resolved project option values and reuse one while its definition still accepts it, as `OptionStore.update_project_options` does.
+- **Fix with:** reference-parity
+- **Effort:** M
+
 ### GLU-56 · P3 · install_mode owner and group are ignored
 
 - **Area:** meson
