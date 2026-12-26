@@ -1,0 +1,7 @@
+#!/bin/sh
+# The differential setup prefixes this fixture bin/ to PATH. Use real
+# pkg-config with only the fixture's relocatable providers.
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+PATH=${PATH#*:}
+export PATH
+PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR="$root/pc" exec pkg-config "$@"

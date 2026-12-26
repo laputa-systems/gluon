@@ -1,0 +1,52 @@
+project('dependency-include-type', 'c', default_options: ['warning_level=3', 'werror=true'])
+cc = meson.get_compiler('c')
+pkg = import('pkgconfig')
+code = '#include <warning.h>\nint main(void) { return 0; }'
+foreach kind : ['preserve', 'system', 'non-system']
+  provider = 'glu70-' + kind
+  first = dependency(provider, method: 'pkg-config', include_type: kind, version: '>=1.0')
+  system = dependency(provider, method: 'pkg-config', include_type: 'system')
+  normal = dependency(provider, method: 'pkg-config', include_type: 'non-system')
+  preserved = dependency(provider, method: 'pkg-config', include_type: 'preserve')
+  omitted = dependency(provider, method: 'pkg-config')
+  reset = system.as_system('preserve')
+  default_system = normal.as_system()
+  assert(first.include_type() == kind)
+  assert(system.include_type() == 'system')
+  assert(normal.include_type() == 'non-system')
+  assert(preserved.include_type() == kind)
+  assert(omitted.include_type() == kind)
+  assert(reset.include_type() == 'preserve')
+  assert(default_system.include_type() == 'system')
+  foreach e : [['first', first], ['system', system], ['normal', normal], ['preserved', preserved], ['omitted', omitted], ['reset', reset], ['default', default_system]]
+    is_system = e[1].include_type() == 'system'
+    assert(cc.compiles(code, dependencies: e[1], args: ['-Wall'], werror: true) == is_system)
+    executable(kind + '-' + e[0], 'main.c', dependencies: e[1], build_by_default: is_system)
+  endforeach
+  pkg.generate(name: kind + '-system', description: 'synthetic', version: '2.0', libraries: [system])
+  pkg.generate(name: kind + '-reset', description: 'synthetic', version: '2.0', libraries: [reset])
+endforeach
+split = dependency('glu70-split', method: 'pkg-config', include_type: 'system')
+executable('split-system', 'main.c', dependencies: split)
+executable('split-normal', 'main.c', dependencies: split.as_system('non-system'), build_by_default: false)
+missing = dependency('glu70-absent-fixture', method: 'pkg-config', required: false, include_type: 'system')
+assert(not missing.found())
+assert(missing.include_type() == 'system')
+
+declared = declare_dependency(include_directories: include_directories('declared', is_system: true))
+external = dependency('glu70-preserve', method: 'pkg-config')
+outer = declare_dependency(include_directories: include_directories('internal'), dependencies: [declared, external])
+sys = outer.as_system('system')
+normal = declared.as_system('non-system')
+reset = normal.as_system('preserve')
+assert(sys.include_type() == 'system')
+assert(normal.include_type() == 'non-system')
+assert(reset.include_type() == 'preserve')
+ic = '#include <internal-warning.h>\nint main(void) { return 0; }'
+assert(not cc.compiles(ic, include_directories: include_directories('declared', is_system: true), args: ['-Wall'], werror: true))
+assert(not cc.compiles(ic, dependencies: declared, args: ['-Wall'], werror: true))
+assert(not cc.compiles(ic, dependencies: sys, args: ['-Wall'], werror: true))
+executable('internal-system', 'internal.c', dependencies: sys)
+executable('internal-normal', 'internal.c', dependencies: normal, build_by_default: false)
+executable('internal-reset', 'internal.c', dependencies: reset)
+test('dependency include views', find_program('check.py'), args: [meson.current_build_dir()])

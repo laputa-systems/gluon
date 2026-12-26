@@ -453,9 +453,13 @@ impl NinjaBackend {
 
             for dep in &target.dependencies {
                 if let Object::Dependency(d) = dep {
+                    if let Some(converted) = supports_system_includes.then(|| d.converted_pkgconfig_args()).flatten() {
+                        args.extend(converted);
+                        continue;
+                    }
                     args.extend(d.compile_args.iter().cloned());
                     for (index, inc) in d.include_dirs.iter().enumerate() {
-                        if supports_system_includes && d.include_dir_system.as_ref().is_some_and(|flags| flags.get(index) == Some(&true)) {
+                        if supports_system_includes && d.declared_include_is_system(index) {
                             system_dirs.push(inc.as_str());
                         } else {
                             args.extend(self.include_arguments(inc));

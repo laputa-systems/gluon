@@ -245,6 +245,33 @@ pub struct CustomTargetRef {
     pub subdir: String,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DependencyIncludeType {
+    #[default]
+    Preserve,
+    System,
+    NonSystem,
+}
+
+impl DependencyIncludeType {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "preserve" => Some(Self::Preserve),
+            "system" => Some(Self::System),
+            "non-system" => Some(Self::NonSystem),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Preserve => "preserve",
+            Self::System => "system",
+            Self::NonSystem => "non-system",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct DependencyData {
     pub name: String,
@@ -258,6 +285,11 @@ pub struct DependencyData {
     pub include_dirs: Vec<String>,
     /// System annotations by include_dirs position; absent means ordinary.
     pub include_dir_system: Option<Vec<bool>>,
+    /// A dependency view's requested include classification (not the provider's flags).
+    pub include_type: DependencyIncludeType,
+    /// Original ordered pkg-config compiler arguments. The older split fields
+    /// remain the metadata and ordinary-lookup representation.
+    pub pkgconfig_compile_args: Option<Vec<String>>,
     /// Uninstalled pkg-config paths when they differ from compiler paths.
     pub pkgconfig_include_dirs: Option<Vec<String>>,
     pub dependencies: Vec<Object>,
@@ -271,6 +303,49 @@ pub struct DependencyData {
 }
 
 impl DependencyData {
+    /// Only the declared dependency itself receives this override. Nested
+    /// dependencies retain their own views; preserve restores original flags.
+    pub fn declared_include_is_system(&self, index: usize) -> bool {
+        match (self.is_internal, self.include_type) {
+            (true, DependencyIncludeType::System) => true,
+            (true, DependencyIncludeType::NonSystem) => false,
+            _ => self.include_dir_system.as_ref().is_some_and(|flags| flags.get(index) == Some(&true)),
+        }
+    }
+
+    /// A C-family consumer which explicitly requests a conversion needs the
+    /// original provider order, not the legacy split of includes and other
+    /// compiler arguments. Use joined flags so a directory cannot be separated
+    /// from its option by the compiler-check argument grouping.
+    pub fn converted_pkgconfig_args(&self) -> Option<Vec<String>> {
+        let prefix = match self.include_type {
+            DependencyIncludeType::Preserve => return None,
+            DependencyIncludeType::System => "-isystem",
+            DependencyIncludeType::NonSystem => "-I",
+        };
+        let raw = self.pkgconfig_compile_args.as_ref()?;
+        let mut args = Vec::new();
+        let mut words = raw.iter();
+        while let Some(word) = words.next() {
+            if matches!(word.as_str(), "-I" | "-isystem") {
+                if let Some(path) = words.next() {
+                    args.push(format!("{prefix}{path}"));
+                } else {
+                    args.push(word.clone());
+                }
+            } else if let Some(path) = word.strip_prefix("-isystem").or_else(|| word.strip_prefix("-I")) {
+                if word == "-I-" {
+                    args.push(word.clone());
+                } else {
+                    args.push(format!("{prefix}{path}"));
+                }
+            } else {
+                args.push(word.clone());
+            }
+        }
+        Some(args)
+    }
+
     pub fn not_found(name: &str) -> Self {
         Self {
             name: name.to_string(),
@@ -283,6 +358,8 @@ impl DependencyData {
             sources: Vec::new(),
             include_dirs: Vec::new(),
             include_dir_system: None,
+            include_type: DependencyIncludeType::Preserve,
+            pkgconfig_compile_args: None,
             pkgconfig_include_dirs: None,
             dependencies: Vec::new(),
             variables: HashMap::new(),

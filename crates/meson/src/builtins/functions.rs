@@ -1290,7 +1290,28 @@ fn dependency_identity(args: &[CallArg]) -> String {
     identity.iter().map(|entry| format!("|{entry}")).collect()
 }
 
+fn dependency_lookup_view(mut object: Object, include_type: DependencyIncludeType) -> Object {
+    // A preserve (or omitted) lookup uses the cached object's first view.
+    // Explicit conversion is a copy, not a mutation of the cache.
+    if include_type != DependencyIncludeType::Preserve
+        && let Object::Dependency(dependency) = &mut object
+    {
+        dependency.include_type = include_type;
+    }
+    object
+}
+
 fn builtin_dependency(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
+    let include_type = match VM::get_arg_value(args, "include_type") {
+        None => DependencyIncludeType::Preserve,
+        Some(Object::String(value)) => DependencyIncludeType::parse(value)
+            .ok_or_else(|| format!("dependency include_type must be preserve, system, or non-system, not {value}"))?,
+        Some(_) => return Err("dependency include_type must be a string".to_string()),
+    };
+    resolve_dependency(vm, args, include_type).map(|object| dependency_lookup_view(object, include_type))
+}
+
+fn resolve_dependency(vm: &mut VM, args: &[CallArg], include_type: DependencyIncludeType) -> Result<Object, String> {
     let positional = VM::get_positional_args(args);
 
     // Check for disabler in positional args
@@ -1470,7 +1491,7 @@ fn builtin_dependency(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
 
     // If disabled via feature, return not-found without trying
     if is_feature_disabled {
-        let obj = Object::Dependency(DependencyData::not_found(&name));
+        let obj = dependency_lookup_view(Object::Dependency(DependencyData::not_found(&name)), include_type);
         vm.build_data.dependencies.insert(cache_key, obj.clone());
         return Ok(obj);
     }
@@ -1859,7 +1880,7 @@ fn builtin_dependency(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
         return Err(format!("Dependency '{}' not found", name));
     }
 
-    let obj = dep.unwrap_or_else(|| Object::Dependency(DependencyData::not_found(&name)));
+    let obj = dependency_lookup_view(dep.unwrap_or_else(|| Object::Dependency(DependencyData::not_found(&name))), include_type);
 
     // Only cache found deps; not-found from system search should not be cached
     // so that future calls with fallback can still try.
@@ -1963,6 +1984,8 @@ fn builtin_declare_dependency(vm: &mut VM, args: &[CallArg]) -> Result<Object, S
         sources,
         include_dirs,
         include_dir_system,
+        include_type: DependencyIncludeType::Preserve,
+        pkgconfig_compile_args: None,
         pkgconfig_include_dirs,
         dependencies,
         variables,

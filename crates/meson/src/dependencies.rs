@@ -84,6 +84,8 @@ fn special_dependency(vm: &VM, name: &str, method: &str) -> Option<Object> {
             sources: Vec::new(),
             include_dirs: Vec::new(),
             include_dir_system: None,
+            include_type: DependencyIncludeType::Preserve,
+            pkgconfig_compile_args: None,
             pkgconfig_include_dirs: None,
             dependencies: Vec::new(),
             variables: HashMap::new(),
@@ -256,6 +258,8 @@ pub fn find_dependency(vm: &mut VM, name: &str, args: &[CallArg]) -> Option<Obje
             sources: Vec::new(),
             include_dirs: Vec::new(),
             include_dir_system: None,
+            include_type: DependencyIncludeType::Preserve,
+            pkgconfig_compile_args: None,
             pkgconfig_include_dirs: None,
             dependencies: Vec::new(),
             variables: HashMap::new(),
@@ -321,10 +325,12 @@ fn find_pkgconfig(vm: &VM, name: &str, version_req: Option<&str>) -> Option<Obje
 
     // Get compile flags
     let mut compile_args = Vec::new();
+    let mut pkgconfig_compile_args = Vec::new();
     let mut include_dirs = Vec::new();
     if let Some(output) = run_pkgconfig(&pkgconfig_cmd, &["--cflags", &pkg_name]) {
         if output.status.success() {
             let flags = String::from_utf8_lossy(&output.stdout);
+            pkgconfig_compile_args = crate::options::split_shell_args(&flags);
             for flag in flags.split_whitespace() {
                 if flag.starts_with("-I") {
                     include_dirs.push(flag[2..].to_string());
@@ -384,6 +390,8 @@ fn find_pkgconfig(vm: &VM, name: &str, version_req: Option<&str>) -> Option<Obje
         sources: Vec::new(),
         include_dirs,
         include_dir_system: None,
+        include_type: DependencyIncludeType::Preserve,
+        pkgconfig_compile_args: Some(pkgconfig_compile_args),
         pkgconfig_include_dirs: None,
         dependencies: Vec::new(),
         variables,
@@ -481,6 +489,8 @@ fn find_cmake(
         sources: Vec::new(),
         include_dirs: Vec::new(),
         include_dir_system: None,
+        include_type: DependencyIncludeType::Preserve,
+        pkgconfig_compile_args: None,
         pkgconfig_include_dirs: None,
         dependencies: Vec::new(),
         variables: HashMap::new(),
@@ -543,6 +553,8 @@ fn find_config_tool(name: &str, version_req: Option<&str>) -> Option<Object> {
         sources: Vec::new(),
         include_dirs: Vec::new(),
         include_dir_system: None,
+        include_type: DependencyIncludeType::Preserve,
+        pkgconfig_compile_args: None,
         pkgconfig_include_dirs: None,
         dependencies: Vec::new(),
         variables: HashMap::new(),
@@ -681,6 +693,8 @@ fn find_llvm_config_tool(vm: &VM, args: &[CallArg], version_req: Option<&str>) -
         sources: Vec::new(),
         include_dirs: Vec::new(),
         include_dir_system: None,
+        include_type: DependencyIncludeType::Preserve,
+        pkgconfig_compile_args: None,
         pkgconfig_include_dirs: None,
         dependencies,
         variables: HashMap::new(),
@@ -709,6 +723,8 @@ fn find_system_library(name: &str) -> Option<Object> {
             sources: Vec::new(),
             include_dirs: Vec::new(),
             include_dir_system: None,
+            include_type: DependencyIncludeType::Preserve,
+            pkgconfig_compile_args: None,
             pkgconfig_include_dirs: None,
             dependencies: Vec::new(),
             variables: HashMap::new(),
