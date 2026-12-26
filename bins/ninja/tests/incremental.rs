@@ -239,7 +239,19 @@ fn gcc_depfile_the_command_never_writes_stays_idle() {
     let idle = run(&dir, &[]);
     assert!(idle.status.success(), "{idle:?}");
     assert_eq!(idle.stdout, b"ninja: no work to do.\n");
+    // The build and immediate write can land on the same filesystem clock tick.
+    // Explicitly establish a newer input rather than requiring elapsed wall time.
+    let output_time = fs::metadata(dir.join("output")).unwrap().modified().unwrap();
+    let newer = output_time + Duration::from_millis(2);
     fs::write(dir.join("input"), "changed").unwrap();
+    File::open(dir.join("input"))
+        .unwrap()
+        .set_times(FileTimes::new().set_modified(newer))
+        .unwrap();
+    assert!(fs::metadata(dir.join("input")).unwrap().modified().unwrap() > output_time);
+    if let Ok(delay) = newer.duration_since(SystemTime::now()) {
+        std::thread::sleep(delay + Duration::from_millis(2));
+    }
     let rebuilt = run(&dir, &[]);
     assert!(rebuilt.status.success(), "{rebuilt:?}");
     assert_ne!(rebuilt.stdout, b"ninja: no work to do.\n");
