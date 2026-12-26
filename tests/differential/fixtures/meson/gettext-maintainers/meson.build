@@ -1,0 +1,6 @@
+project('gettext-maintainers')
+subdir('po')
+subdir('dynamic')
+run_target('ordinary-run', command: ['true'])
+alias_target('ordinary-alias', result[0])
+test('translator targets', find_program('check.py'), args: [meson.current_source_dir(), meson.current_build_dir()])

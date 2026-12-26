@@ -188,7 +188,7 @@ impl<'a> DependenciesHelper<'a> {
         // Target dependencies are flattened by the target constructor, but
         // their include directories remain on the individual dependencies.
         for dependency in &target.dependencies {
-            if let Object::Dependency(dep) = dependency && dep.found {
+            if let Object::Dependency(dep) = dependency && dep.found && dep.is_internal {
                 for directory in dep.pkgconfig_include_dirs.as_ref().unwrap_or(&dep.include_dirs) {
                     self.note_uninstalled_dir(directory);
                 }

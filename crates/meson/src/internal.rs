@@ -11,6 +11,7 @@ pub fn run(args: &[String]) -> i32 {
         Some((name, rest)) if name == cli_command_copy!() => copy(rest),
         Some((name, rest)) if name == cli_command_static_link!() => static_link(rest),
         Some((name, rest)) if name == cli_command_vcstagger!() => vcstagger(rest),
+        Some((name, rest)) if name == cli_command_gettext!() => gettext(rest),
         Some((name, _)) => Err(format!("unknown internal command '{name}'")),
         None => Err("meson --internal requires a command".to_string()),
     };
@@ -132,6 +133,75 @@ fn vcstagger(args: &[String]) -> Result<i32, String> {
     let content = template.replace(replace_string.as_str(), &tag);
     if std::fs::read_to_string(output).ok().as_deref() != Some(content.as_str()) {
         std::fs::write(output, &content).map_err(|e| format!("cannot write {output}: {e}"))?;
+    }
+    Ok(0)
+}
+
+pub(crate) fn validate_gettext_name(name: &str) -> Result<(), String> {
+    if name.is_empty() || name == "." || name == ".." || name.contains('/') || name.contains('\\') {
+        return Err(format!("i18n.gettext: unsupported locale or domain name {name:?}"));
+    }
+    Ok(())
+}
+
+pub(crate) fn gettext_languages(source: &Path) -> Result<Vec<String>, String> {
+    let file = source.join("LINGUAS");
+    match std::fs::read_to_string(&file) {
+        Ok(text) => Ok(text.lines().map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .flat_map(str::split_whitespace).map(str::to_string).collect()),
+        Err(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied) => {
+            eprintln!("Could not find file LINGUAS in {}", source.display());
+            Ok(Vec::new())
+        }
+        Err(error) => Err(format!("i18n.gettext: cannot read {}: {error}", file.display())),
+    }
+}
+
+/// Translator targets write in the source directory, but compiled messages
+/// are ordinary build outputs. A failed merge must not overwrite a .po file.
+fn gettext(args: &[String]) -> Result<i32, String> {
+    let [mode, domain, source, project, xgettext, msgmerge, msginit, data_dirs, count, tail @ ..] = args else {
+        return Err("gettext requires MODE DOMAIN SOURCE_DIR PROJECT_ROOT XGETTEXT MSGMERGE MSGINIT DATA_DIRS LANGUAGE_COUNT [LANGUAGE...] -- [ARG...]".to_string());
+    };
+    if mode != "pot" && mode != "update-po" {
+        return Err(format!("gettext: unknown mode {mode:?}"));
+    }
+    validate_gettext_name(domain)?;
+    let count: usize = count.parse().map_err(|_| "gettext: invalid language count")?;
+    let (explicit, rest) = tail.split_at_checked(count).ok_or("gettext: missing languages")?;
+    let [separator, extra @ ..] = rest else { return Err("gettext: missing --".to_string()); };
+    if separator != "--" { return Err("gettext: missing --".to_string()); }
+    let source = Path::new(source);
+    let languages = if mode == "update-po" {
+        if explicit.is_empty() { gettext_languages(source)? } else { explicit.to_vec() }
+    } else {
+        Vec::new()
+    };
+    for lang in &languages { validate_gettext_name(lang)?; }
+    let files = ["POTFILES.in", "POTFILES"].into_iter().map(|name| source.join(name))
+        .find(|file| file.is_file()).ok_or_else(|| format!("gettext: no POTFILES.in or POTFILES in {}", source.display()))?;
+    let pot = source.join(format!("{domain}.pot"));
+    let mut command = Command::new(xgettext);
+    command.arg(format!("--package-name={domain}"))
+        .arg("-p").arg(source).arg("-f").arg(files).arg("-D").arg(project)
+        .arg("-k_").arg("-o").arg(&pot).args(extra);
+    if !data_dirs.is_empty() { command.env("GETTEXTDATADIRS", data_dirs); }
+    let status = command.status().map_err(|e| format!("cannot run {xgettext}: {e}"))?;
+    if !status.success() || mode == "pot" { return Ok(status.code().unwrap_or(1)); }
+    for lang in languages {
+        let po = source.join(format!("{lang}.po"));
+        if po.exists() {
+            let output = Command::new(msgmerge).arg("-q").arg(&po).arg(&pot)
+                .stderr(Stdio::inherit()).output().map_err(|e| format!("cannot run {msgmerge}: {e}"))?;
+            if !output.status.success() { return Ok(output.status.code().unwrap_or(1)); }
+            std::fs::write(&po, output.stdout).map_err(|e| format!("cannot write {}: {e}", po.display()))?;
+        } else {
+            let status = Command::new(msginit).arg("--input").arg(&pot).arg("--output-file").arg(&po)
+                .arg("--locale").arg(lang).arg("--no-translator").status()
+                .map_err(|e| format!("cannot run {msginit}: {e}"))?;
+            if !status.success() { return Ok(status.code().unwrap_or(1)); }
+        }
     }
     Ok(0)
 }

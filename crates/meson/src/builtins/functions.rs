@@ -2414,7 +2414,7 @@ fn builtin_alias_target(vm: &mut VM, args: &[CallArg]) -> Result<Object, String>
 }
 
 /// Record a target that only runs by name, and return what other targets depend on.
-fn record_run_target(
+pub(crate) fn record_run_target(
     vm: &mut VM,
     name: String,
     command: Vec<String>,
@@ -2464,6 +2464,14 @@ fn render_meson_defines(content: &str, values: &[(String, Object)]) -> Result<St
         }
     }
     Ok(rendered)
+}
+
+// A setup-time output whose bytes have not changed must not dirty its readers.
+fn write_configured_file(path: &str, contents: &[u8]) -> std::io::Result<()> {
+    if std::fs::read(path).is_ok_and(|existing| existing == contents) {
+        return Ok(());
+    }
+    std::fs::write(path, contents)
 }
 
 fn builtin_configure_file(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
@@ -2692,7 +2700,7 @@ fn builtin_configure_file(vm: &mut VM, args: &[CallArg]) -> Result<Object, Strin
                 let pattern = format!("@{}@", key);
                 content = content.replace(&pattern, &value.to_string_value());
             }
-            std::fs::write(&output_path, &content)
+            write_configured_file(&output_path, content.as_bytes())
                 .map_err(|e| format!("configure_file: cannot write {output_path}: {e}"))?;
         } else {
             // No input: emit #define/#undef per configuration value in the
@@ -2719,22 +2727,29 @@ fn builtin_configure_file(vm: &mut VM, args: &[CallArg]) -> Result<Object, Strin
                     '#',
                 ),
             };
-            let mut entries: Vec<(String, Object)> = Vec::new();
+            let mut entries: Vec<(String, Object, Option<String>)> = Vec::new();
             match configuration {
                 Some(Object::ConfigurationData(ref cfg)) => {
-                    for (k, (v, _)) in cfg.values.borrow().iter() {
-                        entries.push((k.clone(), v.clone()));
+                    for (k, (v, description)) in cfg.values.borrow().iter() {
+                        entries.push((k.clone(), v.clone(), description.clone()));
                     }
                 }
                 Some(Object::Dict(ref dict)) => {
                     for (k, v) in dict {
-                        entries.push((k.clone(), v.clone()));
+                        entries.push((k.clone(), v.clone(), None));
                     }
                 }
                 _ => {}
             }
             entries.sort_by(|a, b| a.0.cmp(&b.0));
-            for (k, v) in entries {
+            for (k, v, description) in entries {
+                if let Some(description) = description.filter(|text| !text.is_empty()) {
+                    if prefix == '%' {
+                        lines.push(format!("; {}", description.lines().collect::<Vec<_>>().join("\n; ")));
+                    } else {
+                        lines.push(format!("/* {description} */"));
+                    }
+                }
                 match v {
                     Object::Bool(true) => lines.push(format!("{prefix}define {k}")),
                     Object::Bool(false) => lines.push(format!("{prefix}undef {k}")),
@@ -2742,9 +2757,11 @@ fn builtin_configure_file(vm: &mut VM, args: &[CallArg]) -> Result<Object, Strin
                     Object::String(s) => lines.push(format!("{prefix}define {k} {s}")),
                     _ => lines.push(format!("{prefix}define {k} {}", v.to_string_value())),
                 }
+                lines.push(String::new());
             }
+            // Joining the final empty line preserves the trailing blank line.
             lines.push(String::new());
-            std::fs::write(&output_path, lines.join("\n"))
+            write_configured_file(&output_path, lines.join("\n").as_bytes())
                 .map_err(|e| format!("configure_file: cannot write {output_path}: {e}"))?;
         }
     } else if !command.is_empty() {
@@ -2811,7 +2828,7 @@ fn builtin_configure_file(vm: &mut VM, args: &[CallArg]) -> Result<Object, Strin
                 return Err(format!("configure_file: command {command_line} failed with {}: {}", result.status, stderr.trim()));
             }
             if capture {
-                std::fs::write(&output_path, &result.stdout)
+                write_configured_file(&output_path, &result.stdout)
                     .map_err(|e| format!("configure_file: cannot write {output_path}: {e}"))?;
             }
             if let Some(dep) = &depfile {
