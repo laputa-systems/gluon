@@ -39,9 +39,9 @@ pub struct DepsRecord {
     /// `BuildLog` uses (nanoseconds since the Unix epoch, truncated
     /// to `u64`). `0` means "unknown".
     pub mtime_ns: u64,
-    /// Resolved input paths in the order they were recorded. A header name
-    /// need not be UTF-8.
-    pub deps: Vec<OsString>,
+    /// The path number of each input, in the order they were recorded.
+    /// [`DepsLog::path`] gives its name.
+    pub deps: Vec<u32>,
 }
 
 /// Parsed `.ninja_deps`. The writer adds new entries as edges complete;
@@ -66,10 +66,16 @@ impl DepsLog {
         self.paths.iter().map(OsString::as_os_str)
     }
 
+    /// The path a record numbers `id`. A header name need not be UTF-8.
+    pub fn path(&self, id: u32) -> &OsStr {
+        &self.paths[id as usize]
+    }
+
     /// Find the lowest-ID output whose recorded dependencies include this path.
     pub fn first_dependent(&self, path: &str) -> Option<&str> {
+        let id = *self.path_ids.get(OsStr::new(path))? as u32;
         self.paths().filter_map(OsStr::to_str).find(|out| {
-            self.records.get(*out).is_some_and(|record| record.deps.iter().any(|dep| dep == path))
+            self.records.get(*out).is_some_and(|record| record.deps.contains(&id))
         })
     }
 
@@ -145,7 +151,7 @@ impl DepsLog {
                         ok = false;
                         break;
                     }
-                    deps.push(log.paths[dep_id as usize].clone());
+                    deps.push(dep_id as u32);
                     i += 4;
                 }
                 if !ok || out_id < 0 || (out_id as usize) >= log.paths.len() {
@@ -208,7 +214,7 @@ impl DepsLog {
         if let Some(existing) = self.records.get(out)
             && existing.mtime_ns == mtime_ns
             && existing.deps.len() == deps.len()
-            && existing.deps.iter().zip(deps.iter()).all(|(a, b)| a == b)
+            && existing.deps.iter().zip(deps).all(|(&id, path)| self.path(id) == path)
         {
             return Ok(());
         }
@@ -247,7 +253,7 @@ impl DepsLog {
             out.to_string(),
             DepsRecord {
                 mtime_ns,
-                deps: deps.to_vec(),
+                deps: dep_ids.into_iter().map(|id| id as u32).collect(),
             },
         );
         Ok(())
@@ -277,7 +283,8 @@ impl DepsLog {
                 paths: Vec::new(),
             };
             for (out, rec) in &log.records {
-                fresh.record(out, rec.mtime_ns, &rec.deps)?;
+                let deps: Vec<_> = rec.deps.iter().map(|&id| log.path(id).to_owned()).collect();
+                fresh.record(out, rec.mtime_ns, &deps)?;
             }
             fresh.close();
         }
@@ -360,6 +367,10 @@ mod tests {
         dir.join(".ninja_deps").to_str().unwrap().to_string()
     }
 
+    fn deps<'a>(log: &'a DepsLog, out: &str) -> Vec<&'a OsStr> {
+        log.records[out].deps.iter().map(|&id| log.path(id)).collect()
+    }
+
     #[test]
     fn empty_load_returns_empty_log() {
         let path = tmp_path("empty");
@@ -382,10 +393,10 @@ mod tests {
         assert_eq!(reloaded.records.len(), 2);
         let a = &reloaded.records["a.o"];
         assert_eq!(a.mtime_ns, 100);
-        assert_eq!(a.deps, deps_a);
+        assert_eq!(deps(&reloaded, "a.o"), deps_a);
         let b = &reloaded.records["b.o"];
         assert_eq!(b.mtime_ns, 200);
-        assert_eq!(b.deps, deps_b);
+        assert_eq!(deps(&reloaded, "b.o"), deps_b);
 
         std::fs::remove_file(&path).ok();
     }
@@ -400,8 +411,8 @@ mod tests {
         log.close();
 
         let reloaded = DepsLog::load(&path);
-        assert_eq!(reloaded.records["a.o"].deps, [header]);
-        assert_eq!(reloaded.records["b.o"].deps, ["b.h"]);
+        assert_eq!(deps(&reloaded, "a.o"), [header]);
+        assert_eq!(deps(&reloaded, "b.o"), ["b.h"]);
         std::fs::remove_file(&path).ok();
     }
 
@@ -434,7 +445,7 @@ mod tests {
         let reloaded = DepsLog::load(&path);
         assert!(std::path::Path::new(&path).exists());
         assert_eq!(reloaded.records.len(), 2);
-        assert_eq!(reloaded.records["a.o"].deps, ["a.h"]);
+        assert_eq!(deps(&reloaded, "a.o"), ["a.h"]);
         assert_eq!(reloaded.records["b.o"].mtime_ns, 2);
 
         let again = DepsLog::load(&path);
@@ -445,8 +456,8 @@ mod tests {
         log.close();
         let with_new = DepsLog::load(&path);
         assert_eq!(with_new.records.len(), 3);
-        assert_eq!(with_new.records["a.o"].deps, ["a.h"]);
-        assert_eq!(with_new.records["c.o"].deps, ["c.h"]);
+        assert_eq!(deps(&with_new, "a.o"), ["a.h"]);
+        assert_eq!(deps(&with_new, "c.o"), ["c.h"]);
 
         std::fs::remove_file(&path).ok();
     }
@@ -479,7 +490,7 @@ mod tests {
         let reloaded = DepsLog::load(&path);
         assert_eq!(reloaded.records.len(), 2);
         assert_eq!(reloaded.records["a.o"].mtime_ns, 11);
-        assert_eq!(reloaded.records["a.o"].deps, ["a.h"]);
+        assert_eq!(deps(&reloaded, "a.o"), ["a.h"]);
         std::fs::remove_file(&path).ok();
     }
 }
