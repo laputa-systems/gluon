@@ -48,6 +48,10 @@ harness reads from `testlog.json`. For `--list` it compares what was printed.
 Files in the fixture's `test-edit` directory replace the sources after the
 build, so that the first command sees a stale binary.
 
+A fixture with an `install-commands` file also runs `meson install`. Each line is
+`EXIT ARGS...`. Each side installs its own build into a new `DESTDIR`. Both must
+exit with that status and leave the same files, contents, modes and links.
+
 Pass fixture names, such as `meson/test-results`, to `run.sh` to run only those.
 On Debian and its derivatives the reference picks a multiarch `libdir`, so the
 install fixtures differ there; use another system for a full run.

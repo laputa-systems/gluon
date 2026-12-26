@@ -15,6 +15,7 @@ pub mod dependencies;
 mod file_hash;
 pub mod elf;
 pub mod install;
+pub mod install_options;
 pub mod internal;
 pub mod interpreter;
 pub mod lexer;

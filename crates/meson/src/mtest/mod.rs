@@ -19,6 +19,7 @@ use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 
 pub use options::TestOptions;
+pub(crate) use options::split_flag;
 use outcome::{Expectation, Judgement, SKIP_STATUS, TestResult, judge};
 use plan::{Environment, Machine, Protocol, Test, TestPlan, TestSetup, changed};
 use process::{Canceller, Exit, Program};

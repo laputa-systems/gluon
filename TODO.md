@@ -1,5 +1,15 @@
 Prefix: GLU
-Next: 51
+Next: 57
+
+### GLU-55 · P1 · subproject targets compile the parent project's sources
+
+- **Area:** meson
+- **Where:** `crates/meson/src/backend.rs` (target source paths and output directories)
+- **Problem:** A target of a subproject resolves plain string sources against the top source directory. `executable('b', 'main.c')` in `subprojects/sub/meson.build` compiles the parent's `main.c` when that file exists, without a warning, and otherwise fails with a missing file. `custom_target` inputs do the same. `files('main.c')` works. The targets are also built in the top build directory, not in `subprojects/sub`, so two projects with a target of the same name collide.
+- **Recommendation:** Resolve sources and outputs of a target from its own subproject, as Meson 1.12.1 does, and compare a parent and a subproject that have the same source and target names with the reference.
+- **Acceptance:** A differential fixture in which a parent and a subproject both have `main.c` and a target with the same name builds the same outputs as Meson 1.12.1 and fails on the current main.
+- **Fix with:** reference-parity
+- **Effort:** M
 
 ### GLU-19 · P3 · shared libraries have no symbol-extractor edge
 
@@ -9,15 +19,6 @@ Next: 51
 - **Recommendation:** Emit the symbol-extractor edge and make dependents' links depend on the `.symbols` output, then delete the `skip-edge-count` markers.
 - **Fix with:** reference-parity
 - **Effort:** M
-
-### GLU-20 · P3 · install accepts options it does not apply
-
-- **Area:** meson
-- **Where:** `crates/meson/src/cli.rs` (`parse_install`, `cmd_install`), `crates/meson/src/install.rs` (`run_install_scripts`, install plan), `crates/meson/src/builtins/functions.rs` (`builtin_configure_file`)
-- **Problem:** `meson install --tags` is parsed and now filters install scripts by `install_tag`, but it does not filter installed files (targets, headers, data, man pages, subdirectories or symlinks), and `--skip-subprojects` is still parsed and never read by `cmd_install`. `configure_file`'s `install_mode` is not recorded on `ConfigureFile` and its install plan entry always uses `mode: None`, so those installs get default modes.
-- **Recommendation:** Apply each as Meson 1.12.1's `minstall.py` does, or reject it with an error until it is implemented.
-- **Fix with:** reference-parity
-- **Effort:** S
 
 ### GLU-22 · P3 · install does not rewrite dependent load paths
 
@@ -92,3 +93,12 @@ Next: 51
 - **Fix with:** reference-parity
 - **Effort:** M
 
+### GLU-56 · P3 · install_mode owner and group are ignored
+
+- **Area:** meson
+- **Where:** `crates/meson/src/install.rs`, `crates/meson/src/builtins/functions.rs` (`get_install_mode`)
+- **Problem:** The second and third elements of `install_mode` name the owner and the group of the installed file. gluon reads only the permissions. Meson calls `chown` for them.
+- **Recommendation:** Record the owner and the group in the install plan and set them as `set_mode` in `minstall.py` does, or refuse them.
+- **Acceptance:** An install as root with an owner and a group gives the same ownership as Meson 1.12.1.
+- **Fix with:** reference-parity
+- **Effort:** S

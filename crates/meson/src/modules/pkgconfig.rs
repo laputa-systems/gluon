@@ -922,16 +922,10 @@ fn pkgconfig_generate(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Ob
         .map_err(|e| format!("Cannot write {}: {}", uninstalled_path.display(), e))?;
 
     vm.build_data.install_data.push(InstallData {
-        sources: vec![build_path.to_string_lossy().to_string()],
+        sources: vec![InstallSource::generated(&build_path)],
         install_dir,
-        install_mode: None,
-        rename: Vec::new(),
-        subdir: vm.current_subdir.clone(),
-        preserve_path: false,
-        strip_directory: false,
-        exclude_files: Vec::new(),
-        exclude_directories: Vec::new(),
-        follow_symlinks: None,
+        subproject: vm.subproject_name.clone(),
+        ..InstallData::default()
     });
 
     Ok(Object::None)

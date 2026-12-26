@@ -7,6 +7,7 @@ use deser_json::{Indent, SerializerConfig};
 
 use crate::backend::{NinjaBackend, write_introspection};
 use crate::interpreter::Interpreter;
+use crate::install_options::InstallOptions;
 use crate::mtest::TestOptions;
 use crate::options;
 
@@ -22,7 +23,7 @@ enum CliCommand {
     Configure(ConfigureArgs),
     Compile(CompileArgs),
     Test(TestOptions),
-    Install(InstallArgs),
+    Install(InstallOptions),
     Introspect(IntrospectArgs),
     Init(InitArgs),
     Dist(DistArgs),
@@ -59,16 +60,6 @@ struct CompileArgs {
     jobs: Option<usize>,
     verbose: bool,
     clean: bool,
-}
-
-struct InstallArgs {
-    build_dir: String,
-    destdir: Option<String>,
-    skip_subprojects: bool,
-    tags: Vec<String>,
-    strip: bool,
-    no_rebuild: bool,
-    quiet: bool,
 }
 
 struct IntrospectArgs {
@@ -351,59 +342,11 @@ impl Cli {
     }
 
     fn parse_install(args: &[String]) -> CliCommand {
-        let mut build_dir = ".".to_string();
-        let mut destdir = None;
-        let mut skip_subprojects = false;
-        let mut tags = Vec::new();
-        let mut strip = false;
-        let mut no_rebuild = false;
-        let mut quiet = false;
-        let mut i = 0;
-
-        while i < args.len() {
-            let arg = &args[i];
-            if arg == cli_short_h!() || arg == cli_long_help!() { return CliCommand::Help(Some(cli_command_install!().into())); }
-            match arg.as_str() {
-                cli_long_destdir!() => {
-                    i += 1;
-                    if i < args.len() {
-                        destdir = Some(args[i].clone());
-                    }
-                }
-                _ if arg.starts_with("--destdir=") => {
-                    destdir = Some(arg["--destdir=".len()..].to_string());
-                }
-                cli_long_skip_subprojects!() => skip_subprojects = true,
-                cli_long_tags!() => {
-                    i += 1;
-                    if i < args.len() {
-                        tags = args[i].split(',').map(String::from).collect();
-                    }
-                }
-                cli_long_strip!() => strip = true,
-                cli_long_no_rebuild!() => no_rebuild = true,
-                cli_short_q!() | cli_long_quiet!() => quiet = true,
-                cli_short_C!() => {
-                    i += 1;
-                    if i < args.len() {
-                        build_dir = args[i].clone();
-                    }
-                }
-                _ if arg.starts_with(cli_short_C!()) => build_dir = arg[2..].to_string(),
-                _ => build_dir = arg.clone(),
-            }
-            i += 1;
+        match InstallOptions::parse(args) {
+            Ok(Some(options)) => CliCommand::Install(options),
+            Ok(None) => CliCommand::Help(Some(cli_command_install!().into())),
+            Err(message) => CliCommand::Error(2, message),
         }
-
-        CliCommand::Install(InstallArgs {
-            build_dir,
-            destdir,
-            skip_subprojects,
-            tags,
-            strip,
-            no_rebuild,
-            quiet,
-        })
     }
 
     fn parse_introspect(args: &[String]) -> CliCommand {
@@ -617,7 +560,7 @@ impl Cli {
             CliCommand::Configure(args) => self.cmd_configure(args),
             CliCommand::Compile(args) => self.cmd_compile(args),
             CliCommand::Test(options) => crate::mtest::run(options, &which_ninja()),
-            CliCommand::Install(args) => self.cmd_install(args),
+            CliCommand::Install(options) => self.cmd_install(options),
             CliCommand::Introspect(args) => self.cmd_introspect(args),
             CliCommand::Init(args) => self.cmd_init(args),
             CliCommand::Dist(args) => self.cmd_dist(args),
@@ -1078,26 +1021,25 @@ impl Cli {
         }
     }
 
-    fn cmd_install(&self, args: &InstallArgs) -> i32 {
-        let build_dir = std::fs::canonicalize(&args.build_dir)
-            .unwrap_or_else(|_| PathBuf::from(&args.build_dir))
+    fn cmd_install(&self, options: &InstallOptions) -> i32 {
+        let build_dir = std::fs::canonicalize(&options.build_dir)
+            .unwrap_or_else(|_| PathBuf::from(&options.build_dir))
             .to_string_lossy()
             .to_string();
-        let destdir = args
-            .destdir
-            .clone()
-            .or_else(|| std::env::var("DESTDIR").ok())
-            .unwrap_or_default();
-
-        if !args.no_rebuild {
-            let mut cmd = Command::new(which_ninja());
-            cmd.current_dir(&build_dir);
-            match cmd.status() {
+        if !crate::install::has_plan(&build_dir) {
+            eprintln!("Install data not found. Run this command in build directory root.");
+            return 1;
+        }
+        if !options.no_rebuild {
+            match Command::new(which_ninja()).arg("-C").arg(&build_dir).status() {
                 Ok(status) if status.success() => {}
-                Ok(status) => return status.code().unwrap_or(1),
+                Ok(_) => {
+                    eprintln!("Could not rebuild {build_dir}");
+                    return 255;
+                }
                 Err(e) => {
                     eprintln!("Failed to run ninja: {}", e);
-                    return 1;
+                    return 255;
                 }
             }
         }
@@ -1109,21 +1051,13 @@ impl Cli {
                 return 1;
             }
         };
-        let strip = args.strip || configured_strip(&build_dir);
-        let strip_program = configured_strip_program(&build_dir);
-        match crate::install::execute(
-            &plan,
-            &build_dir,
-            &destdir,
-            strip,
-            &strip_program,
-            &args.tags,
-            args.quiet,
-        ) {
+        let strip_program =
+            (options.strip || configured_strip(&build_dir)).then(|| configured_strip_program(&build_dir));
+        match crate::install::execute(&plan, options, &build_dir, strip_program.as_deref()) {
             Ok(()) => 0,
-            Err(e) => {
-                eprintln!("Installation failed: {}", e);
-                1
+            Err(crate::install::Failure(status, message)) => {
+                eprintln!("Installation failed: {}", message);
+                status
             }
         }
     }

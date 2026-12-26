@@ -97,7 +97,9 @@ fn scanner_target(vm: &mut VM, name: String, source: &str, output: String, comma
         feed: false,
         install: false,
         install_dir: Vec::new(),
+        install_mode: None,
         install_tag: Vec::new(),
+        subproject: vm.subproject_name.clone(),
         build_by_default: false,
         build_always_stale: false,
         env: std::collections::HashMap::new(),
@@ -143,6 +145,7 @@ fn wayland_find_protocol(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result
     Ok(Object::File(FileData {
         path: path.to_string_lossy().to_string(),
         subdir: String::new(),
+        root: vm.source_root.clone(),
         is_built: false,
     }))
 }
