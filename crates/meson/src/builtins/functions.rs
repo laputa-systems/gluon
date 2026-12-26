@@ -451,11 +451,7 @@ fn builtin_project(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
             } else {
                 key
             };
-            let obj = if crate::options::builtin_option_key(&key).is_some() {
-                crate::options::parse_builtin_option_value(&key, val)
-            } else {
-                crate::options::parse_option_value(val)
-            };
+            let obj = crate::options::parse_named_option_value(&key, val);
             if vm.caller_option_keys.contains(&key) || vm.cmdline_option_keys.contains(&key) {
                 // Command line and caller subproject() default_options take priority
                 vm.options.entry(key).or_insert(obj);
