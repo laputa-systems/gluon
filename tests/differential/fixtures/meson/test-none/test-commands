@@ -1,0 +1,6 @@
+0 meson
+0 meson --no-rebuild
+1 meson --list
+0 ninja test
+0 ninja benchmark
+0 meson name

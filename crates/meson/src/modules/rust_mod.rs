@@ -16,52 +16,12 @@ pub fn register(vm: &mut VM) {
 }
 
 fn rust_test(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, String> {
-    let positional = VM::get_positional_args(args);
-
-    let name = match positional.first() {
-        Some(Object::String(s)) => s.clone(),
-        _ => return Err("rust.test: first argument must be a test name".to_string()),
-    };
-
-    let target = match positional.get(1) {
-        Some(obj @ Object::BuildTarget(_)) => obj.clone(),
-        _ => return Err("rust.test: second argument must be a build target".to_string()),
-    };
-
-    let args_list = VM::get_arg_string_array(args, "args");
-    let should_fail = VM::get_arg_bool(args, "should_fail", false);
-    let timeout = VM::get_arg_int(args, "timeout", 30);
-    let suite = VM::get_arg_string_array(args, "suite");
-    let protocol = VM::get_arg_str(args, "protocol", 99)
-        .unwrap_or("rust")
-        .to_string();
-    let is_parallel = VM::get_arg_bool(args, "is_parallel", true);
-    let dependencies = match VM::get_arg_value(args, "dependencies") {
-        Some(Object::Array(arr)) => arr.clone(),
-        _ => Vec::new(),
-    };
-
-    let env_map = match VM::get_arg_value(args, "env") {
-        Some(Object::Environment(e)) => e.to_map(),
-        _ => std::collections::HashMap::new(),
-    };
-
-    vm.build_data.tests.push(TestDef {
-        name,
-        exe: target.clone(),
-        args: args_list,
-        env: env_map,
-        should_fail,
-        timeout,
-        workdir: VM::get_arg_str(args, "workdir", 99).map(|s| s.to_string()),
-        protocol,
-        priority: VM::get_arg_int(args, "priority", 0),
-        suite,
-        depends: dependencies,
-        is_parallel,
-        verbose: VM::get_arg_bool(args, "verbose", false),
-    });
-
+    let protocol = VM::get_arg_str(args, "protocol", usize::MAX).unwrap_or("rust");
+    let test = crate::builtins::functions::test_definition(vm, args, protocol, true)?;
+    if !matches!(test.exe, Object::BuildTarget(_)) {
+        return Err("rust.test: second argument must be a build target".to_string());
+    }
+    vm.build_data.tests.push(test);
     Ok(Object::None)
 }
 
