@@ -2639,19 +2639,14 @@ fn resolve_include_dirs(vm: &VM, args: &[CallArg]) -> Vec<String> {
 
     let process_dirs = |data: &IncludeDirsData, result: &mut Vec<String>| {
         for dir in &data.dirs {
-            // Add both source and build directory variants
-            let source_dir = if vm.current_subdir.is_empty() {
-                format!("{}/{}", vm.source_root, dir)
+            if std::path::Path::new(dir).is_absolute() {
+                result.push(format!("-I{dir}"));
             } else {
-                format!("{}/{}/{}", vm.source_root, vm.current_subdir, dir)
-            };
-            let build_dir = if vm.current_subdir.is_empty() {
-                format!("{}/{}", vm.build_root, dir)
-            } else {
-                format!("{}/{}/{}", vm.build_root, vm.current_subdir, dir)
-            };
-            result.push(format!("-I{}", source_dir));
-            result.push(format!("-I{}", build_dir));
+                // The declaration already includes its subdirectory. Direct
+                // compiler include arguments search source before build.
+                result.push(format!("-I{}/{dir}", vm.source_root));
+                result.push(format!("-I{}/{dir}", vm.build_root));
+            }
         }
     };
 
@@ -2677,8 +2672,12 @@ fn resolve_include_dirs(vm: &VM, args: &[CallArg]) -> Vec<String> {
                 if std::path::Path::new(dir).is_absolute() {
                     result.push(format!("-I{}", dir));
                 } else {
-                    // Relative paths need to be resolved against the source root
-                    result.push(format!("-I{}/{}", vm.source_root, dir));
+                    // Internal dependency include directories follow Meson's
+                    // dependency compile arguments: build before source.
+                    if d.is_internal {
+                        result.push(format!("-I{}/{dir}", vm.build_root));
+                    }
+                    result.push(format!("-I{}/{dir}", vm.source_root));
                 }
             }
         }
