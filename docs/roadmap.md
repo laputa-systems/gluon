@@ -29,7 +29,6 @@ The [defect ledger](../TODO.md) holds the details and acceptance criteria.
 - GLU-31: Check no-op logs in the differential harness.
 - GLU-32: Reject unexpected failures in positive differential fixtures.
 - GLU-33: Repair the pinned musl build environment.
-- GLU-34: Preserve UTF-8 and escaped hashes in Ninja depfiles.
 - GLU-35: Include custom targets in Meson introspection.
 - GLU-37: Decide whether to retire the unused deps log recompaction API.
 - GLU-38: Measure verified end-to-end build journeys after DSLP-11.
@@ -37,3 +36,4 @@ The [defect ledger](../TODO.md) holds the details and acceptance criteria.
 - GLU-40: Regenerate build.ninja when Meson definition files change.
 - GLU-41: Run Muon as an independent Meson oracle.
 - GLU-44: Run registered tests through meson test.
+- GLU-51: Build generated headers that only a depfile names.

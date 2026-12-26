@@ -16,6 +16,9 @@ the file and idle checks with injected failures.
 `tests/differential/edits.py REFERENCE CANDIDATE` edits an input while the
 command that read it still runs, and compares which commands the next
 builds run.
+The harness also runs `tests/differential/depfiles.py REFERENCE CANDIDATE`,
+which gives both Ninjas the same depfiles, with and without `deps = gcc`,
+and compares warm builds, header edits and recorded paths.
 For linked binaries and archives compared by symbols, the harness reads
 defined global symbols in portable `nm` format. Archive member headings
 are ignored, and an extraction error fails the fixture.
