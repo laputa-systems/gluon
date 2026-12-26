@@ -13,6 +13,9 @@ For successful Ninja fixtures, the harness compares file contents. After
 each successful Meson or Ninja build, the second Ninja invocation must
 exit successfully without executing an edge. `make test-ci` exercises
 the file and idle checks with injected failures.
+`tests/differential/edits.py REFERENCE CANDIDATE` edits an input while the
+command that read it still runs, and compares which commands the next
+builds run.
 For linked binaries and archives compared by symbols, the harness reads
 defined global symbols in portable `nm` format. Archive member headings
 are ignored, and an extraction error fails the fixture.

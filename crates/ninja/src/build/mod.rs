@@ -11,6 +11,7 @@ mod interrupt;
 mod jobserver;
 pub mod plan;
 mod runner;
+mod start_time;
 
 pub use expand::expand_in_edge as expand_in_edge_pub;
 pub(crate) use expand::{edge_binding, is_generator, shell_path};

@@ -28,9 +28,13 @@ fn scratch() -> PathBuf {
 }
 
 fn source(dir: &Path, contents: &str, seconds: u64) {
+    source_at(dir, contents, UNIX_EPOCH + Duration::from_secs(seconds));
+}
+
+fn source_at(dir: &Path, contents: &str, modified: SystemTime) {
     let path = dir.join("header");
     fs::write(&path, contents).unwrap();
-    File::open(path).unwrap().set_times(FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(seconds))).unwrap();
+    File::open(path).unwrap().set_times(FileTimes::new().set_modified(modified)).unwrap();
 }
 
 fn run(dir: &Path, args: &str) -> Output {
@@ -60,10 +64,14 @@ fn rolled_back_dependency_record_rebuilds_output() {
     let dir = scratch();
     build(&dir);
     let old_log = fs::read(dir.join(".ninja_deps")).unwrap();
-    source(&dir, "second", 1_700_000_001);
+    // A restat edge compares its inputs with the start of its last run.
+    std::thread::sleep(Duration::from_millis(20));
+    let edited = SystemTime::now();
+    source_at(&dir, "second", edited);
     build(&dir);
+    assert_eq!(fs::read_to_string(dir.join("app")).unwrap(), "second");
     fs::write(dir.join(".ninja_deps"), old_log).unwrap();
-    source(&dir, "third", 1_700_000_001);
+    source_at(&dir, "third", edited);
     build(&dir);
     assert_eq!(fs::read_to_string(dir.join("app")).unwrap(), "third");
     fs::remove_dir_all(dir).unwrap();

@@ -23,6 +23,7 @@ use super::interrupt::Watch;
 use super::jobserver::{self, Slot};
 use super::log;
 use super::plan::{build_plan, build_plan_with_producers, resolve_targets};
+use super::start_time::StartTimes;
 use crate::cli::Options;
 use crate::graph::{Edge, State};
 use crate::status::{Mode, Status};
@@ -284,7 +285,7 @@ fn producer_is_ready(
         {
             return Ok(false);
         }
-        mark_depfile_dirty(state, &edge, deps_log, &mut dirty);
+        mark_depfile_dirty(state, &edge, deps_log, build_log, &mut dirty);
         if edge_needs_run(
             state,
             &edge,
@@ -377,6 +378,7 @@ fn schedule(
     let (tx, rx) = mpsc::channel::<Event>();
     let mut watch: Option<Watch> = None;
     let mut running: HashMap<usize, RunningEdge> = HashMap::new();
+    let mut start_times = StartTimes::default();
     // We treat any non-zero exit as a "failure" and stop launching new
     // edges once `failure_count` reaches the user's `-k N` threshold.
     // The first failure code is preserved as the process exit status.
@@ -464,7 +466,7 @@ fn schedule(
     }
 
     for &edge_idx in plan.iter() {
-        mark_depfile_dirty(state, &edges[edge_idx], &deps_log, &mut dirty);
+        mark_depfile_dirty(state, &edges[edge_idx], &deps_log, &prev_log, &mut dirty);
     }
 
     // Compare output times at dispatch, after the dyndep file has supplied
@@ -687,7 +689,7 @@ fn schedule(
                     .chain(&edge.implicit_outputs)
                     .map(|path| OutputBeforeRun { path: path.clone(), mtime: mtime_of(path) })
                     .collect();
-                running.insert(slot, RunningEdge { outputs, restat, depfile: prepared.depfile.clone() });
+                running.insert(slot, RunningEdge { outputs, restat, depfile: prepared.depfile.clone(), started: start_times.now() });
                 if is_console_now {
                     status.build_started_console(&prepared.shown);
                 } else {
@@ -696,7 +698,6 @@ fn schedule(
                 let tx = tx.clone();
                 let cmd_hash = command_hashes[slot];
                 let send_outcome = move |run_command: fn(&Prepared) -> OutcomeKind| {
-                    let command_started = SystemTime::now();
                     let kind = run_command(&prepared);
                     let outcome = EdgeOutcome {
                         slot,
@@ -705,7 +706,7 @@ fn schedule(
                         explain: explain_lines,
                         command_hash: cmd_hash,
                     };
-                    let _ = tx.send(Event::Finished(outcome, command_started));
+                    let _ = tx.send(Event::Finished(outcome));
                 };
                 if is_console_now {
                     // Console-pool edges run synchronously on the main
@@ -755,8 +756,8 @@ fn schedule(
         };
         let mut batch = Vec::new();
         for event in std::iter::once(first).chain(rx.try_iter()) {
-            if let Event::Finished(outcome, command_started) = event {
-                batch.push((outcome, command_started));
+            if let Event::Finished(outcome) = event {
+                batch.push(outcome);
             }
         }
         if watch.as_ref().is_some_and(Watch::interrupted) {
@@ -767,8 +768,8 @@ fn schedule(
         // simultaneously. Edges that finish in a different batch
         // i.e. distinct rx.recv() blocks still appear in completion
         // order, preserving the interleaving asserted by test_issue_1418.
-        batch.sort_by_key(|(outcome, _)| outcome.slot);
-        for (outcome, command_started) in batch {
+        batch.sort_by_key(|outcome| outcome.slot);
+        for outcome in batch {
             in_flight -= 1;
             let slot = outcome.slot;
             let edge_run = running.remove(&slot).expect("a finished edge was running");
@@ -815,27 +816,16 @@ fn schedule(
                     } else {
                         status.build_finished(&outcome.shown, &combined);
                     }
-                    let started_ns = log::mtime_to_ns(Some(command_started));
-                    let finished_ns = log::mtime_to_ns(Some(SystemTime::now()));
-                    for output in &edge_run.outputs {
-                        let out = &output.path;
-                        let observed = mtime_of(out);
-                        let observed_ns = log::mtime_to_ns(observed);
-                        let recorded_ns = if !edge_run.restat {
-                            observed_ns
-                        } else if output.mtime == observed {
-                            started_ns
-                        } else {
-                            started_ns.max(observed_ns)
-                        };
-                        let entry = log::LogEntry {
-                            start_ms: (started_ns / 1_000_000) as u64,
-                            end_ms: (finished_ns / 1_000_000) as u64,
-                            mtime_ns: recorded_ns,
-                            command_hash: outcome.command_hash,
-                        };
-                        if let Some(writer) = &mut log_writer {
-                            writer.record(std::slice::from_ref(out), &entry);
+                    let finished = SystemTime::now();
+                    let entry = log::LogEntry {
+                        start_ms: (log::mtime_to_ns(edge_run.started.or(Some(finished))) / 1_000_000) as u64,
+                        end_ms: (log::mtime_to_ns(Some(finished)) / 1_000_000) as u64,
+                        mtime_ns: log::mtime_to_ns(edge_run.recorded_mtime(is_generator(state, &edges[plan[slot]]))),
+                        command_hash: outcome.command_hash,
+                    };
+                    if let Some(writer) = &mut log_writer {
+                        for output in &edge_run.outputs {
+                            writer.record(std::slice::from_ref(&output.path), &entry);
                         }
                     }
                     if let Err(error) = record_cached_deps(state, &edges[plan[slot]], &mut deps_log) {
@@ -965,7 +955,7 @@ fn edge_needs_run(
         return true;
     }
     let mut newest_input = None;
-    let check_observed_mtime = !restat && !is_generator(state, edge);
+    let generator = is_generator(state, edge);
     for o in edge.outputs.iter().chain(&edge.implicit_outputs) {
         if dirty.get(o) == Some(&true) {
             return true;
@@ -973,23 +963,31 @@ fn edge_needs_run(
         let Some(observed) = mtime_of(o) else {
             return true;
         };
-        let observed_ns = log::mtime_to_ns(Some(observed));
-        let entry = previous_log.entries.get(o);
-        if check_observed_mtime && entry.is_some_and(|entry| entry.mtime_ns != observed_ns) {
-            return true;
-        }
-        let output_mtime = if restat {
-            entry.map_or(observed_ns, |entry| entry.mtime_ns)
-        } else {
-            observed_ns
-        };
+        let built_ns = built_ns(previous_log.entries.get(o), observed, restat, generator);
         let input_mtime = *newest_input
             .get_or_insert_with(|| log::mtime_to_ns(newest_input_mtime(edge, phony_mtimes)));
-        if output_mtime < input_mtime {
+        if built_ns < input_mtime {
             return true;
         }
     }
     false
+}
+
+/// The time an input must not be newer than for the output to be current.
+///
+/// An input edited while the command ran can be older than the output, so the
+/// logged start of the command counts too.
+fn built_ns(entry: Option<&log::LogEntry>, observed: SystemTime, restat: bool, generator: bool) -> u128 {
+    let observed_ns = log::mtime_to_ns(Some(observed));
+    match entry {
+        None => observed_ns,
+        // The command may have left an older output as it was.
+        Some(entry) if restat => entry.mtime_ns,
+        Some(entry) if generator => observed_ns.min(entry.mtime_ns),
+        // Earlier versions logged the output's own time here. Their start time
+        // is in whole milliseconds, so allow for the part that was cut off.
+        Some(entry) => observed_ns.min(entry.mtime_ns).min((u128::from(entry.start_ms) + 1) * 1_000_000),
+    }
 }
 
 // A zero-input phony may name a real file (Meson uses this for optional
@@ -1021,6 +1019,7 @@ fn mark_depfile_dirty(
     state: &State,
     edge: &Edge,
     deps_log: &DepsLog,
+    build_log: &log::BuildLog,
     dirty: &mut HashMap<String, bool>,
 ) {
     let Some(rule) = state.rules.get(&edge.rule) else {
@@ -1057,9 +1056,11 @@ fn mark_depfile_dirty(
                 }
             });
         if let Some(deps) = deps {
-            let output_mtime = mtime_of(out);
-            if deps.iter().any(|dep| match (mtime_of(dep), output_mtime) {
-                (Some(input), Some(output)) => input > output,
+            let built = mtime_of(out).map(|observed| {
+                built_ns(build_log.entries.get(out), observed, rule_has_restat(state, edge), is_generator(state, edge))
+            });
+            if deps.iter().any(|dep| match (mtime_of(dep), built) {
+                (Some(input), Some(built)) => log::mtime_to_ns(Some(input)) > built,
                 _ => true,
             }) {
                 dirty.insert(out.clone(), true);
@@ -1263,9 +1264,28 @@ struct RunningEdge {
     outputs: Vec<OutputBeforeRun>,
     restat: bool,
     depfile: Option<String>,
+    started: Option<SystemTime>,
 }
 
 impl RunningEdge {
+    /// The time to log for a finished command: its start, so that an input
+    /// edited while it ran is newer. Like Ninja, `restat` and `generator` edges
+    /// log their newest output instead, unless `restat` finds one unchanged.
+    fn recorded_mtime(&self, generator: bool) -> Option<SystemTime> {
+        if self.started.is_some() && !self.restat && !generator {
+            return self.started;
+        }
+        let mut newest = self.started;
+        for output in &self.outputs {
+            let mtime = mtime_of(&output.path);
+            if self.started.is_some() && self.restat && mtime == output.mtime {
+                return self.started;
+            }
+            newest = newest.max(mtime);
+        }
+        newest
+    }
+
     /// Removes what an interrupted command may have half written.
     fn discard_outputs(&self) {
         let changed = self
@@ -1284,7 +1304,7 @@ impl RunningEdge {
 }
 
 enum Event {
-    Finished(EdgeOutcome, SystemTime),
+    Finished(EdgeOutcome),
     Interrupted,
 }
 
