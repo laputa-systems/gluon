@@ -309,6 +309,10 @@ pub struct CompilerData {
     pub full_version: String,
     pub defines: HashMap<String, String>,
     pub cpp_stdlib: Option<String>,
+    /// CFLAGS and `c_args`, or those of another language
+    pub external_args: Vec<String>,
+    /// LDFLAGS and `c_link_args`, or those of another language
+    pub external_link_args: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -421,6 +425,7 @@ pub struct GeneratedListData {
 
 #[derive(Debug, Clone)]
 pub struct RunResultData {
+    pub compiled: bool,
     pub returncode: i64,
     pub stdout: String,
     pub stderr: String,

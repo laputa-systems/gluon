@@ -2011,7 +2011,7 @@ fn shared_libraries<'a>(build_data: &'a BuildData, target: &'a BuildTarget) -> V
     found
 }
 
-fn group_libraries(args: Vec<String>) -> Vec<String> {
+pub(crate) fn group_libraries(args: Vec<String>) -> Vec<String> {
     if cfg!(target_os = "macos") {
         return args;
     }
@@ -2111,7 +2111,7 @@ fn option_bool(options: &HashMap<String, Object>, key: &str, default: bool) -> b
     }
 }
 
-fn option_string_array(options: &HashMap<String, Object>, key: &str) -> Vec<String> {
+pub(crate) fn option_string_array(options: &HashMap<String, Object>, key: &str) -> Vec<String> {
     match options.get(key) {
         Some(Object::Array(items)) => items
             .iter()
@@ -2342,6 +2342,8 @@ mod assertion_tests {
             id: "clang".into(), language: "cpp".into(), version: "23".into(),
             cmd: vec![], linker_id: String::new(), full_version: String::new(),
             defines: HashMap::new(), cpp_stdlib: Some("stdc++".into()),
+            external_args: Vec::new(),
+            external_link_args: Vec::new(),
         };
         assert_eq!(assertion_arg("c", false, Some(&compiler)), None);
         assert_eq!(assertion_arg("cpp", false, Some(&compiler)), Some("-D_GLIBCXX_ASSERTIONS=1"));

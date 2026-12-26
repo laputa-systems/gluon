@@ -461,9 +461,15 @@ fn builtin_project(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
                 vm.options.entry(key).or_insert(obj);
             } else {
                 // Override option file defaults and inherited parent values
+                vm.env_option_keys.remove(&key);
                 vm.options.insert(key, obj);
             }
         }
+    }
+
+    if !vm.is_subproject {
+        crate::compilers::link_with_env_compile_args(vm);
+        crate::compilers::update_external_args(vm);
     }
 
     // Apply type coercion and deprecated option value remapping
@@ -3910,6 +3916,14 @@ fn builtin_subproject(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
                 new_options.insert(k.clone(), v.clone());
             }
         }
+        // CFLAGS and c_args, and those of the other languages, hold for the whole build.
+        for language in ["c", "cpp", "objc", "objcpp", "rust"] {
+            for key in [format!("{language}_args"), format!("{language}_link_args")] {
+                if let Some(value) = vm.options.get(&key) {
+                    new_options.insert(key, value.clone());
+                }
+            }
+        }
         // Keep prefixed options destined for deeper subprojects
         let prefix_check = format!("{}:", name);
         for (k, v) in &vm.options {
@@ -4209,6 +4223,7 @@ fn builtin_run_command(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> 
             }
 
             Ok(Object::RunResult(RunResultData {
+                compiled: true,
                 returncode,
                 stdout,
                 stderr,
@@ -4219,6 +4234,7 @@ fn builtin_run_command(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> 
                 return Err(format!("Failed to execute '{}': {}", cmd_parts[0], e));
             }
             Ok(Object::RunResult(RunResultData {
+                compiled: true,
                 returncode: -1,
                 stdout: String::new(),
                 stderr: e.to_string(),

@@ -49,7 +49,7 @@ fn simd_check(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, St
         if let Some(source_file) = source {
             // Check if the compiler supports this flag
             let supported = if let Some(Object::Compiler(ref c)) = compiler {
-                crate::compilers::has_argument(c, flag)
+                crate::compilers::has_arguments(c, &[flag.to_string()])
             } else {
                 false
             };

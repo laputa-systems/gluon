@@ -1,4 +1,6 @@
 use crate::builtins::functions::{collect_input_parts, resolved_file_path, target_output_path};
+use crate::check_args::CheckArgs;
+use crate::compilers::Source;
 use crate::objects::*;
 use crate::vm::*;
 /// Methods on built-in types (str, list, dict, bool, int, etc.)
@@ -2487,8 +2489,8 @@ fn run_result_returncode(_vm: &mut VM, obj: &Object, _args: &[CallArg]) -> Resul
 }
 
 fn run_result_compiled(_vm: &mut VM, obj: &Object, _args: &[CallArg]) -> Result<Object, String> {
-    if let Object::RunResult(_r) = obj {
-        Ok(Object::Bool(true))
+    if let Object::RunResult(r) = obj {
+        Ok(Object::Bool(r.compiled))
     } else {
         Err("Not a run result".to_string())
     }
@@ -2731,23 +2733,18 @@ fn resolve_direct_include_dirs(vm: &VM, args: &[CallArg]) -> Result<Vec<String>,
     Ok(result)
 }
 
-fn resolve_dependency_include_dirs(vm: &VM, args: &[CallArg]) -> Vec<String> {
+fn dependency_include_args(vm: &VM, dependency: &DependencyData) -> Vec<String> {
     let mut result = Vec::new();
-    for d in checked_dependencies(args) {
-        for dir in &d.include_dirs {
-            if std::path::Path::new(dir).is_absolute() {
-                result.push(format!("-I{}", dir));
-            } else {
-                // Internal dependency include directories follow Meson's
-                // dependency compile arguments: build before source.
-                if d.is_internal {
-                    result.push(format!("-I{}/{dir}", vm.build_root));
-                }
-                result.push(format!("-I{}/{dir}", vm.source_root));
+    for dir in &dependency.include_dirs {
+        if std::path::Path::new(dir).is_absolute() {
+            result.push(format!("-I{dir}"));
+        } else {
+            result.push(format!("-I{}/{dir}", vm.source_root));
+            if dependency.is_internal {
+                result.push(format!("-I{}/{dir}", vm.build_root));
             }
         }
     }
-
     result
 }
 
@@ -2996,11 +2993,10 @@ fn compiler_header_probe(
         .map(|v| v.to_string_value())
         .unwrap_or_default();
     let result = if c_like {
-        let extra = header_probe_args(vm, args)?;
-        let prefix = crate::compilers::get_prefix_from_args(args);
-        crate::compilers::probe_c_header(c, &header, &prefix, &extra, usable)
+        let args = check_args(vm, c, args)?;
+        if usable { crate::compilers::check_header(c, &header, &args) } else { crate::compilers::has_header(c, &header, &args) }
     } else {
-        crate::compilers::check_header(c, &header)
+        crate::compilers::check_header(c, &header, &CheckArgs::default())
     };
     let failure = if usable && c_like { "not usable" } else { "not found" };
     let language = if c_like && matches!(c.language.as_str(), "cpp" | "c++") {
@@ -3030,50 +3026,37 @@ fn checked_dependencies<'a>(args: &'a [CallArg]) -> Vec<&'a DependencyData> {
     found
 }
 
-/// Direct declaration includes precede explicit includes, and dependency
-/// include paths follow both. Ordinary dependency compiler flags precede
-/// explicit flags, so explicit definitions can override dependency definitions.
-fn header_probe_args(vm: &VM, args: &[CallArg]) -> Result<Vec<String>, String> {
-    let mut result = resolve_direct_include_dirs(vm, args)?;
-    let mut dep_include_args = Vec::new();
-    for dep in checked_dependencies(args) {
-        let mut flags = dep.compile_args.iter();
-        while let Some(flag) = flags.next() {
-            if flag.starts_with("-I") {
-                dep_include_args.push(flag.clone());
-                if flag == "-I" {
-                    if let Some(path) = flags.next() {
-                        dep_include_args.push(path.clone());
-                    }
-                }
-            } else {
-                result.push(flag.clone());
-            }
-        }
+/// The arguments of a check, in the order in which Meson puts them on the command line.
+fn check_args(vm: &VM, compiler: &CompilerData, args: &[CallArg]) -> Result<CheckArgs, String> {
+    let mut own = resolve_direct_include_dirs(vm, args)?;
+    if !VM::get_arg_bool(args, "no_builtin_args", false) {
+        own.extend(language_option_args(vm, compiler));
     }
-    result.extend(crate::compilers::extra_args_from_callargs(args));
-    result.extend(resolve_dependency_include_dirs(vm, args));
-    result.extend(dep_include_args);
-    Ok(result)
+    if VM::get_arg_bool(args, "werror", false) {
+        own.push("-Werror".to_string());
+    }
+    own.extend(strings_argument(args, "args"));
+    let dependencies = checked_dependencies(args);
+    let mut dependency_args = Vec::new();
+    for dependency in &dependencies {
+        dependency_args.push(dependency.compile_args.clone());
+        dependency_args.extend(dependency_include_args(vm, dependency).into_iter().map(|arg| vec![arg]));
+    }
+    Ok(CheckArgs {
+        prefix: strings_argument(args, "prefix").join("\n"),
+        args: own,
+        dependency_args,
+        link_args: dependencies.iter().flat_map(|dependency| dependency.link_args.iter().cloned()).collect(),
+    })
 }
 
-/// The arguments of a check as `crate::compilers` takes them: `args` also has the language
-/// standard and the flags of `include_directories` and `dependencies`, `link_args` has what the
-/// dependencies link to, and `prefix` is one string.
-fn check_args(vm: &VM, compiler: &CompilerData, args: &[CallArg]) -> Result<Vec<CallArg>, String> {
-    let with_std = args_with_language_std(vm, compiler, args);
-    let strings = |values: Vec<String>| Object::Array(values.into_iter().map(Object::String).collect());
-    let link_args = checked_dependencies(args).iter().flat_map(|dep| dep.link_args.iter().cloned()).collect();
-    let replaced = [
-        ("args", strings(header_probe_args(vm, &with_std)?)),
-        ("link_args", strings(link_args)),
-        ("prefix", Object::String(crate::compilers::get_prefix_from_args(args))),
-    ];
-    let mut result: Vec<CallArg> = args.iter()
-        .filter(|arg| !matches!(arg.name.as_deref(), Some("args" | "prefix" | "include_directories" | "dependencies")))
-        .cloned().collect();
-    result.extend(replaced.map(|(name, value)| CallArg { name: Some(name.to_string()), value }));
-    Ok(result)
+/// A keyword argument that takes a string or an array of strings.
+fn strings_argument(args: &[CallArg], name: &str) -> Vec<String> {
+    match VM::get_arg_value(args, name) {
+        Some(Object::Array(items)) => items.iter().map(Object::to_string_value).collect(),
+        Some(Object::String(value)) => vec![value.clone()],
+        _ => Vec::new(),
+    }
 }
 
 fn compiler_has_header_symbol(
@@ -3114,49 +3097,29 @@ fn compiler_check_header(vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<
     compiler_header_probe(vm, obj, args, true)
 }
 
-fn args_with_language_std(vm: &VM, compiler: &CompilerData, args: &[CallArg]) -> Vec<CallArg> {
-    if VM::get_arg_bool(args, "no_builtin_args", false) {
-        return args.to_vec();
+/// What the options of a language, like `cpp_std`, add to every check.
+fn language_option_args(vm: &VM, compiler: &CompilerData) -> Vec<String> {
+    let is_cpp = matches!(compiler.language.as_str(), "cpp" | "c++");
+    let mut result = Vec::new();
+    if is_cpp {
+        if matches!(vm.options.get("cpp_eh"), Some(Object::String(value)) if value == "none") {
+            result.push("-fno-exceptions".to_string());
+        }
+        if matches!(vm.options.get("cpp_rtti"), Some(Object::Bool(false))) {
+            result.push("-fno-rtti".to_string());
+        }
     }
     let std = match compiler.language.as_str() {
         "c" => vm.build_data.c_std.as_str(),
-        "cpp" => vm.build_data.cpp_std.as_str(),
-        _ => return args.to_vec(),
+        _ if is_cpp => vm.build_data.cpp_std.as_str(),
+        _ => return result,
     };
-    let Ok(std) = crate::compilers::first_supported_std(compiler, std) else {
-        return args.to_vec();
-    };
-    let std = std.as_str();
-    if std.is_empty() || std == "none" {
-        return args.to_vec();
-    }
-    let std_arg = format!("-std={}", std);
-    let mut extended: Vec<Object> = Vec::new();
-    for arg in args {
-        if arg.name.as_deref() == Some("args") {
-            match &arg.value {
-                Object::Array(items) => extended.extend(items.iter().cloned()),
-                Object::String(value) => extended.push(Object::String(value.clone())),
-                _ => {}
-            }
-        }
-    }
-    if extended
-        .iter()
-        .any(|value| value.to_string_value().starts_with("-std="))
+    if let Ok(std) = crate::compilers::first_supported_std(compiler, std)
+        && !std.is_empty()
+        && std != "none"
     {
-        return args.to_vec();
+        result.push(format!("-std={std}"));
     }
-    extended.insert(0, Object::String(std_arg));
-    let mut result: Vec<CallArg> = args
-        .iter()
-        .filter(|arg| arg.name.as_deref() != Some("args"))
-        .cloned()
-        .collect();
-    result.push(CallArg {
-        name: Some("args".to_string()),
-        value: Object::Array(extended),
-    });
     result
 }
 
@@ -3198,7 +3161,7 @@ fn compiler_has_member(vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Ob
             .get(1)
             .map(|v| v.to_string_value())
             .unwrap_or_default();
-        let result = crate::compilers::check_member(c, &typename, &member, &check_args(vm, c, args)?);
+        let result = crate::compilers::check_members(c, &typename, &[member.clone()], &check_args(vm, c, args)?);
         check_required_result(
             args,
             result,
@@ -3236,24 +3199,12 @@ fn compiler_has_members(vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<O
                 _ => members.push(member_obj.to_string_value()),
             }
         }
-        let checked = check_args(vm, c, args)?;
-        for member in &members {
-            if !crate::compilers::check_member(c, &typename, member, &checked) {
-                let required = VM::get_arg_value(args, "required");
-                if matches!(
-                    required,
-                    Some(Object::Feature(FeatureState::Enabled)) | Some(Object::Bool(true))
-                ) {
-                    return Err(format!(
-                        "{} members of '{}' not found",
-                        c.language.to_uppercase(),
-                        typename
-                    ));
-                }
-                return Ok(Object::Bool(false));
-            }
-        }
-        Ok(Object::Bool(true))
+        let result = crate::compilers::check_members(c, &typename, &members, &check_args(vm, c, args)?);
+        check_required_result(
+            args,
+            result,
+            &format!("{} members of '{}' not found", c.language.to_uppercase(), typename),
+        )
     } else {
         Err("Not a compiler".to_string())
     }
@@ -3289,9 +3240,7 @@ fn compiler_sizeof(vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object
             .first()
             .map(|v| v.to_string_value())
             .unwrap_or_default();
-        Ok(Object::Int(crate::compilers::get_sizeof(
-            c, &typename, &check_args(vm, c, args)?,
-        )))
+        crate::compilers::get_sizeof(c, &typename, &check_args(vm, c, args)?).map(Object::Int)
     } else {
         Err("Not a compiler".to_string())
     }
@@ -3303,26 +3252,52 @@ fn compiler_alignment(vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Obj
             .first()
             .map(|v| v.to_string_value())
             .unwrap_or_default();
-        crate::compilers::get_alignment(c, &typename, &check_args(vm, c, args)?).map(Object::Int)
+        // Meson leaves out the language standard here.
+        let checked = CheckArgs { args: strings_argument(args, "args"), ..check_args(vm, c, args)? };
+        crate::compilers::get_alignment(c, &typename, &checked).map(Object::Int)
     } else {
         Err("Not a compiler".to_string())
     }
 }
 
-/// The code that a compiler check gets, as a string or as a file.
-fn checked_code(vm: &VM, code: Option<&Object>) -> Result<String, String> {
-    let code = match code {
-        // files() returns an array.
-        Some(Object::Array(items)) => items.first(),
-        other => other,
-    };
-    match code {
-        Some(Object::File(file)) => {
-            let path = resolved_file_path(vm, file);
-            std::fs::read_to_string(&path).map_err(|error| format!("Cannot read {path}: {error}"))
+/// The code that a compiler check gets.
+enum CheckedCode {
+    Text(String),
+    File(String),
+}
+
+impl CheckedCode {
+    fn new(vm: &VM, args: &[CallArg]) -> Self {
+        let code = match VM::get_positional_args(args).first().copied() {
+            // files() returns an array.
+            Some(Object::Array(items)) => items.first(),
+            other => other,
+        };
+        match code {
+            Some(Object::File(file)) => Self::File(resolved_file_path(vm, file)),
+            other => Self::Text(other.unwrap_or(&Object::None).to_string_value()),
         }
-        Some(other) => Ok(other.to_string_value()),
-        None => Ok(Object::None.to_string_value()),
+    }
+
+    fn source(&self) -> Source<'_> {
+        match self {
+            Self::Text(code) => Source::Code(code),
+            Self::File(path) => Source::File(path),
+        }
+    }
+
+    /// The compiler for a file in another language than the check's.
+    fn other_compiler<'a>(&self, vm: &'a VM, compiler: &CompilerData) -> Option<&'a CompilerData> {
+        let Self::File(path) = self else {
+            return None;
+        };
+        let language = match std::path::Path::new(path).extension()?.to_str()? {
+            "c" => "c",
+            "cpp" | "cc" | "cxx" | "c++" | "C" | "CPP" => "cpp",
+            _ => return None,
+        };
+        let own = if compiler.language == "c++" { "cpp" } else { compiler.language.as_str() };
+        if language == own { None } else { vm.build_data.compilers.get(language) }
     }
 }
 
@@ -3331,9 +3306,8 @@ fn compiler_compiles(vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Obje
         if let Some(result) = check_required_disabled(args, "compiler.compiles") {
             return result;
         }
-        let positional = VM::get_positional_args(args);
-        let code = checked_code(vm, positional.first().copied())?;
-        let result = crate::compilers::try_compile(c, &code, &check_args(vm, c, args)?);
+        let code = CheckedCode::new(vm, args);
+        let result = crate::compilers::try_compile(c, code.source(), &check_args(vm, c, args)?);
         let check_name = VM::get_arg_str(args, "name", usize::MAX).unwrap_or("code");
         check_required_result(args, result, &format!("Could not compile {}", check_name))
     } else {
@@ -3346,9 +3320,9 @@ fn compiler_links(vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object,
         if let Some(result) = check_required_disabled(args, "compiler.links") {
             return result;
         }
-        let positional = VM::get_positional_args(args);
-        let code = checked_code(vm, positional.first().copied())?;
-        let result = crate::compilers::try_link(c, &code, &check_args(vm, c, args)?);
+        let code = CheckedCode::new(vm, args);
+        let other = code.other_compiler(vm, c);
+        let result = crate::compilers::try_link(c, other, code.source(), &check_args(vm, c, args)?);
         let check_name = VM::get_arg_str(args, "name", usize::MAX).unwrap_or("code");
         check_required_result(args, result, &format!("Could not link {}", check_name))
     } else {
@@ -3361,14 +3335,13 @@ fn compiler_runs(vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, 
         let required = VM::get_arg_value(args, "required");
         if matches!(required, Some(Object::Feature(FeatureState::Disabled))) {
             return Ok(Object::RunResult(RunResultData {
+                compiled: true,
                 returncode: 0,
                 stdout: String::new(),
                 stderr: String::new(),
             }));
         }
-        let positional = VM::get_positional_args(args);
-        let code = checked_code(vm, positional.first().copied())?;
-        let result = crate::compilers::try_run(c, &code, &check_args(vm, c, args)?);
+        let result = crate::compilers::run(c, CheckedCode::new(vm, args).source(), &check_args(vm, c, args)?);
         let required = VM::get_arg_value(args, "required");
         if result.returncode != 0 {
             if matches!(
@@ -3394,7 +3367,7 @@ fn compiler_has_argument(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result
             .first()
             .map(|v| v.to_string_value())
             .unwrap_or_default();
-        let result = crate::compilers::has_argument(c, &arg);
+        let result = crate::compilers::has_arguments(c, &[arg.clone()]);
         check_required_result(
             args,
             result,
@@ -3415,7 +3388,7 @@ fn compiler_has_multi_arguments(
             return result;
         }
         let test_args = flatten_positional_strings(args);
-        let result = crate::compilers::has_multi_arguments(c, &test_args);
+        let result = crate::compilers::has_arguments(c, &test_args);
         check_required_result(args, result, "Compiler arguments not supported")
     } else {
         Err("Not a compiler".to_string())
@@ -3435,7 +3408,7 @@ fn compiler_has_link_argument(
             .first()
             .map(|v| v.to_string_value())
             .unwrap_or_default();
-        let result = crate::compilers::has_link_argument(c, &arg);
+        let result = crate::compilers::has_link_arguments(c, &[arg.clone()]);
         check_required_result(
             args,
             result,
@@ -3456,7 +3429,7 @@ fn compiler_has_multi_link_arguments(
             return result;
         }
         let test_args = flatten_positional_strings(args);
-        let result = crate::compilers::has_multi_link_arguments(c, &test_args);
+        let result = crate::compilers::has_link_arguments(c, &test_args);
         check_required_result(args, result, "Linker arguments not supported")
     } else {
         Err("Not a compiler".to_string())
@@ -3471,7 +3444,7 @@ fn compiler_first_supported_argument(
     if let Object::Compiler(c) = obj {
         let test_args = flatten_positional_strings(args);
         for arg in &test_args {
-            if crate::compilers::has_argument(c, arg) {
+            if crate::compilers::has_arguments(c, &[arg.clone()]) {
                 return Ok(Object::Array(vec![Object::String(arg.clone())]));
             }
         }
@@ -3489,7 +3462,7 @@ fn compiler_first_supported_link_argument(
     if let Object::Compiler(c) = obj {
         let test_args = flatten_positional_strings(args);
         for arg in &test_args {
-            if crate::compilers::has_link_argument(c, arg) {
+            if crate::compilers::has_link_arguments(c, &[arg.clone()]) {
                 return Ok(Object::Array(vec![Object::String(arg.clone())]));
             }
         }
@@ -3508,7 +3481,7 @@ fn compiler_get_supported_arguments(
         let test_args = flatten_positional_strings(args);
         let supported: Vec<Object> = test_args
             .into_iter()
-            .filter(|a| crate::compilers::has_argument(c, a))
+            .filter(|a| crate::compilers::has_arguments(c, &[a.clone()]))
             .map(Object::String)
             .collect();
         Ok(Object::Array(supported))
@@ -3526,7 +3499,7 @@ fn compiler_get_supported_link_arguments(
         let test_args = flatten_positional_strings(args);
         let supported: Vec<Object> = test_args
             .into_iter()
-            .filter(|a| crate::compilers::has_link_argument(c, a))
+            .filter(|a| crate::compilers::has_link_arguments(c, &[a.clone()]))
             .map(Object::String)
             .collect();
         Ok(Object::Array(supported))
@@ -3541,11 +3514,8 @@ fn compiler_get_define(vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Ob
             .first()
             .map(|v| v.to_string_value())
             .unwrap_or_default();
-        Ok(Object::String(crate::compilers::get_define(
-            c,
-            &name,
-            &check_args(vm, c, args)?,
-        )))
+        let value = crate::compilers::get_define(c, &name, &check_args(vm, c, args)?)?;
+        Ok(Object::String(value.unwrap_or_default()))
     } else {
         Err("Not a compiler".to_string())
     }
@@ -3605,7 +3575,7 @@ fn compiler_has_function_attribute(
             .first()
             .map(|v| v.to_string_value())
             .unwrap_or_default();
-        let result = crate::compilers::has_function_attribute(c, &attr);
+        let result = crate::compilers::has_function_attribute(c, &attr)?;
         check_required_result(
             args,
             result,
@@ -3622,17 +3592,12 @@ fn compiler_get_supported_function_attributes(
     args: &[CallArg],
 ) -> Result<Object, String> {
     if let Object::Compiler(c) = obj {
-        let positional = VM::get_positional_args(args);
-        let attrs = if let Some(Object::Array(arr)) = positional.first() {
-            arr.iter().map(|v| v.to_string_value()).collect::<Vec<_>>()
-        } else {
-            Vec::new()
-        };
-        let supported: Vec<Object> = attrs
-            .into_iter()
-            .filter(|attr| crate::compilers::has_function_attribute(c, attr))
-            .map(Object::String)
-            .collect();
+        let mut supported = Vec::new();
+        for attr in flatten_positional_strings(args) {
+            if crate::compilers::has_function_attribute(c, &attr)? {
+                supported.push(Object::String(attr));
+            }
+        }
         Ok(Object::Array(supported))
     } else {
         Err("Not a compiler".to_string())
@@ -3664,7 +3629,7 @@ fn compiler_compute_int(vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<O
             .first()
             .map(|v| v.to_string_value())
             .unwrap_or_default();
-        Ok(Object::Int(crate::compilers::compute_int(c, &expr, &check_args(vm, c, args)?)))
+        crate::compilers::compute_int(c, &expr, &check_args(vm, c, args)?).map(Object::Int)
     } else {
         Err("Not a compiler".to_string())
     }
@@ -3898,11 +3863,14 @@ fn compiler_preprocess(vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Ob
 
 fn compiler_symbols_have_underscore_prefix(
     _vm: &mut VM,
-    _obj: &Object,
+    obj: &Object,
     _args: &[CallArg],
 ) -> Result<Object, String> {
-    // On Linux, symbols don't have underscore prefix
-    Ok(Object::Bool(false))
+    if let Object::Compiler(c) = obj {
+        Ok(Object::Bool(crate::compilers::symbols_have_underscore_prefix(c)))
+    } else {
+        Err("Not a compiler".to_string())
+    }
 }
 
 fn compiler_has_define(vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, String> {
@@ -3912,8 +3880,8 @@ fn compiler_has_define(vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Ob
             .first()
             .map(|v| v.to_string_value())
             .unwrap_or_default();
-        let result = crate::compilers::has_define(c, &define, &check_args(vm, c, args)?);
-        Ok(Object::Bool(result))
+        let value = crate::compilers::get_define(c, &define, &check_args(vm, c, args)?)?;
+        Ok(Object::Bool(value.is_some()))
     } else {
         Err("Not a compiler".to_string())
     }
@@ -3924,14 +3892,13 @@ fn compiler_run(vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, S
         let required = VM::get_arg_value(args, "required");
         if matches!(required, Some(Object::Feature(FeatureState::Disabled))) {
             return Ok(Object::RunResult(RunResultData {
+                compiled: true,
                 returncode: 0,
                 stdout: String::new(),
                 stderr: String::new(),
             }));
         }
-        let positional = VM::get_positional_args(args);
-        let code = checked_code(vm, positional.first().copied())?;
-        let result = crate::compilers::try_run(c, &code, &check_args(vm, c, args)?);
+        let result = crate::compilers::run(c, CheckedCode::new(vm, args).source(), &check_args(vm, c, args)?);
         let required = VM::get_arg_value(args, "required");
         if result.returncode != 0 {
             if matches!(

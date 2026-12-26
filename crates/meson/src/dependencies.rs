@@ -1,3 +1,5 @@
+use crate::check_args::CheckArgs;
+use crate::compilers::Source;
 use crate::objects::*;
 use crate::vm::*;
 /// Dependency detection: pkg-config, cmake, config-tool, system library.
@@ -90,27 +92,20 @@ fn special_dependency(vm: &VM, name: &str, method: &str) -> Option<Object> {
             config_tool: None,
         })
     };
-    let prefix_arg = |header: &str| CallArg {
-        name: Some("prefix".to_string()),
-        value: Object::String(format!("#include <{}>", header)),
-    };
-    let args_arg = |args: &[&str]| CallArg {
-        name: Some("args".to_string()),
-        value: Object::Array(args.iter().map(|a| Object::String(a.to_string())).collect()),
-    };
+    let including = |header: &str| CheckArgs::with_prefix(format!("#include <{header}>"));
 
     match name {
         "dl" => {
             if wants_builtin {
                 if let Some(c) = &compiler {
-                    if crate::compilers::check_function(c, "dlopen", &[prefix_arg("dlfcn.h")]) {
+                    if crate::compilers::check_function(c, "dlopen", &including("dlfcn.h")) {
                         return Some(dependency(Vec::new(), Vec::new()));
                     }
                 }
             }
             if wants_system {
                 if let Some(c) = &compiler {
-                    if crate::compilers::check_header(c, "dlfcn.h") {
+                    if crate::compilers::check_header(c, "dlfcn.h", &CheckArgs::default()) {
                         if let Some(Object::Dependency(d)) =
                             crate::compilers::find_library(c, "dl", &[])
                         {
@@ -136,14 +131,14 @@ fn special_dependency(vm: &VM, name: &str, method: &str) -> Option<Object> {
                 if let Some(c) = &compiler {
                     let code =
                         "#include <iconv.h>\nint main(void) { iconv_open(\"\", \"\"); return 0; }";
-                    if crate::compilers::try_link(c, code, &[]) {
+                    if crate::compilers::try_link(c, None, Source::Code(code), &CheckArgs::default()) {
                         return Some(dependency(Vec::new(), Vec::new()));
                     }
                 }
             }
             if wants_system {
                 if let Some(c) = &compiler {
-                    if crate::compilers::check_header(c, "iconv.h") {
+                    if crate::compilers::check_header(c, "iconv.h", &CheckArgs::default()) {
                         if let Some(Object::Dependency(d)) =
                             crate::compilers::find_library(c, "iconv", &[])
                         {
@@ -158,14 +153,14 @@ fn special_dependency(vm: &VM, name: &str, method: &str) -> Option<Object> {
             if wants_builtin {
                 if let Some(c) = &compiler {
                     let code = "#include <libintl.h>\nint main(void) { gettext(\"Hello world\"); return 0; }";
-                    if crate::compilers::try_link(c, code, &[]) {
+                    if crate::compilers::try_link(c, None, Source::Code(code), &CheckArgs::default()) {
                         return Some(dependency(Vec::new(), Vec::new()));
                     }
                 }
             }
             if wants_system {
                 if let Some(c) = &compiler {
-                    if crate::compilers::check_header(c, "libintl.h") {
+                    if crate::compilers::check_header(c, "libintl.h", &CheckArgs::default()) {
                         if let Some(Object::Dependency(d)) =
                             crate::compilers::find_library(c, "intl", &[])
                         {
@@ -182,7 +177,7 @@ fn special_dependency(vm: &VM, name: &str, method: &str) -> Option<Object> {
                 "gcc" | "clang" => vec!["-fopenmp".to_string()],
                 _ => return None,
             };
-            let date = crate::compilers::get_define(c, "_OPENMP", &[args_arg(&["-fopenmp"])]);
+            let date = crate::compilers::get_define(c, "_OPENMP", &CheckArgs::with_args(flags.iter().cloned())).ok()??;
             let version = match date.trim() {
                 "202411" => "6.0",
                 "202111" => "5.2",
@@ -197,7 +192,7 @@ fn special_dependency(vm: &VM, name: &str, method: &str) -> Option<Object> {
                 "199810" => "1.0",
                 _ => return None,
             };
-            if !crate::compilers::check_header(c, "omp.h") {
+            if !crate::compilers::check_header(c, "omp.h", &CheckArgs::default()) {
                 return None;
             }
             let mut dep = dependency(flags.clone(), flags);
@@ -212,7 +207,7 @@ fn special_dependency(vm: &VM, name: &str, method: &str) -> Option<Object> {
                     if crate::compilers::check_function(
                         c,
                         "atomic_flag_clear",
-                        &[prefix_arg("stdatomic.h")],
+                        &including("stdatomic.h"),
                     ) {
                         return Some(dependency(Vec::new(), Vec::new()));
                     }
@@ -220,7 +215,7 @@ fn special_dependency(vm: &VM, name: &str, method: &str) -> Option<Object> {
             }
             if wants_system {
                 if let Some(c) = &compiler {
-                    if crate::compilers::check_header(c, "stdatomic.h") {
+                    if crate::compilers::check_header(c, "stdatomic.h", &CheckArgs::default()) {
                         if let Some(Object::Dependency(d)) =
                             crate::compilers::find_library(c, "atomic", &[])
                         {

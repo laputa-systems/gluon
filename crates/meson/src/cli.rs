@@ -660,6 +660,7 @@ impl Cli {
 
         if args.cross_file.is_none() {
             for (key, values) in options::env_flag_options(|name| std::env::var(name).ok()) {
+                interp.vm.env_option_keys.insert(key.clone());
                 interp.vm.options.insert(
                     key,
                     crate::objects::Object::Array(
