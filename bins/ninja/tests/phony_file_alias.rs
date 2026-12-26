@@ -66,3 +66,39 @@ fn zero_input_phony_observes_existing_files_and_forces_missing_outputs() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn phony_with_inputs_reruns_its_dependents_only_as_ninja_does() {
+    // (phony statement, whether its output exists, runs after: first build,
+    // idle build, `source` edit, idle build), as Ninja 1.13.2 counts them.
+    let cases = [
+        ("build p: phony || source", false, [1, 1, 1, 1]),
+        ("build p: phony || source", true, [1, 1, 1, 1]),
+        ("build absent: phony\nbuild p: phony || absent", false, [1, 1, 1, 1]),
+        ("build p: phony source", false, [1, 1, 2, 2]),
+        ("build p: phony source", true, [1, 1, 1, 1]),
+        ("build p: phony | source", true, [1, 1, 1, 1]),
+        ("build p absent: phony", true, [1, 2, 3, 4]),
+    ];
+    for (index, (phony, exists, expected)) in cases.into_iter().enumerate() {
+        let dir = scratch(&format!("phony-inputs-{index}"));
+        fs::write(
+            dir.join("build.ninja"),
+            format!("rule count\n  command = echo run >> count && touch out\n{phony}\nbuild out: count p\ndefault out\n"),
+        )
+        .unwrap();
+        write_source(&dir.join("source"), "", 1);
+        if exists {
+            write_source(&dir.join("p"), "", 1);
+        }
+        let runs = || {
+            build(&dir, &[]);
+            fs::read_to_string(dir.join("count")).unwrap().lines().count()
+        };
+        let (first, idle) = (runs(), runs());
+        std::thread::sleep(Duration::from_millis(20));
+        fs::write(dir.join("source"), "edited").unwrap();
+        assert_eq!([first, idle, runs(), runs()], expected, "{phony}, output exists: {exists}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
