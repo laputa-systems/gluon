@@ -3224,8 +3224,12 @@ pub(crate) fn test_definition(
     protocol: &str,
     parallel: bool,
 ) -> Result<TestDef, String> {
-    let positional = VM::get_positional_args(args);
-    let (name, exe) = match positional[..] {
+    // files() returns an array, which Meson flattens into the arguments.
+    let mut positional = Vec::new();
+    for arg in VM::get_positional_args(args) {
+        flatten_objects(arg, &mut positional);
+    }
+    let (name, exe) = match &positional[..] {
         [Object::String(name), exe] => (name.replace(':', "_"), exe),
         _ => return Err("test/benchmark requires a name and an executable".to_string()),
     };
