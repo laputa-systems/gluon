@@ -81,6 +81,7 @@ macro_rules! cli_command_exe { () => { "exe" }; }
 macro_rules! cli_command_fmt { () => { "fmt" }; }
 macro_rules! cli_command_foreach { () => { "foreach" }; }
 macro_rules! cli_command_format { () => { "format" }; }
+macro_rules! cli_command_gettext { () => { "gettext" }; }
 macro_rules! cli_command_help { () => { "help" }; }
 macro_rules! cli_command_info { () => { "info" }; }
 macro_rules! cli_command_init { () => { "init" }; }
