@@ -31,6 +31,15 @@ Next: 68
 - **Fix with:** reference-parity
 - **Effort:** M
 
+### GLU-54 · P2 · edges do not wait for what a dyndep file written in the same build adds
+
+- **Area:** Ninja dyndep
+- **Where:** crates/ninja/src/build/runner.rs (`schedule`, `merge_dyndep`)
+- **Problem:** Generate `y` and the dyndep file `dd` in one build, where `dd` says that `a` reads `y`. Ninja 1.13.2 builds `dd`, `y`, then `a`. Gluon with `-j1` runs `a` before `y`, and a clean build fails because `y` is missing. After an edit that rewrites both, `a` keeps the old `y` until the next build. An output that `dd` adds has the same problem for readers that only name it in a depfile.
+- **Recommendation:** When a dyndep file is loaded, add its inputs and outputs to the scheduler's ordering and check the readers of its new outputs again, as `Plan::DyndepsLoaded` does.
+- **Fix with:** reference-parity
+- **Effort:** M
+
 ### GLU-19 · P3 · shared libraries have no symbol-extractor edge
 
 - **Area:** meson
