@@ -306,6 +306,8 @@ pub struct CompilerData {
     pub version: String,
     pub cmd: Vec<String>,
     pub linker_id: String,
+    /// Explicit compiler-driver linker selection; never a compile argument.
+    pub linker_override: Option<String>,
     pub full_version: String,
     pub defines: HashMap<String, String>,
     pub cpp_stdlib: Option<String>,

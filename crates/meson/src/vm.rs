@@ -123,6 +123,8 @@ pub struct VM {
     pub project: Option<ProjectInfo>,
     /// Options
     pub options: HashMap<String, Object>,
+    /// Explicit native C/C++ linker selections, including invalid machine entries.
+    pub(crate) native_linkers: HashMap<String, Result<String, String>>,
     /// Summary data
     pub summary: Vec<(String, Vec<(String, String)>)>,
     /// Whether we are currently inside a subproject
@@ -572,6 +574,7 @@ impl VM {
             build_data: BuildData::default(),
             project: None,
             options: HashMap::new(),
+            native_linkers: HashMap::new(),
             summary: Vec::new(),
             is_subproject: false,
             subproject_name: String::new(),

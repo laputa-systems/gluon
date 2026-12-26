@@ -7,7 +7,7 @@ use std::process::Command;
 
 /// Detect a compiler for the given language and register it in the VM.
 /// Returns true if found.
-pub fn detect_compiler(vm: &mut VM, language: &str) -> bool {
+pub fn detect_compiler(vm: &mut VM, language: &str) -> Result<bool, String> {
     let candidates = match language {
         "c" => vec![
             ("cc", "gcc"),
@@ -36,7 +36,7 @@ pub fn detect_compiler(vm: &mut VM, language: &str) -> bool {
         "masm" => vec![("ml", "ml"), ("ml64", "ml")],
         "cython" => vec![("cython", "cython")],
         "cuda" => vec![("nvcc", "nvcc")],
-        _ => return false,
+        _ => return Ok(false),
     };
 
     let from_env = compiler_env_var(language)
@@ -64,12 +64,19 @@ pub fn detect_compiler(vm: &mut VM, language: &str) -> bool {
             guessed_id
         };
         if let Some(version) = get_compiler_version(cmd, compiler_id) {
+            let canonical = if language == "c++" { "cpp" } else { language };
+            let selection = if compiler_id == "gcc" && matches!(canonical, "c" | "cpp") {
+                vm.native_linkers.get(canonical).cloned().transpose()?
+            } else {
+                None
+            };
             let mut compiler = CompilerData {
                 id: compiler_id.to_string(),
                 language: language.to_string(),
                 version: version.clone(),
                 cmd: cmd_words.clone(),
-                linker_id: detect_linker(cmd, compiler_id),
+                linker_id: String::new(),
+                linker_override: None,
                 full_version: version,
                 defines: Default::default(),
                 cpp_stdlib: None,
@@ -77,6 +84,13 @@ pub fn detect_compiler(vm: &mut VM, language: &str) -> bool {
                 external_link_args: Vec::new(),
             };
             set_external_args(&mut compiler, &vm.options);
+            compiler.linker_id = if let Some(selection) = selection {
+                let (argument, linker_id) = explicit_gcc_linker(&compiler, &selection)?;
+                compiler.linker_override = Some(argument);
+                linker_id
+            } else {
+                detect_linker(cmd, compiler_id)
+            };
             if matches!(language, "cpp" | "c++") && matches!(compiler_id, "gcc" | "clang") {
                 let Some(defines) = compiler_defines(&compiler) else {
                     continue;
@@ -102,10 +116,10 @@ pub fn detect_compiler(vm: &mut VM, language: &str) -> bool {
                 .compiler_ids
                 .insert(canonical.to_string(), compiler_id.to_string());
             vm.build_data.compilers.insert(canonical.to_string(), compiler);
-            return true;
+            return Ok(true);
         }
     }
-    false
+    Ok(false)
 }
 
 /// Takes over `c_args` and `c_link_args`, which hold CFLAGS and LDFLAGS too, or those of another
@@ -213,6 +227,37 @@ fn get_compiler_version(cmd: &str, compiler_id: &str) -> Option<String> {
     }
     // Fallback: return first line
     text.lines().next().map(|s| s.trim().to_string())
+}
+
+/// Detect an explicitly selected GNU linker using the same driver invocation
+/// and external linker flags as real links. Never fall back on a failed selection.
+fn explicit_gcc_linker(compiler: &CompilerData, selection: &str) -> Result<(String, String), String> {
+    let expected = match selection {
+        "bfd" => "ld.bfd",
+        "gold" => "ld.gold",
+        "lld" => "ld.lld",
+        "eld" => "eld",
+        "mold" if crate::options::version_compare(&compiler.version, ">=12.0.1") => "ld.mold",
+        _ => return Err(format!("Unsupported linker '{selection}' for GCC {}", compiler.version)),
+    };
+    let argument = format!("-fuse-ld={selection}");
+    let output = compiler_command(compiler).arg("-Wl,--version")
+        .args(&compiler.external_link_args).arg(&argument).env("LC_ALL", "C").output()
+        .map_err(|error| format!("Unable to detect linker '{selection}': {error}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let id = stdout.lines().chain(stderr.lines()).find_map(|line| {
+        if line.starts_with("GNU gold") { Some("ld.gold") }
+        else if line.starts_with("GNU ld") { Some("ld.bfd") }
+        else if line.starts_with("LLD") { Some("ld.lld") }
+        else if line.starts_with("mold") { Some("ld.mold") }
+        else if line.starts_with("eld") { Some("eld") }
+        else { None }
+    });
+    if !output.status.success() || id != Some(expected) {
+        return Err(format!("Unable to detect linker '{selection}' with {}: {}{}", compiler.cmd.join(" "), stdout.trim(), stderr.trim()));
+    }
+    Ok((argument, expected.to_string()))
 }
 
 fn detect_linker(cmd: &str, compiler_id: &str) -> String {
@@ -881,6 +926,17 @@ fn run_compiler(compiler: &CompilerData, mode: CheckMode, source: Source, args: 
 mod probe_tests {
     use super::*;
 
+    #[test]
+    fn explicit_linker_is_link_only() {
+        let mut compiler = host_cc();
+        compiler.linker_override = Some("-fuse-ld=bfd".to_string());
+        let args = CheckArgs::default();
+        for mode in [CheckMode::Compile, CheckMode::Preprocess] {
+            assert!(!check_command_args(&compiler, mode, &args).iter().any(|arg| arg == "-fuse-ld=bfd"));
+        }
+        assert_eq!(check_command_args(&compiler, CheckMode::Link, &args).iter().filter(|arg| *arg == "-fuse-ld=bfd").count(), 1);
+    }
+
     fn host_cc() -> CompilerData {
         CompilerData {
             id: "gcc".into(),
@@ -888,6 +944,7 @@ mod probe_tests {
             version: String::new(),
             cmd: vec!["cc".into()],
             linker_id: String::new(),
+            linker_override: None,
             full_version: String::new(),
             defines: Default::default(),
             cpp_stdlib: None,

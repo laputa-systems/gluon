@@ -221,6 +221,19 @@ fn parse_string_array(text: &str) -> Option<Vec<String>> {
     (rest == "]").then_some(items)
 }
 
+/// The first entry in a native linker selector, or no selector for an empty list.
+pub(crate) fn parse_native_linker(value: &str) -> Result<Option<String>, String> {
+    if value.trim_start().starts_with('[') {
+        return parse_string_array(value)
+            .map(|items| items.into_iter().next())
+            .ok_or_else(|| format!("invalid linker list {value}"));
+    }
+    match parse_option_value(value) {
+        Object::String(name) => Ok(Some(name)),
+        _ => Err(format!("invalid linker selection {value}; expected a string or list")),
+    }
+}
+
 pub fn buildtype_dependents(buildtype: &str) -> Option<(&'static str, bool)> {
     match buildtype {
         "plain" => Some(("plain", false)),
@@ -849,6 +862,16 @@ mod tests {
         );
         assert_eq!(split_shell_args("  "), Vec::<String>::new());
         assert_eq!(split_shell_args("''"), vec![""]);
+    }
+
+    #[test]
+    fn native_linker_first_entry_and_empty_are_distinct() {
+        assert_eq!(parse_native_linker("bfd").unwrap(), Some("bfd".to_string()));
+        assert_eq!(parse_native_linker("['bfd', 'ignored']").unwrap(), Some("bfd".to_string()));
+        assert_eq!(parse_native_linker("[]").unwrap(), None);
+        assert_eq!(parse_native_linker("").unwrap(), Some(String::new()));
+        assert!(parse_native_linker("42").is_err());
+        assert!(parse_native_linker("[bfd]").is_err());
     }
 
     #[test]

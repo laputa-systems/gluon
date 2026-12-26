@@ -1577,6 +1577,10 @@ impl NinjaBackend {
             }
         }
 
+        if let Some(argument) = build_data.compilers.get(language_key).and_then(|compiler| compiler.linker_override.as_ref()) {
+            link_args.push(argument.clone());
+        }
+
         match target.target_type {
             TargetType::Executable => {
                 if target
@@ -2502,7 +2506,7 @@ mod assertion_tests {
     fn cpp_stdlib_assertions_respect_compiler_predefines() {
         let mut compiler = CompilerData {
             id: "clang".into(), language: "cpp".into(), version: "23".into(),
-            cmd: vec![], linker_id: String::new(), full_version: String::new(),
+            cmd: vec![], linker_id: String::new(), linker_override: None, full_version: String::new(),
             defines: HashMap::new(), cpp_stdlib: Some("stdc++".into()),
             external_args: Vec::new(),
             external_link_args: Vec::new(),

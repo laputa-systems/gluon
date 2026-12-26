@@ -46,6 +46,7 @@ pub fn check_command_args(compiler: &CompilerData, mode: CheckMode, check: &Chec
     args.add(&check.args);
     if mode == CheckMode::Link {
         args.add(&check.link_args);
+        if let Some(argument) = &compiler.linker_override { args.add(std::slice::from_ref(argument)); }
         let external_link: Vec<_> =
             compiler.external_link_args.iter().filter(|arg| !external.contains(arg)).cloned().collect();
         args.add(&external_link);

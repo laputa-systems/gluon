@@ -425,7 +425,7 @@ fn builtin_project(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
 
     // Detect compilers for requested languages
     for lang in &languages {
-        crate::compilers::detect_compiler(vm, lang);
+        crate::compilers::detect_compiler(vm, lang)?;
     }
 
     // Load project options FIRST. They set defaults without overriding CLI values.
@@ -4813,7 +4813,11 @@ fn builtin_add_languages(vm: &mut VM, args: &[CallArg]) -> Result<Object, String
     let mut all_found = true;
     for arg in &positional {
         if let Object::String(lang) = arg {
-            let found = crate::compilers::detect_compiler(vm, lang);
+            let found = match crate::compilers::detect_compiler(vm, lang) {
+                Ok(found) => found,
+                Err(error) if required => return Err(error),
+                Err(_) => false,
+            };
             if !found {
                 if required {
                     return Err(format!("No compiler for language '{}'", lang));
