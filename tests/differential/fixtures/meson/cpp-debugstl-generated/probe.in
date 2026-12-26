@@ -1,0 +1,10 @@
+#if EXPECT
+#if !defined(_GLIBCXX_DEBUG) || _GLIBCXX_DEBUG != 1
+#error missing option
+#endif
+#else
+#ifdef _GLIBCXX_DEBUG
+#error unexpected option
+#endif
+#endif
+int main() { return 0; }

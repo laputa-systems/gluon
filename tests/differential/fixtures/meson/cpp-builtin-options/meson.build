@@ -1,6 +1,7 @@
 project('cpp-builtin-options', 'c', 'cpp',
   default_options: [
     'cpp_rtti=false',
+    'cpp_debugstl=true',
     'cpp_eh=none',
     'c_args=-DFROM_C_OPTION',
     'cpp_args=-DFROM_CPP_OPTION',

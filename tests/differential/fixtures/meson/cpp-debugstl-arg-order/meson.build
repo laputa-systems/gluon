@@ -1,0 +1,5 @@
+project('cpp-debugstl-arg-order', 'cpp', default_options: ['cpp_debugstl=true', 'cpp_args=-U_GLIBCXX_DEBUG'])
+assert(get_option('cpp_debugstl'))
+cpp = meson.get_compiler('cpp')
+assert(cpp.compiles('#ifndef _GLIBCXX_DEBUG\n#error absent\n#endif\nint main() { return 0; }'))
+executable('plain', 'plain.cpp')
