@@ -1,0 +1,23 @@
+#!/bin/sh
+# Marker-producing fixture, not a translation compiler. Validate forwarded
+# flags and paths, and let the installed tree comparison check the bytes.
+set -eu
+if [ "${1:-}" = --version ]; then
+  printf '%s\n' 'msgfmt (GNU gettext-tools) 0.26'
+  exit 0
+fi
+out= input= checked=no
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) shift; out=$1 ;;
+    --check) checked=yes ;;
+    *) input=$1 ;;
+  esac
+  shift
+done
+if [ "$checked" != yes ] || [ -z "$out" ] || [ -z "$input" ] || [ ! -f "$input" ]; then
+  printf '%s\n' 'fixture msgfmt: missing --check, output, or input' >&2
+  exit 1
+fi
+IFS= read -r marker <"$input"
+printf 'synthetic-msgfmt: %s\n' "$marker" >"$out"
