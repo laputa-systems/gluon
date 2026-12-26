@@ -384,6 +384,9 @@ fn fs_copyfile(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, S
     };
     let install = VM::get_arg_bool(args, "install", false);
     let install_dir = VM::get_arg_str(args, "install_dir", 99).map(|s| s.to_string());
+    let install_mode = crate::builtins::functions::get_install_mode(
+        args, install && install_dir.as_ref().is_some_and(|dir| !dir.is_empty()),
+    )?;
 
     // Register as a custom target that copies the file
     let id = format!("copyfile_{}", dest_name.replace('/', "_"));
@@ -412,7 +415,7 @@ fn fs_copyfile(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, S
         feed: false,
         install,
         install_dir: install_dir.into_iter().collect(),
-        install_mode: crate::builtins::functions::get_install_mode(args),
+        install_mode,
         install_tag: vec![VM::get_arg_str(args, "install_tag", usize::MAX).map(String::from)],
         subproject: vm.subproject_name.clone(),
         build_by_default: true,

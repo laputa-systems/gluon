@@ -737,7 +737,7 @@ fn build_target_common(
 
     let install = VM::get_arg_bool(args, "install", false);
     let install_dir = VM::get_arg_str(args, "install_dir", usize::MAX).map(String::from);
-    let install_mode = get_install_mode(args);
+    let install_mode = get_install_mode(args, install)?;
     let install_tag = install_tag(args);
     let install_rpath = VM::get_arg_str(args, "install_rpath", usize::MAX)
         .unwrap_or("")
@@ -2271,7 +2271,8 @@ fn builtin_custom_target(vm: &mut VM, args: &[CallArg]) -> Result<Object, String
     let capture = VM::get_arg_bool(args, "capture", false);
     let feed = VM::get_arg_bool(args, "feed", false);
     let install = VM::get_arg_bool(args, "install", false);
-    let install_dir = strings_or_false(args, "install_dir").into_iter().map(Option::unwrap_or_default).collect();
+    let install_dir: Vec<String> = strings_or_false(args, "install_dir").into_iter().map(Option::unwrap_or_default).collect();
+    let install_mode = get_install_mode(args, install && install_dir.iter().any(|dir| !dir.is_empty()))?;
     let install_tag = strings_or_false(args, "install_tag");
     let build_by_default = VM::get_arg_bool(args, "build_by_default", install);
     let build_always_stale = VM::get_arg_bool(args, "build_always_stale", false);
@@ -2319,7 +2320,7 @@ fn builtin_custom_target(vm: &mut VM, args: &[CallArg]) -> Result<Object, String
         feed,
         install,
         install_dir,
-        install_mode: get_install_mode(args),
+        install_mode,
         install_tag,
         subproject: vm.subproject_name.clone(),
         build_by_default,
@@ -2461,7 +2462,7 @@ fn builtin_configure_file(vm: &mut VM, args: &[CallArg]) -> Result<Object, Strin
             .unwrap_or(false)
     });
     let install_tag = install_tag(args);
-    let install_mode = get_install_mode(args);
+    let install_mode = get_install_mode(args, install)?;
     let capture = VM::get_arg_bool(args, "capture", false);
     let depfile = VM::get_arg_str(args, "depfile", usize::MAX).map(String::from);
     let copy = VM::get_arg_bool(args, "copy", false);
@@ -3008,6 +3009,7 @@ fn builtin_install_headers(vm: &mut VM, args: &[CallArg]) -> Result<Object, Stri
     if let Some(subdir) = subdir {
         headers.install_dir = crate::options::join_install_path(&headers.install_dir, &subdir);
     }
+    headers.install_mode = get_install_mode(args, !headers.sources.is_empty())?;
     vm.build_data.install_headers.push(headers);
     Ok(Object::None)
 }
@@ -3037,6 +3039,7 @@ fn builtin_install_data(vm: &mut VM, args: &[CallArg]) -> Result<Object, String>
                 .to_string(),
         );
     }
+    data.install_mode = get_install_mode(args, !data.sources.is_empty())?;
     vm.build_data.install_data.push(data);
     Ok(Object::None)
 }
@@ -3056,6 +3059,7 @@ fn builtin_install_subdir(vm: &mut VM, args: &[CallArg]) -> Result<Object, Strin
     data.strip_directory = VM::get_arg_bool(args, "strip_directory", false);
     data.exclude_files = VM::get_arg_string_array(args, "exclude_files");
     data.exclude_directories = VM::get_arg_string_array(args, "exclude_directories");
+    data.install_mode = get_install_mode(args, !data.sources.is_empty())?;
     vm.build_data.install_subdirs.push(data);
     Ok(Object::None)
 }
@@ -3065,6 +3069,7 @@ fn builtin_install_man(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> 
     data.install_dir =
         VM::get_arg_str(args, "install_dir", usize::MAX).map(String::from).unwrap_or_default();
     data.locale = VM::get_arg_str(args, "locale", usize::MAX).map(String::from);
+    data.install_mode = get_install_mode(args, !data.sources.is_empty())?;
     vm.build_data.install_man.push(data);
     Ok(Object::None)
 }
@@ -3080,7 +3085,6 @@ fn install_declaration(vm: &VM, args: &[CallArg]) -> Result<InstallData, String>
 
 fn install_options(vm: &VM, args: &[CallArg]) -> InstallData {
     InstallData {
-        install_mode: get_install_mode(args),
         install_tag: install_tag(args),
         preserve_path: VM::get_arg_bool(args, "preserve_path", false),
         follow_symlinks: match VM::get_arg_value(args, "follow_symlinks") {
@@ -3113,7 +3117,27 @@ fn strings_or_false(args: &[CallArg], name: &str) -> Vec<Option<String>> {
         .collect()
 }
 
-pub(crate) fn get_install_mode(args: &[CallArg]) -> Option<Vec<String>> {
+pub(crate) fn get_install_mode(args: &[CallArg], installed: bool) -> Result<Option<Vec<String>>, String> {
+    // The install plan currently stores permissions only. Check the raw
+    // positions before conversion: an empty string is an explicit owner or
+    // group, whereas False leaves that setting unchanged.
+    if installed && let Some(Object::Array(items)) = VM::get_arg_value(args, "install_mode") {
+        if items.len() > 3 {
+            return Err("install_mode may have at most 3 elements".to_string());
+        }
+        for (slot, item) in items.iter().skip(1).enumerate() {
+            let component = if slot == 0 { "owner" } else { "group" };
+            match item {
+                Object::Bool(false) => {},
+                Object::String(_) | Object::Int(_) => return Err(format!(
+                    "install_mode {component} is not supported; use false to leave it unchanged"
+                )),
+                _ => return Err(format!(
+                    "install_mode {component} must be a string, number, or false"
+                )),
+            }
+        }
+    }
     let mode = match VM::get_arg_value(args, "install_mode") {
         Some(Object::Array(items)) => items
             .iter()
@@ -3128,7 +3152,7 @@ pub(crate) fn get_install_mode(args: &[CallArg]) -> Option<Vec<String>> {
         Some(Object::String(value)) => vec![value.clone()],
         _ => Vec::new(),
     };
-    if mode.is_empty() { None } else { Some(mode) }
+    Ok(if mode.is_empty() { None } else { Some(mode) })
 }
 
 fn collect_install_sources(vm: &VM, obj: &Object, sources: &mut Vec<InstallSource>) -> Result<(), String> {
@@ -3153,7 +3177,7 @@ fn builtin_install_emptydir(vm: &mut VM, args: &[CallArg]) -> Result<Object, Str
         if let Object::String(path) = arg {
             vm.build_data.install_empty_dirs.push(EmptyDirData {
                 path: path.clone(),
-                install_mode: get_install_mode(args),
+                install_mode: get_install_mode(args, true)?,
                 install_tag: install_tag(args),
                 subproject: vm.subproject_name.clone(),
             });
