@@ -750,7 +750,7 @@ fn build_target_common(
     let build_rpath = VM::get_arg_str(args, "build_rpath", usize::MAX)
         .unwrap_or("")
         .to_string();
-    let (include_dirs, pkgconfig_include_dirs) =
+    let TargetIncludeDirs { include_dirs, pkgconfig_include_dirs, include_dir_system } =
         target_include_dirs(vm, VM::get_arg_value(args, "include_directories"))?;
     let include_dirs: Vec<String> = include_dirs
         .into_iter()
@@ -916,6 +916,7 @@ fn build_target_common(
         objects,
         dependencies,
         include_dirs,
+        include_dir_system,
         pkgconfig_include_dirs: pkgconfig_include_dirs.map(|dirs| {
             dirs.into_iter().map(|dir| normalize_subdir_path(&dir)).collect()
         }),
@@ -1067,16 +1068,23 @@ fn normalize_subdir_path(path: &str) -> String {
     parts.join("/")
 }
 
+struct TargetIncludeDirs {
+    include_dirs: Vec<String>,
+    pkgconfig_include_dirs: Option<Vec<String>>,
+    include_dir_system: Option<Vec<bool>>,
+}
+
 fn target_include_dirs(
     vm: &VM,
     value: Option<&Object>,
-) -> Result<(Vec<String>, Option<Vec<String>>), String> {
+) -> Result<TargetIncludeDirs, String> {
     let mut items = Vec::new();
     if let Some(value) = value {
         flatten_objects(value, &mut items);
     }
     let mut dirs = Vec::new();
     let mut pkgconfig_dirs: Option<Vec<String>> = None;
+    let mut system_dirs: Option<Vec<bool>> = None;
     for item in items {
         match item {
             Object::IncludeDirs(d) => {
@@ -1087,6 +1095,12 @@ fn target_include_dirs(
                 } else if let Some(paths) = &mut pkgconfig_dirs {
                     paths.extend(d.dirs.iter().cloned());
                 }
+                if d.is_system {
+                    system_dirs.get_or_insert_with(|| vec![false; dirs.len()]);
+                }
+                if let Some(flags) = &mut system_dirs {
+                    flags.resize(dirs.len() + d.dirs.len(), d.is_system);
+                }
                 dirs.extend(d.dirs.clone());
             }
             Object::String(s) => {
@@ -1094,6 +1108,7 @@ fn target_include_dirs(
                 if let Some(paths) = &mut pkgconfig_dirs {
                     paths.push(dir.clone());
                 }
+                if let Some(flags) = &mut system_dirs { flags.push(false); }
                 dirs.push(dir);
             }
             other => {
@@ -1104,7 +1119,11 @@ fn target_include_dirs(
             }
         }
     }
-    Ok((dirs, pkgconfig_dirs))
+    Ok(TargetIncludeDirs {
+        include_dirs: dirs,
+        pkgconfig_include_dirs: pkgconfig_dirs,
+        include_dir_system: system_dirs,
+    })
 }
 
 fn is_compilable_source(path: &str) -> bool {
@@ -1883,7 +1902,7 @@ fn builtin_declare_dependency(vm: &mut VM, args: &[CallArg]) -> Result<Object, S
     if let Some(value) = VM::get_arg_value(args, "link_whole") {
         flatten_objects(&value, &mut link_whole);
     }
-    let (include_dirs, pkgconfig_include_dirs) =
+    let TargetIncludeDirs { include_dirs, pkgconfig_include_dirs, include_dir_system } =
         target_include_dirs(vm, VM::get_arg_value(args, "include_directories"))?;
 
     let version = VM::get_arg_str(args, "version", usize::MAX)
@@ -1943,6 +1962,7 @@ fn builtin_declare_dependency(vm: &mut VM, args: &[CallArg]) -> Result<Object, S
         link_whole,
         sources,
         include_dirs,
+        include_dir_system,
         pkgconfig_include_dirs,
         dependencies,
         variables,

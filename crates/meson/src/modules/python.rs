@@ -168,6 +168,7 @@ fn python_extension_module(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Resu
         objects: Vec::new(),
         dependencies,
         include_dirs: Vec::new(),
+        include_dir_system: None,
         pkgconfig_include_dirs: None,
         link_with: Vec::new(),
         link_whole: Vec::new(),

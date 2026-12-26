@@ -787,6 +787,7 @@ fn library_dependency(name: &str, link_args: Vec<String>) -> Object {
         link_args,
         sources: Vec::new(),
         include_dirs: Vec::new(),
+        include_dir_system: None,
         pkgconfig_include_dirs: None,
         dependencies: Vec::new(),
         variables: std::collections::HashMap::new(),

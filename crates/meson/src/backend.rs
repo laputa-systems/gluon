@@ -423,8 +423,15 @@ impl NinjaBackend {
                     args.push(format!("-I{}/{}", self.build_to_source, target.subdir));
                 }
             }
-            for inc in &target.include_dirs {
-                args.extend(self.include_arguments(inc));
+            let supports_system_includes = matches!(file_lang.as_str(), "c" | "cpp" | "objc" | "objcpp")
+                && build_data.compiler_ids.get(&file_lang).is_some_and(|id| matches!(id.as_str(), "gcc" | "clang"));
+            let mut system_dirs = Vec::new();
+            for (index, inc) in target.include_dirs.iter().enumerate() {
+                if supports_system_includes && target.include_dir_system.as_ref().is_some_and(|flags| flags.get(index) == Some(&true)) {
+                    system_dirs.push(inc.as_str());
+                } else {
+                    args.extend(self.include_arguments(inc));
+                }
             }
             if target.implicit_include_directories {
                 for dir in &gen_include_dirs {
@@ -447,10 +454,28 @@ impl NinjaBackend {
             for dep in &target.dependencies {
                 if let Object::Dependency(d) = dep {
                     args.extend(d.compile_args.iter().cloned());
-                    for inc in &d.include_dirs {
-                        args.extend(self.include_arguments(inc));
+                    for (index, inc) in d.include_dirs.iter().enumerate() {
+                        if supports_system_includes && d.include_dir_system.as_ref().is_some_and(|flags| flags.get(index) == Some(&true)) {
+                            system_dirs.push(inc.as_str());
+                        } else {
+                            args.extend(self.include_arguments(inc));
+                        }
                     }
                 }
+            }
+            // GNU-like system directories are appended in reverse declaration
+            // order, including internal dependencies. Their source directory
+            // precedes the build directory. Repeated flags keep the last
+            // position within this sequence; ordinary paths stay independent.
+            let mut system_paths = Vec::new();
+            for inc in system_dirs.into_iter().rev() {
+                for path in self.include_paths(inc).into_iter().rev() {
+                    system_paths.retain(|previous| previous != &path);
+                    system_paths.push(path);
+                }
+            }
+            for path in system_paths {
+                args.extend(["-isystem".to_string(), path]);
             }
 
             match file_lang.as_str() {
@@ -1655,19 +1680,23 @@ impl NinjaBackend {
     }
 
     fn include_arguments(&self, include: &str) -> Vec<String> {
+        self.include_paths(include).into_iter().map(|path| format!("-I{path}")).collect()
+    }
+
+    fn include_paths(&self, include: &str) -> Vec<String> {
         if include.starts_with('/') {
-            return vec![format!("-I{}", self.build_relative(include))];
+            return vec![self.build_relative(include)];
         }
         let include = normalize_relative_path(include);
         if include.is_empty() {
-            return vec!["-I.".to_string(), format!("-I{}", self.build_to_source)];
+            return vec![".".to_string(), self.build_to_source.clone()];
         }
-        let mut args = Vec::new();
+        let mut paths = Vec::new();
         if Path::new(&self.build_root).join(&include).is_dir() {
-            args.push(format!("-I{}", include));
+            paths.push(include.clone());
         }
-        args.push(format!("-I{}/{}", self.build_to_source, include));
-        args
+        paths.push(format!("{}/{}", self.build_to_source, include));
+        paths
     }
 
     fn compiler_base_args(
