@@ -1231,9 +1231,7 @@ impl NinjaBackend {
 
     fn detect_target_language(&self, target: &BuildTarget) -> String {
         // Check source file extensions
-        let has_cpp = target.sources.iter().any(|s| {
-            s.ends_with(".cpp") || s.ends_with(".cc") || s.ends_with(".cxx") || s.ends_with(".C")
-        });
+        let has_cpp = target.sources.iter().any(|source| is_cpp_source(source));
         let has_rust = target.sources.iter().any(|s| s.ends_with(".rs"));
         let has_fortran = target
             .sources
@@ -1340,7 +1338,8 @@ impl NinjaBackend {
                 }
                 objects.extend(self.extracted_objects(build_data, &target.objects)?);
             }
-            objects.extend(target.sources.iter().filter_map(|source| self.target_object_path(target, source)));
+            let sources = item.sources.as_ref().unwrap_or(&target.sources);
+            objects.extend(sources.iter().filter_map(|source| self.target_object_path(target, source)));
         }
         Ok(objects)
     }
@@ -1872,32 +1871,37 @@ impl NinjaBackend {
         if own != "c" {
             return own.to_string();
         }
-        let links_cpp = self
-            .collect_link_targets(build_data, target)
-            .iter()
-            .any(|linked| self.detect_target_language(linked) == "cpp");
-        let extracts_cpp = target
-            .objects
-            .iter()
-            .filter_map(|item| Self::extracted_target(build_data, item))
-            .any(|producer| {
-                producer.sources.iter().any(|source| {
-                    // Only the immediate producer's own compiled sources contribute
-                    // languages. Recursive extraction can also supply nested objects,
-                    // which do not participate in this choice.
-                    !source.starts_with("<genout:")
-                        && built_object(source).is_none()
-                        && self.target_object_path(producer, source).is_some()
-                        && self.detect_file_language(self.object_source_name(source), "c") == "cpp"
+        // Objects taken from another target bring the language that they were compiled from.
+        let uses_cpp = |target: &BuildTarget| {
+            self.detect_target_language(target) == "cpp"
+                || target.objects.iter().any(|item| {
+                    let Some(producer) = Self::extracted_target(build_data, item) else {
+                        return false;
+                    };
+                    item.sources.as_ref().unwrap_or(&producer.sources).iter().any(|source| {
+                        // Only the immediate producer's own compiled sources contribute
+                        // languages. Recursive extraction can also supply nested objects,
+                        // which do not participate in this choice.
+                        !source.starts_with("<genout:")
+                            && built_object(source).is_none()
+                            && self.target_object_path(producer, source).is_some()
+                            && self.detect_file_language(self.object_source_name(source), "c") == "cpp"
+                    })
                 })
-            });
-        if links_cpp || extracts_cpp {
+        };
+        if uses_cpp(target) || self.collect_link_targets(build_data, target).into_iter().any(uses_cpp) {
             "cpp".to_string()
         } else {
             own.to_string()
         }
     }
 
+}
+
+/// `source` may be a generated one, `<genout:PATH>`.
+fn is_cpp_source(source: &str) -> bool {
+    let source = source.trim_end_matches('>');
+    [".cpp", ".cc", ".cxx", ".C"].iter().any(|suffix| source.ends_with(suffix))
 }
 
 /// The build-relative path of a built object that a target links as a source.

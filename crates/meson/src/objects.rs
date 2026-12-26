@@ -76,6 +76,8 @@ pub struct ExtractedObjects {
     pub target: BuildTargetRef,
     /// Whether to include objects supplied to or absorbed by the target.
     pub recursive: bool,
+    /// The sources whose objects these are, as the target lists them, or None for all.
+    pub sources: Option<Vec<String>>,
 }
 
 impl PartialEq for Object {

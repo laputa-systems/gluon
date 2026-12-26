@@ -1,0 +1,2 @@
+#include <string>
+extern "C" int made(int count) { return (int)(std::string(count, 'y') + "z").size() - 1; }

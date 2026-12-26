@@ -1127,7 +1127,7 @@ fn named_source(vm: &VM, name: &str) -> Result<String, String> {
     Err(format!("File {} does not exist.", target_output_path("", &vm.current_subdir, name).trim_start_matches('/')))
 }
 
-fn collect_sources(vm: &VM, obj: &Object, sources: &mut Vec<String>) -> Result<(), String> {
+pub(crate) fn collect_sources(vm: &VM, obj: &Object, sources: &mut Vec<String>) -> Result<(), String> {
     match obj {
         Object::String(s) => {
             named_source(vm, s)?;
@@ -4857,7 +4857,7 @@ fn builtin_add_project_dependencies(_vm: &mut VM, _args: &[CallArg]) -> Result<O
     Ok(Object::None)
 }
 
-fn flatten_objects(value: &Object, out: &mut Vec<Object>) {
+pub(crate) fn flatten_objects(value: &Object, out: &mut Vec<Object>) {
     match value {
         Object::Array(items) => {
             for item in items {

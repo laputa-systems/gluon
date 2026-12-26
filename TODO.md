@@ -11,16 +11,6 @@ Next: 68
 - **Fix with:** reference-parity
 - **Effort:** S
 
-### GLU-60 · P1 · A C program that takes C++ objects links with the C linker
-
-- **Area:** meson
-- **Where:** `crates/meson/src/backend.rs` (`link_language`, `extracted_objects`)
-- **Problem:** Meson picks the linker from the languages of a target's sources and of the objects it takes with `objects:`. gluon looks at the sources only, so the tests of libplacebo 6.338.2 do not link.
-- **Recommendation:** Count the languages of extracted objects when choosing the linker, as `process_compilers_late()` does.
-- **Acceptance:** libplacebo builds with `-Dtests=true`, and a differential fixture links a C program with the objects of a C++ library.
-- **Fix with:** reference-parity
-- **Effort:** S
-
 ### GLU-62 · P1 · add_languages() does not write the language's compile rule
 
 - **Area:** meson

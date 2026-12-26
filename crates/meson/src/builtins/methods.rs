@@ -1404,11 +1404,48 @@ fn target_found(_vm: &mut VM, _obj: &Object, _args: &[CallArg]) -> Result<Object
 }
 
 fn target_extract_objects(
-    _vm: &mut VM,
-    _obj: &Object,
-    _args: &[CallArg],
+    vm: &mut VM,
+    obj: &Object,
+    args: &[CallArg],
 ) -> Result<Object, String> {
-    Ok(Object::Array(Vec::new()))
+    let Object::BuildTarget(reference) = obj else {
+        return Err("Not a build target".to_string());
+    };
+    let output = reference.outputs.first();
+    let target = vm.build_data.targets.iter()
+        .find(|target| target.id == reference.id && output == Some(&target.output_name))
+        .ok_or_else(|| format!("Unknown extracted object target: {}", reference.id))?;
+    // A string names a file from the directory of the target, not of this call.
+    let absolute = |source: &str| target_output_path(&vm.source_root, &target.subdir, source);
+    let mut wanted = Vec::new();
+    for argument in VM::get_positional_args(args) {
+        crate::builtins::functions::flatten_objects(argument, &mut wanted);
+    }
+    let mut sources = Vec::new();
+    for object in &wanted {
+        let mut named = Vec::new();
+        match object {
+            Object::String(source) => named.push(source.clone()),
+            Object::File(_) | Object::CustomTarget(_) | Object::CustomTargetIndex(..) | Object::GeneratedList(_) => {
+                crate::builtins::functions::collect_sources(vm, object, &mut named)?;
+            }
+            other => {
+                return Err(format!(
+                    "Object extraction arguments must be strings, Files or targets (got {}).",
+                    other.type_name()
+                ))
+            }
+        }
+        for name in named {
+            let known = target.sources.iter().find(|source| **source == name || absolute(source) == absolute(&name));
+            sources.push(known.ok_or_else(|| format!("Tried to extract unknown source {name}."))?.clone());
+        }
+    }
+    Ok(Object::ExtractedObjects(ExtractedObjects {
+        target: reference.clone(),
+        recursive: false,
+        sources: Some(sources),
+    }))
 }
 
 fn target_extract_all_objects(
@@ -1422,6 +1459,7 @@ fn target_extract_all_objects(
     Ok(Object::ExtractedObjects(ExtractedObjects {
         target: target.clone(),
         recursive: VM::get_arg_bool(args, "recursive", false),
+        sources: None,
     }))
 }
 
