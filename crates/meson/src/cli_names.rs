@@ -1,4 +1,5 @@
 macro_rules! cli_long_all { () => { "--all" }; }
+macro_rules! cli_long_args_file { () => { "--args-file" }; }
 macro_rules! cli_long_benchmark { () => { "--benchmark" }; }
 macro_rules! cli_long_benchmarks { () => { "--benchmarks" }; }
 macro_rules! cli_long_builddir { () => { "--builddir" }; }
