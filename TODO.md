@@ -1,5 +1,5 @@
 Prefix: GLU
-Next: 54
+Next: 55
 
 ### GLU-44 · P2 · run registered tests through meson test
 
@@ -124,5 +124,14 @@ Next: 54
 - **Where:** crates/meson/src/cli.rs (`reconfigure`), crates/meson/src/builtins/functions.rs (project option loading)
 - **Problem:** Set up a project with `option('o', type: 'string', value: 'x')`, change the default to `'y'` and reconfigure, or build, which regenerates. Meson 1.12.1 stores option values and `get_option('o')` stays `x`. Gluon stores only the command line and evaluates the option files again, so it becomes `y`.
 - **Recommendation:** Store the resolved project option values and reuse one while its definition still accepts it, as `OptionStore.update_project_options` does.
+- **Fix with:** reference-parity
+- **Effort:** M
+
+### GLU-54 · P2 · edges do not wait for what a dyndep file written in the same build adds
+
+- **Area:** Ninja dyndep
+- **Where:** crates/ninja/src/build/runner.rs (`schedule`, `merge_dyndep`)
+- **Problem:** Generate `y` and the dyndep file `dd` in one build, where `dd` says that `a` reads `y`. Ninja 1.13.2 builds `dd`, `y`, then `a`. Gluon with `-j1` runs `a` before `y`, and a clean build fails because `y` is missing. After an edit that rewrites both, `a` keeps the old `y` until the next build. An output that `dd` adds has the same problem for readers that only name it in a depfile.
+- **Recommendation:** When a dyndep file is loaded, add its inputs and outputs to the scheduler's ordering and check the readers of its new outputs again, as `Plan::DyndepsLoaded` does.
 - **Fix with:** reference-parity
 - **Effort:** M

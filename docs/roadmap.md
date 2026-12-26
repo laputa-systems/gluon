@@ -37,3 +37,4 @@ The [defect ledger](../TODO.md) holds the details and acceptance criteria.
 - GLU-41: Run Muon as an independent Meson oracle.
 - GLU-44: Run registered tests through meson test.
 - GLU-52: Keep configured option values when a default changes.
+- GLU-54: Order edges by what a dyndep file written in the same build adds.
