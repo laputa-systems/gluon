@@ -607,72 +607,114 @@ fn concatenate_string_literals(input: &str) -> String {
     result
 }
 
-/// Find a library
+/// Find a library, preferring a shared library unless explicitly specified.
 pub fn find_library(compiler: &CompilerData, name: &str, dirs: &[String]) -> Option<Object> {
-    // With explicit search directories Meson looks for the library file
-    // itself and returns its path instead of a -l flag.
-    if !dirs.is_empty() {
-        let mut patterns = Vec::new();
+    find_library_with_mode(compiler, name, dirs, None)
+}
+
+pub(crate) fn find_library_with_mode(
+    compiler: &CompilerData, name: &str, dirs: &[String], static_only: Option<bool>,
+) -> Option<Object> {
+    // The compiler driver owns lookup of its runtime libraries. For ordinary
+    // libraries with no explicit search path, preserve the driver's usual
+    // shared-first lookup unless the caller requested a specific kind.
+    // These probes use C-family source and GCC-compatible driver flags.
+    // Retain the previous explicit-directory behavior for other compilers;
+    // do not reject their valid libraries based on an inapplicable C probe.
+    let can_probe = matches!(compiler.language.as_str(), "c" | "cpp" | "c++" | "objc" | "objcpp")
+        && matches!(compiler.id.as_str(), "gcc" | "clang");
+    let driver_library = can_probe && matches!(name, "c" | "m" | "dl" | "pthread" | "rt" | "execinfo");
+    let code = "int main(void) { return 0; }";
+    if driver_library || (dirs.is_empty() && static_only.is_none()) {
+        let link_args = vec![format!("-l{name}")];
+        if try_link_code_with_args(compiler, code, &[], &link_args) {
+            return Some(library_dependency(name, link_args));
+        }
+        if driver_library || !can_probe {
+            return None;
+        }
+    }
+
+    let mut patterns = Vec::new();
+    if static_only != Some(true) {
         if cfg!(target_os = "macos") {
             patterns.extend(["lib{}.dylib", "lib{}.so", "{}.dylib", "{}.so"]);
         } else {
             patterns.extend(["lib{}.so", "{}.so"]);
         }
+    }
+    if static_only != Some(false) {
         patterns.extend(["lib{}.a", "{}.a"]);
-        for dir in dirs {
-            for pattern in &patterns {
-                let path = std::path::Path::new(dir).join(pattern.replace("{}", name));
-                if path.is_file() {
-                    return Some(Object::Dependency(DependencyData {
-                        name: name.to_string(),
-                        found: true,
-                        version: String::new(),
-                        compile_args: Vec::new(),
-                        link_args: vec![path.to_string_lossy().to_string()],
-                        sources: Vec::new(),
-                        include_dirs: Vec::new(),
-                        dependencies: Vec::new(),
-                        variables: std::collections::HashMap::new(),
-                        version_reqs: Vec::new(),
-                        is_internal: false,
-                        kind: "library".to_string(),
-
-                            link_with: Vec::new(),
-                            link_whole: Vec::new(),
-                            config_tool: None,
-                        }));
-                }
+    }
+    let system_dirs = std::iter::once_with(|| {
+        if can_probe { compiler_library_dirs(compiler) } else { Vec::new() }
+    }).flatten();
+    for dir in dirs.iter().cloned().chain(system_dirs) {
+        for pattern in &patterns {
+            let path = std::path::Path::new(&dir).join(pattern.replace("{}", name));
+            if !path.is_file() {
+                continue;
+            }
+            let path = path.to_string_lossy().into_owned();
+            // A static-only request may intentionally select one part of a
+            // toolchain's interdependent archives. Otherwise test a shared
+            // link, which accepts underlinked ELF DSOs but rejects an invalid
+            // object format or incompatible architecture.
+            let link_args = vec![path];
+            let shared = if cfg!(target_os = "macos") { "-dynamiclib" } else { "-shared" };
+            let mut compile_args = vec!["-fPIC".to_string(), shared.to_string()];
+            if cfg!(target_os = "macos") {
+                compile_args.push("-Wl,-undefined,dynamic_lookup".to_string());
+            }
+            if !can_probe || static_only == Some(true) || try_link_code_with_args(compiler, code, &compile_args, &link_args) {
+                return Some(library_dependency(name, link_args));
             }
         }
-        return None;
     }
+    None
+}
 
-    // Try linking with -l<name>
-    let code = "int main(void) { return 0; }";
-    let link_args = vec![format!("-l{}", name)];
-
-    if try_link_code_with_args(compiler, code, &[], &link_args) {
-        Some(Object::Dependency(DependencyData {
-            name: name.to_string(),
-            found: true,
-            version: String::new(),
-            compile_args: Vec::new(),
-            link_args,
-            sources: Vec::new(),
-            include_dirs: Vec::new(),
-            dependencies: Vec::new(),
-            variables: std::collections::HashMap::new(),
-            version_reqs: Vec::new(),
-            is_internal: false,
-            kind: "library".to_string(),
-
-                link_with: Vec::new(),
-                link_whole: Vec::new(),
-                config_tool: None,
-            }))
-    } else {
-        None
+fn compiler_library_dirs(compiler: &CompilerData) -> Vec<String> {
+    let Ok(result) = compiler_command(compiler).arg("-print-search-dirs").output() else {
+        return Vec::new();
+    };
+    if !result.status.success() {
+        return Vec::new();
     }
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    let Some(paths) = stdout.lines().find_map(|line| line.strip_prefix("libraries:")) else {
+        return Vec::new();
+    };
+    let mut dirs = Vec::new();
+    for path in std::env::split_paths(paths.trim().trim_start_matches('=')) {
+        if let Ok(path) = path.canonicalize() && path.is_dir() {
+            let path = path.to_string_lossy().into_owned();
+            if !dirs.contains(&path) {
+                dirs.push(path);
+            }
+        }
+    }
+    dirs
+}
+
+fn library_dependency(name: &str, link_args: Vec<String>) -> Object {
+    Object::Dependency(DependencyData {
+        name: name.to_string(),
+        found: true,
+        version: String::new(),
+        compile_args: Vec::new(),
+        link_args,
+        sources: Vec::new(),
+        include_dirs: Vec::new(),
+        dependencies: Vec::new(),
+        variables: std::collections::HashMap::new(),
+        version_reqs: Vec::new(),
+        is_internal: false,
+        kind: "library".to_string(),
+        link_with: Vec::new(),
+        link_whole: Vec::new(),
+        config_tool: None,
+    })
 }
 
 /// Check if a function attribute is supported
