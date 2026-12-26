@@ -6,7 +6,7 @@
 
 use crate::cli::Options;
 use crate::graph::State;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 /// Pick which targets to build:
 ///   1. explicit CLI targets, if any
@@ -45,20 +45,18 @@ pub fn resolve_targets(state: &State, opts: &Options) -> Vec<String> {
 /// edge indices; phony edges are kept (the runner skips dispatch for
 /// them) so accounting and dependency wiring stay consistent.
 pub fn build_plan(state: &State, targets: &[String]) -> Result<Vec<usize>, String> {
-    build_plan_with_producers(state, targets, &state.producers, |_| Ok(Vec::new()))
+    build_plan_with_recorded(state, targets, |_| Ok(Vec::new()))
 }
 
 /// `recorded` names the outputs of other edges that an edge's depfile reported.
 /// It is asked once for each edge, before that edge joins the order.
-pub(super) fn build_plan_with_producers<'a>(
+pub(super) fn build_plan_with_recorded<'a>(
     state: &'a State,
     targets: &'a [String],
-    producers: &'a HashMap<String, usize>,
     recorded: impl FnMut(usize) -> Result<Vec<&'a str>, String>,
 ) -> Result<Vec<usize>, String> {
     let mut planner = Planner {
         state,
-        producers,
         recorded,
         order: Vec::new(),
         visits: vec![Visit::Pending; state.edges.len()],
@@ -90,7 +88,6 @@ enum Visit {
 
 struct Planner<'a, R> {
     state: &'a State,
-    producers: &'a HashMap<String, usize>,
     recorded: R,
     order: Vec<usize>,
     visits: Vec<Visit>,
@@ -100,7 +97,7 @@ struct Planner<'a, R> {
 
 impl<'a, R: FnMut(usize) -> Result<Vec<&'a str>, String>> Planner<'a, R> {
     fn visit(&mut self, target: &'a str) -> Result<(), String> {
-        let Some(&idx) = self.producers.get(target) else {
+        let Some(&idx) = self.state.producers.get(target) else {
             return Ok(()); // source file
         };
         match self.visits[idx] {

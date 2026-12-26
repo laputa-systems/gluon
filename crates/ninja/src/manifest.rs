@@ -237,7 +237,7 @@ fn count_build_stmts(src: &str) -> usize {
     n
 }
 
-struct Parser<'a> {
+pub(crate) struct Parser<'a> {
     text: &'a str,
     bytes: &'a [u8],
     pos: usize,
@@ -245,7 +245,7 @@ struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
-    fn new(s: &'a str) -> Self {
+    pub(crate) fn new(s: &'a str) -> Self {
         Self {
             text: s,
             bytes: s.as_bytes(),
@@ -254,7 +254,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn eof(&self) -> bool {
+    pub(crate) fn eof(&self) -> bool {
         self.pos >= self.bytes.len()
     }
 
@@ -264,6 +264,16 @@ impl<'a> Parser<'a> {
 
     fn peek_at(&self, off: usize) -> Option<char> {
         self.bytes.get(self.pos + off).map(|&b| b as char)
+    }
+
+    /// Consumes `expected` if it comes next, after any spaces.
+    pub(crate) fn accept(&mut self, expected: char) -> bool {
+        self.skip_spaces();
+        let found = self.peek() == Some(expected);
+        if found {
+            self.bump();
+        }
+        found
     }
 
     fn bump(&mut self) -> Option<char> {
@@ -289,7 +299,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn skip_line(&mut self) {
+    pub(crate) fn skip_line(&mut self) {
         while let Some(c) = self.peek() {
             self.bump();
             if c == '\n' {
@@ -298,7 +308,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn skip_blank_and_comments(&mut self) {
+    pub(crate) fn skip_blank_and_comments(&mut self) {
         loop {
             self.skip_spaces();
             match self.peek() {
@@ -313,7 +323,7 @@ impl<'a> Parser<'a> {
 
     /// Reads the next bareword (identifier-ish). Stops at whitespace, `=`,
     /// `:`, `|`, or newline.
-    fn word(&mut self) -> String {
+    pub(crate) fn word(&mut self) -> String {
         self.skip_spaces();
         let start = self.pos;
         while let Some(c) = self.peek() {
@@ -332,7 +342,7 @@ impl<'a> Parser<'a> {
     /// the terminating newline. Handles `$\n` line continuations. Trailing
     /// whitespace is part of the value (upstream ninja concatenates a
     /// trailing space into expansions; CMake's launcher idiom relies on it).
-    fn read_value(&mut self) -> String {
+    pub(crate) fn read_value(&mut self) -> String {
         self.skip_spaces();
         let mut out = String::new();
         let mut start = self.pos;
@@ -356,7 +366,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn expect_newline(&mut self) -> Result<(), String> {
+    pub(crate) fn expect_newline(&mut self) -> Result<(), String> {
         self.skip_spaces();
         match self.peek() {
             Some('\n') => {
@@ -370,7 +380,7 @@ impl<'a> Parser<'a> {
 
     /// Returns true if the current line begins with a leading space/tab,
     /// indicating an indented continuation of the previous block.
-    fn peek_indent(&self) -> bool {
+    pub(crate) fn peek_indent(&self) -> bool {
         matches!(self.bytes.get(self.pos), Some(b' ' | b'\t'))
     }
 
@@ -487,7 +497,7 @@ impl<'a> Parser<'a> {
 
     /// Reads the next path-ish token on a build line, leaving `$` escapes for
     /// [`expand`]. Returns None when it hits `:`, `|`, `||`, or end of line.
-    fn next_path(&mut self) -> Result<Option<String>, String> {
+    pub(crate) fn next_path(&mut self) -> Result<Option<String>, String> {
         self.skip_spaces();
         match self.peek() {
             None | Some('\n' | ':' | '|') => return Ok(None),

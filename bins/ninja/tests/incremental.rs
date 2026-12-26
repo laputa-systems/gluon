@@ -617,3 +617,153 @@ default output
     assert!(!dir.join(".ninja_log").exists());
     fs::remove_dir_all(dir).unwrap();
 }
+
+fn ran(output: &Output) -> Vec<String> {
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| Some(line.strip_prefix('[')?.split_once("] ")?.1.to_string()))
+        .collect()
+}
+
+#[test]
+fn a_target_with_a_dyndep_file_may_make_another_dyndep_file() {
+    let dir = scratch("dyndep-chain");
+    fs::write(
+        dir.join("build.ninja"),
+        r"rule copy
+  command = cp $in $out
+build tool.dd: copy tool.dd.in
+build tool: copy source || tool.dd
+  dyndep = tool.dd
+build scan: copy tool
+build output.dd: copy output.dd.in | scan
+build output: copy source || output.dd
+  dyndep = output.dd
+",
+    )
+    .unwrap();
+    fs::write(dir.join("source"), "source\n").unwrap();
+    fs::write(dir.join("tool.dd.in"), "ninja_dyndep_version = 1\nbuild tool: dyndep\n").unwrap();
+    fs::write(dir.join("output.dd.in"), "ninja_dyndep_version = 1\nbuild output: dyndep\n").unwrap();
+
+    let result = run(&dir, &[]);
+    assert_eq!(ran(&result).len(), 5, "{result:?}");
+    assert_eq!(fs::read_to_string(dir.join("output")).unwrap(), "source\n");
+    assert_eq!(ran(&run(&dir, &[])), Vec::<String>::new());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn inputs_from_a_dyndep_file_are_built_first() {
+    for made in [false, true] {
+        let dir = scratch(if made { "dyndep-order-made" } else { "dyndep-order-given" });
+        let (rule, dd) = if made { ("build deps.dd: copy given.dd\n", "deps.dd") } else { ("", "given.dd") };
+        fs::write(
+            dir.join("build.ninja"),
+            format!(
+                r"rule copy
+  command = cp $in $out
+rule slow
+  command = sleep 0.1 && cp $in $out
+rule read
+  command = cat 'mod dir/found' source > $out
+{rule}build output: read source || {dd}
+  dyndep = {dd}
+build mod$ dir/found: slow module
+build reader: copy output
+default reader
+"
+            ),
+        )
+        .unwrap();
+        fs::write(dir.join("given.dd"), "ninja_dyndep_version = 1\nbuild output: dyndep | mod$ dir/found\n").unwrap();
+        fs::write(dir.join("source"), "source\n").unwrap();
+        fs::write(dir.join("module"), "one\n").unwrap();
+        for jobs in ["-j1", "-j4"] {
+            for module in ["two\n", "three\n"] {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                fs::write(dir.join("module"), module).unwrap();
+                build(&dir, &[jobs]);
+                assert_eq!(fs::read_to_string(dir.join("reader")).unwrap(), format!("{module}source\n"));
+                assert_eq!(ran(&run(&dir, &[])), Vec::<String>::new());
+            }
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn an_output_from_a_new_dyndep_file_rebuilds_a_reader_that_was_current() {
+    let dir = scratch("dyndep-output-reader");
+    fs::write(
+        dir.join("build.ninja"),
+        r"rule copy
+  command = cp $in $out
+rule compile
+  command = cp source object && cp source module
+rule read
+  command = cat module > $out && echo '$out: module' > $out.d
+  depfile = $out.d
+build deps.dd: copy given.dd
+build object: compile source || deps.dd
+  dyndep = deps.dd
+build reader: read || deps.dd
+",
+    )
+    .unwrap();
+    fs::write(dir.join("given.dd"), "ninja_dyndep_version = 1\nbuild object | module: dyndep\n").unwrap();
+    fs::write(dir.join("source"), "one\n").unwrap();
+    build(&dir, &["object"]);
+    build(&dir, &[]);
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(dir.join("source"), "two\n").unwrap();
+    build(&dir, &["-j1"]);
+    assert_eq!(fs::read_to_string(dir.join("reader")).unwrap(), "two\n");
+    assert_eq!(ran(&run(&dir, &[])), Vec::<String>::new());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_dyndep_file_must_mention_each_edge_bound_to_it() {
+    let dir = scratch("dyndep-not-mentioned");
+    fs::write(
+        dir.join("build.ninja"),
+        "rule touch\n  command = touch $out\nbuild a: touch || deps.dd\n  dyndep = deps.dd\nbuild b: touch || deps.dd\n  dyndep = deps.dd\n",
+    )
+    .unwrap();
+    fs::write(dir.join("deps.dd"), "ninja_dyndep_version = 1\nbuild a: dyndep\n").unwrap();
+    let result = run(&dir, &[]);
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    let message = format!("{}{}", String::from_utf8_lossy(&result.stdout), String::from_utf8_lossy(&result.stderr));
+    assert!(message.contains("'b' not mentioned in its dyndep file 'deps.dd'"), "{message}");
+    assert!(!dir.join("a").exists());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_depfile_may_name_an_output_that_a_dyndep_file_adds() {
+    let dir = scratch("dyndep-depfile-output");
+    fs::write(
+        dir.join("build.ninja"),
+        r"rule copy
+  command = cp $in $out
+rule compile
+  command = touch object module && echo 'object module: source header' > object.d
+  depfile = object.d
+build deps.dd: copy given.dd
+build object: compile source || deps.dd
+  dyndep = deps.dd
+",
+    )
+    .unwrap();
+    fs::write(dir.join("given.dd"), "ninja_dyndep_version = 1\nbuild object | module: dyndep\n").unwrap();
+    fs::write(dir.join("source"), "source\n").unwrap();
+    fs::write(dir.join("header"), "header\n").unwrap();
+    assert_eq!(ran(&run(&dir, &[])).len(), 2);
+    assert_eq!(ran(&run(&dir, &[])), Vec::<String>::new());
+    std::thread::sleep(Duration::from_millis(20));
+    fs::write(dir.join("header"), "edited\n").unwrap();
+    assert_eq!(ran(&run(&dir, &[])).len(), 1);
+    fs::remove_dir_all(dir).unwrap();
+}

@@ -93,7 +93,7 @@ impl Command {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct State {
     pub bindings: HashMap<String, String>,
     pub rules: HashMap<String, Rule>,
@@ -121,7 +121,7 @@ impl State {
 
 /// The variables a `subninja` file set itself. It reads the rest from the
 /// file that named it.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Subninja {
     pub parent: Option<usize>,
     pub bindings: HashMap<String, String>,
