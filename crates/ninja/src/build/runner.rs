@@ -262,9 +262,11 @@ fn producer_is_ready(
         }
         if edge.is_phony() {
             let mtime = newest_input_mtime(&edge, &phony_mtimes);
+            let file_alias = is_zero_input_phony(&edge);
+            let missing = file_alias && phony_output_missing(&edge);
             for output in edge.outputs.iter().chain(&edge.implicit_outputs) {
-                phony_mtimes.insert(output.clone(), mtime);
-                if edge.inputs.is_empty() && edge.implicit_inputs.is_empty() {
+                phony_mtimes.insert(output.clone(), if file_alias { mtime_of(output) } else { mtime });
+                if missing || (!file_alias && edge.inputs.is_empty() && edge.implicit_inputs.is_empty()) {
                     dirty.insert(output.clone(), true);
                 }
             }
@@ -443,8 +445,8 @@ fn schedule(
     }
 
     // Initial node dirtiness — kept deliberately minimal:
-    //   - phony outputs whose edge has no inputs ('.FORCE'-style nodes)
-    //     are always dirty;
+    //   - phony edges with no inputs are dirty only when an output is
+    //     missing ('.FORCE'-style nodes); existing outputs alias real files;
     //   - everything else starts clean and the dispatch-time
     //      check (combined with each completed edge's
     //     dirty-output update) decides whether downstream work fires.
@@ -452,7 +454,9 @@ fn schedule(
     let mut phony_mtimes = HashMap::new();
     for &edge_idx in plan.iter() {
         let edge = &edges[edge_idx];
-        if edge.is_phony() && edge.inputs.is_empty() && edge.implicit_inputs.is_empty() {
+        if edge.is_phony() && edge.inputs.is_empty() && edge.implicit_inputs.is_empty()
+            && (!is_zero_input_phony(edge) || phony_output_missing(edge))
+        {
             for o in edge.outputs.iter().chain(&edge.implicit_outputs) {
                 dirty.insert(o.clone(), true);
             }
@@ -610,7 +614,8 @@ fn schedule(
                         .chain(&edge.implicit_inputs)
                         .any(|input| dirty.get(input) == Some(&true));
                     for output in edge.outputs.iter().chain(&edge.implicit_outputs) {
-                        phony_mtimes.insert(output.clone(), newest_input);
+                        let mtime = if is_zero_input_phony(&edge) { mtime_of(output) } else { newest_input };
+                        phony_mtimes.insert(output.clone(), mtime);
                         if input_dirty {
                             dirty.insert(output.clone(), true);
                         }
@@ -985,6 +990,17 @@ fn edge_needs_run(
         }
     }
     false
+}
+
+// A zero-input phony may name a real file (Meson uses this for optional
+// regeneration inputs). If any output is missing the edge acts as a force
+// dependency, otherwise each output retains its own observed timestamp.
+fn is_zero_input_phony(edge: &Edge) -> bool {
+    edge.is_phony() && edge.inputs.is_empty() && edge.implicit_inputs.is_empty() && edge.order_only_inputs.is_empty()
+}
+
+fn phony_output_missing(edge: &Edge) -> bool {
+    edge.outputs.iter().chain(&edge.implicit_outputs).any(|output| mtime_of(output).is_none())
 }
 
 fn newest_input_mtime(

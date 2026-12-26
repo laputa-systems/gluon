@@ -151,6 +151,8 @@ pub struct ProjectInfo {
 
 #[derive(Debug, Clone, Default)]
 pub struct BuildData {
+    /// Successfully read build and option definition files, in discovery order.
+    pub definition_files: Vec<String>,
     pub targets: Vec<BuildTarget>,
     pub custom_targets: Vec<CustomTarget>,
     pub preprocess_targets: Vec<PreprocessTarget>,
@@ -184,6 +186,14 @@ pub struct BuildData {
     pub global_link_args: HashMap<String, Vec<String>>,
     pub options: HashMap<String, Object>,
     pub pkgconfig_metadata: HashMap<String, (String, String)>,
+}
+
+impl BuildData {
+    pub(crate) fn record_definition_file(&mut self, path: String) {
+        if !self.definition_files.contains(&path) {
+            self.definition_files.push(path);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]

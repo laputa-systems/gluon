@@ -425,7 +425,7 @@ fn builtin_project(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
     }
 
     // Load project options FIRST. They set defaults without overriding CLI values.
-    let defs = load_project_options(&vm.source_root)?;
+    let defs = load_project_options(vm)?;
     for def in &defs {
         vm.options.entry(def.name.clone()).or_insert_with(|| def.default_value.clone());
     }
@@ -3299,6 +3299,7 @@ fn builtin_subdir(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
     let subdir_build = format!("{}/{}/meson.build", vm.source_root, new_subdir);
     let source = std::fs::read_to_string(&subdir_build)
         .map_err(|e| format!("Cannot read {}: {}", subdir_build, e))?;
+    vm.build_data.record_definition_file(subdir_build.clone());
 
     vm.current_subdir = new_subdir;
 
@@ -3339,6 +3340,7 @@ fn wrap_mode_option(vm: &VM) -> String {
 fn run_subproject_file(vm: &mut VM, build_file: &str) -> Result<(), String> {
     let source = std::fs::read_to_string(build_file)
         .map_err(|e| format!("Cannot read {}: {}", build_file, e))?;
+    vm.build_data.record_definition_file(build_file.to_string());
     let mut lexer = crate::lexer::Lexer::new(&source);
     let tokens = lexer.tokenize()?;
     let mut parser = crate::parser::Parser::new(tokens);
@@ -3348,10 +3350,11 @@ fn run_subproject_file(vm: &mut VM, build_file: &str) -> Result<(), String> {
     vm.execute(&compiler_obj.chunk).map(|_| ())
 }
 
-fn load_project_options(source_root: &str) -> Result<Vec<crate::options::OptionDef>, String> {
-    let Some(path) = crate::options::option_file_path(source_root)? else {
+fn load_project_options(vm: &mut VM) -> Result<Vec<crate::options::OptionDef>, String> {
+    let Some(path) = crate::options::option_file_path(&vm.source_root)? else {
         return Ok(Vec::new());
     };
+    vm.build_data.record_definition_file(path.clone());
     crate::options::parse_option_file(&path)
 }
 
@@ -3602,7 +3605,7 @@ fn builtin_subproject(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
     }
 
     // Load subproject options
-    let defs = load_project_options(&vm.source_root);
+    let defs = load_project_options(vm);
     if let Ok(defs) = &defs {
         for def in defs {
             if def.yield_to_parent {

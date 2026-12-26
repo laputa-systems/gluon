@@ -10,7 +10,7 @@
 //!
 //! Rules we handle, scoped to what real-world C/C++ toolchains emit:
 //!   - line continuations via `\` at end of line
-//!   - `\<space>` escapes a literal space inside a path
+//!   - `\<space>` / `\#` escape literal space and hash inside a path
 //!   - `$$` collapses to a literal `$` (rare, but make-syntax legal)
 //!   - comments starting with `#`
 //!
@@ -63,7 +63,12 @@ fn unfold(src: &str) -> String {
 }
 
 fn strip_comment(line: &str) -> &str {
-    line.split_once('#').map(|(a, _)| a).unwrap_or(line)
+    // GCC escapes a hash with one backslash; all earlier backslashes
+    // in the filename remain literal, even if their count is odd.
+    line.match_indices('#')
+        .find(|&(i, _)| i == 0 || line.as_bytes()[i - 1] != b'\\')
+        .map(|(i, _)| &line[..i])
+        .unwrap_or(line)
 }
 
 /// Find the rule-separating colon, skipping ones that are part of a
@@ -89,7 +94,7 @@ fn find_colon(line: &str) -> Option<usize> {
     None
 }
 
-/// Split a side of the rule into path tokens, honoring `\ ` and `$$`
+/// Split a side of the rule into path tokens, honoring `\ `, `\#`, and `$$`
 /// escapes that real depfile producers emit.
 fn tokenize(side: &str) -> Vec<String> {
     let mut tokens: Vec<String> = Vec::new();
@@ -105,8 +110,8 @@ fn tokenize(side: &str) -> Vec<String> {
                 }
                 i += 1;
             }
-            b'\\' if i + 1 < bytes.len() && (bytes[i + 1] == b' ' || bytes[i + 1] == b'\t') => {
-                cur.push(if bytes[i + 1] == b' ' { ' ' } else { '\t' });
+            b'\\' if i + 1 < bytes.len() && matches!(bytes[i + 1], b' ' | b'\t' | b'#') => {
+                cur.push(char::from(bytes[i + 1]));
                 i += 2;
             }
             b'$' if i + 1 < bytes.len() && bytes[i + 1] == b'$' => {
@@ -137,6 +142,15 @@ mod tests {
     fn non_ascii_paths() {
         let d = parse("dé/a.o: é\\ b.c \\\n  hé.h $x\n");
         assert_eq!(d.targets["dé/a.o"], vec!["é b.c", "hé.h", "$x"]);
+    }
+
+    #[test]
+    fn escaped_hash_paths_and_comments() {
+        let d = parse(r"dé\#a.o: café.h name\#part.h back\\#slash.h dollar$$name.h # ordinary comment");
+        assert_eq!(
+            d.targets["dé#a.o"],
+            vec!["café.h", "name#part.h", "back\\#slash.h", "dollar$name.h"]
+        );
     }
 
     #[test]
