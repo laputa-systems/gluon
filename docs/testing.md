@@ -37,6 +37,18 @@ wayland-client, wayland-protocols and the Wayland scanner. The Alpine
 Check `.work/tmp/diff/results.log` for skips before recording full
 coverage.
 
+A Meson fixture with a `test-commands` file also runs its tests. Each line is
+`EXIT TOOL ARGS...`, where `meson` stands for `meson test -C BUILD` and `ninja`
+for `ninja -C BUILD`. Both sides must exit with that status and must agree on
+which tests ran, their results, exit statuses, commands and output, which the
+harness reads from `testlog.json`. For `--list` it compares what was printed.
+Files in the fixture's `test-edit` directory replace the sources after the
+build, so that the first command sees a stale binary.
+
+Pass fixture names, such as `meson/test-results`, to `run.sh` to run only those.
+On Debian and its derivatives the reference picks a multiarch `libdir`, so the
+install fixtures differ there; use another system for a full run.
+
 The macOS CI job builds both release binaries and runs
 `bash tests/differential/run-macos.sh`. The script verifies the pinned
 Meson wheel and upstream Ninja archive before using them. It accepts a

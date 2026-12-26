@@ -19,6 +19,7 @@ pub mod internal;
 pub mod interpreter;
 pub mod lexer;
 pub mod modules;
+pub mod mtest;
 pub mod objects;
 pub mod options;
 pub mod parser;

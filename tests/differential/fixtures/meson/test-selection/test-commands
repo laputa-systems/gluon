@@ -1,0 +1,27 @@
+1 meson
+0 meson --list
+0 meson --list --suite fast
+0 meson --list --suite=other
+0 meson --list --suite :net
+0 meson --list --suite other:fast --suite net
+0 meson --list --no-suite fast
+0 meson --list --suite fast --no-suite other
+0 meson --list fast
+0 meson --list other:
+0 meson --list :shared
+0 meson --list [fn]*t sh?red
+0 meson --list --exclude shared
+0 meson --list --exclude other:shared --exclude fast
+0 meson --list --slice 2/3
+1 meson --list --slice 2/30
+2 meson --list --slice 4/3
+0 meson --suite fast
+0 meson other:shared plain
+0 meson --no-suite broken
+1 meson typo
+1 meson plain typo
+1 meson --suite net plain
+0 meson --suite typo
+1 meson --list --suite typo
+1 meson --list --benchmark
+0 meson --benchmark

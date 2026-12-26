@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::process::Command;
 
+use crate::mtest::plan::{EnvChanges, Protocol, TestSetup};
 use crate::objects::*;
 use crate::vm::*;
 
@@ -3208,63 +3209,245 @@ fn builtin_test_or_bench(
     args: &[CallArg],
     is_benchmark: bool,
 ) -> Result<Object, String> {
-    let positional = VM::get_positional_args(args);
-    let name = positional
-        .first()
-        .and_then(|v| {
-            if let Object::String(s) = v {
-                Some(s.clone())
-            } else {
-                None
-            }
-        })
-        .ok_or("test/benchmark requires a name")?;
-    let exe = positional
-        .get(1)
-        .cloned()
-        .ok_or("test/benchmark requires an executable")?
-        .clone();
-
-    let test_args = VM::get_arg_string_array(args, "args");
-    let should_fail = VM::get_arg_bool(args, "should_fail", false);
-    let timeout = VM::get_arg_int(args, "timeout", if is_benchmark { 0 } else { 30 });
-    let workdir = VM::get_arg_str(args, "workdir", usize::MAX).map(String::from);
-    let protocol = VM::get_arg_str(args, "protocol", usize::MAX)
-        .unwrap_or("exitcode")
-        .to_string();
-    let priority = VM::get_arg_int(args, "priority", 0);
-    let suite = VM::get_arg_string_array(args, "suite");
-    let is_parallel = VM::get_arg_bool(args, "is_parallel", true);
-    let verbose = VM::get_arg_bool(args, "verbose", false);
-
-    let env = if let Some(Object::Environment(e)) = VM::get_arg_value(args, "env") {
-        e.to_map()
-    } else {
-        HashMap::new()
-    };
-
-    let test = TestDef {
-        name,
-        exe,
-        args: test_args,
-        env,
-        should_fail,
-        timeout,
-        workdir,
-        protocol,
-        priority,
-        suite,
-        depends: Vec::new(),
-        is_parallel,
-        verbose,
-    };
-
+    if args.iter().any(|arg| is_disabled(&arg.value)) {
+        return Ok(Object::Disabler);
+    }
+    let protocol = VM::get_arg_str(args, "protocol", usize::MAX).unwrap_or("exitcode");
+    let test = test_definition(vm, args, protocol, !is_benchmark)?;
     if is_benchmark {
         vm.build_data.benchmarks.push(test);
     } else {
         vm.build_data.tests.push(test);
     }
     Ok(Object::None)
+}
+
+fn is_disabled(value: &Object) -> bool {
+    match value {
+        Object::Disabler => true,
+        Object::Array(items) => items.iter().any(is_disabled),
+        _ => false,
+    }
+}
+
+/// Reads the arguments that `test()`, `benchmark()` and `rust.test()` share.
+pub(crate) fn test_definition(
+    vm: &VM,
+    args: &[CallArg],
+    protocol: &str,
+    parallel: bool,
+) -> Result<TestDef, String> {
+    let positional = VM::get_positional_args(args);
+    let (name, exe) = match positional[..] {
+        [Object::String(name), exe] => (name.replace(':', "_"), exe),
+        _ => return Err("test/benchmark requires a name and an executable".to_string()),
+    };
+    let workdir = VM::get_arg_str(args, "workdir", usize::MAX).map(String::from);
+    if workdir.as_ref().is_some_and(|dir| !dir.starts_with('/')) {
+        return Err("test keyword argument 'workdir' must be an absolute path".to_string());
+    }
+
+    let mut depends = Vec::new();
+    let command = match exe {
+        Object::ExternalProgram(program) if !program.found => {
+            return Err("Tried to use not-found external program as test exe".to_string());
+        }
+        Object::ExternalProgram(program) => program_command(&program.path),
+        Object::File(file) => program_command(&resolved_file_path(vm, file)),
+        Object::BuildTarget(_) | Object::CustomTarget(_) | Object::CustomTargetIndex(..) => {
+            depends.push(exe.clone());
+            target_outputs(exe).into_iter().take(1).map(|output| format!("{}/{output}", vm.top_build_root)).collect()
+        }
+        other => return Err(format!("test/benchmark can't run a value of type {}", other.type_name())),
+    };
+    if command.is_empty() {
+        return Err(format!("the program of test '{name}' has no output"));
+    }
+    let mut for_host = matches!(exe, Object::File(_)) || is_host_program(vm, exe);
+    let mut test_args = Vec::new();
+    if let Some(value) = VM::get_arg_value(args, "args") {
+        for_host |= is_host_program(vm, value);
+        push_test_arg(vm, value, workdir.as_deref(), &mut test_args, &mut depends)?;
+    }
+    if let Some(value) = VM::get_arg_value(args, "depends") {
+        push_test_depends(value, &mut depends)?;
+    }
+
+    let expected_fail = match (VM::get_arg_value(args, "should_fail"), VM::get_arg_value(args, "expected_fail")) {
+        (Some(_), Some(_)) => return Err("Tried to use both 'should_fail' and 'expected_fail'".to_string()),
+        (Some(Object::Bool(fail)), None) | (None, Some(Object::Bool(fail))) => *fail,
+        _ => false,
+    };
+    let project = test_project(vm);
+    let project_suite = project.replace([' ', ':'], "_");
+    let mut suite: Vec<String> = VM::get_arg_string_array(args, "suite")
+        .iter()
+        .map(|suite| if suite.is_empty() { project_suite.clone() } else { format!("{project_suite}:{suite}") })
+        .collect();
+    if suite.is_empty() {
+        suite.push(project_suite);
+    }
+    Ok(TestDef {
+        name,
+        project,
+        exe: exe.clone(),
+        for_host,
+        command,
+        args: test_args,
+        env: VM::get_arg_value(args, "env").map_or(Ok(Vec::new()), |env| env_changes(env, "set", ":"))?,
+        expected_fail,
+        expected_exitcode: match VM::get_arg_value(args, "expected_exitcode") {
+            Some(Object::Int(code)) => Some(*code),
+            _ => None,
+        },
+        timeout: VM::get_arg_int(args, "timeout", 30),
+        workdir,
+        protocol: Protocol::from_name(protocol).ok_or_else(|| format!("unknown test protocol '{protocol}'"))?,
+        priority: VM::get_arg_int(args, "priority", 0),
+        suite,
+        depends,
+        is_parallel: parallel && VM::get_arg_bool(args, "is_parallel", true),
+        verbose: VM::get_arg_bool(args, "verbose", false),
+    })
+}
+
+/// Whether a value is or holds a program that isn't for the build machine.
+fn is_host_program(vm: &VM, value: &Object) -> bool {
+    match value {
+        Object::Array(items) => items.iter().any(|item| is_host_program(vm, item)),
+        Object::BuildTarget(target) => {
+            vm.build_data.targets.iter().any(|full| full.id == target.id && !full.native)
+        }
+        Object::ExternalProgram(_) => true,
+        _ => false,
+    }
+}
+
+/// What tests and test setups call the current project.
+fn test_project(vm: &VM) -> String {
+    if vm.is_subproject {
+        vm.subproject_name.clone()
+    } else {
+        vm.project.as_ref().map(|project| project.name.clone()).unwrap_or_default()
+    }
+}
+
+/// The outputs of a target, relative to the build directory.
+pub(crate) fn target_outputs(target: &Object) -> Vec<String> {
+    let (subdir, outputs) = match target {
+        Object::BuildTarget(target) => (&target.subdir, &target.outputs[..]),
+        Object::CustomTarget(target) => (&target.subdir, &target.outputs[..]),
+        Object::CustomTargetIndex(target, index) => {
+            (&target.subdir, target.outputs.get(*index).map(std::slice::from_ref).unwrap_or_default())
+        }
+        _ => return Vec::new(),
+    };
+    outputs
+        .iter()
+        .map(|output| if subdir.is_empty() { output.clone() } else { format!("{subdir}/{output}") })
+        .collect()
+}
+
+/// A script that isn't executable runs through the interpreter it names.
+fn program_command(path: &str) -> Vec<String> {
+    if crate::tool_path::find(path.as_ref(), None).is_some() {
+        return vec![path.to_string()];
+    }
+    let (interpreter, args) = resolve_script_interp(path.to_string(), Vec::new());
+    std::iter::once(interpreter).chain(args).collect()
+}
+
+fn push_test_arg(
+    vm: &VM,
+    value: &Object,
+    workdir: Option<&str>,
+    test_args: &mut Vec<String>,
+    depends: &mut Vec<Object>,
+) -> Result<(), String> {
+    match value {
+        Object::Array(items) => {
+            for item in items {
+                push_test_arg(vm, item, workdir, test_args, depends)?;
+            }
+        }
+        Object::String(arg) => test_args.push(arg.clone()),
+        Object::File(file) => {
+            let path = resolved_file_path(vm, file);
+            let in_source = path.strip_prefix(&format!("{}/", vm.top_source_root)).filter(|_| !file.is_built);
+            test_args.push(match in_source {
+                Some(relative) => {
+                    let to_source = crate::backend::relative_directory(&vm.top_build_root, &vm.top_source_root);
+                    format!("{}/{to_source}/{relative}", vm.top_build_root)
+                }
+                None => path,
+            });
+        }
+        Object::ExternalProgram(program) => test_args.extend(program_command(&program.path)),
+        Object::BuildTarget(_) | Object::CustomTarget(_) | Object::CustomTargetIndex(..) => {
+            depends.push(value.clone());
+            let is_program = matches!(value, Object::BuildTarget(target) if target.target_type == "executable");
+            test_args.extend(target_outputs(value).into_iter().map(|output| match workdir {
+                Some(dir) => match crate::backend::relative_directory(dir, &vm.top_build_root).as_str() {
+                    "." => output,
+                    to_build => format!("{to_build}/{output}"),
+                },
+                // Without a directory the test would look for the program on PATH.
+                None if is_program && !output.contains('/') => format!("./{output}"),
+                None => output,
+            }));
+        }
+        other => return Err(format!("Bad object in test command: {}", other.type_name())),
+    }
+    Ok(())
+}
+
+fn push_test_depends(value: &Object, depends: &mut Vec<Object>) -> Result<(), String> {
+    match value {
+        Object::Array(items) => items.iter().try_for_each(|item| push_test_depends(item, depends))?,
+        Object::BuildTarget(_) | Object::CustomTarget(_) | Object::CustomTargetIndex(..) => depends.push(value.clone()),
+        Object::BothLibraries(shared, _) => push_test_depends(shared, depends)?,
+        Object::ExternalProgram(_) => {}
+        other => return Err(format!("{} not allowed as a dependency for test", other.type_name())),
+    }
+    Ok(())
+}
+
+/// Environment changes from an environment() object, `'NAME=value'`, a list
+/// of those, or a dictionary whose values may be lists.
+fn env_changes(value: &Object, method: &str, separator: &str) -> Result<EnvChanges, String> {
+    let change = |value: String| match method {
+        "set" => Ok(EnvOp::Set(value)),
+        "prepend" => Ok(EnvOp::Prepend(value, separator.to_string())),
+        "append" => Ok(EnvOp::Append(value, separator.to_string())),
+        other => Err(format!("unknown environment method '{other}'")),
+    };
+    match value {
+        Object::Environment(env) => Ok(env.values.borrow().clone()),
+        Object::String(assignment) => {
+            let (name, value) = assignment
+                .split_once('=')
+                .ok_or_else(|| format!("environment entry '{assignment}' is not NAME=value"))?;
+            Ok(vec![(name.to_string(), change(value.to_string())?)])
+        }
+        Object::Array(items) => {
+            let changes: Vec<EnvChanges> =
+                items.iter().map(|item| env_changes(item, method, separator)).collect::<Result<_, _>>()?;
+            Ok(changes.concat())
+        }
+        Object::Dict(entries) => entries
+            .iter()
+            .map(|(name, value)| {
+                let value = match value {
+                    Object::Array(items) => {
+                        items.iter().map(Object::to_string_value).collect::<Vec<_>>().join(separator)
+                    }
+                    value => value.to_string_value(),
+                };
+                Ok((name.clone(), change(value)?))
+            })
+            .collect(),
+        other => Err(format!("environment can't be made from a value of type {}", other.type_name())),
+    }
 }
 
 fn builtin_test(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
@@ -3529,6 +3712,7 @@ fn builtin_subproject(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
     let old_project = vm.project.clone();
     let old_vars = vm.variables.clone();
     let old_is_subproject = vm.is_subproject;
+    let old_subproject_name = std::mem::replace(&mut vm.subproject_name, name.clone());
     let old_options = vm.options.clone();
     let old_caller_option_keys = vm.caller_option_keys.clone();
 
@@ -3781,6 +3965,7 @@ fn builtin_subproject(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
     vm.project = old_project;
     vm.variables = old_vars;
     vm.is_subproject = old_is_subproject;
+    vm.subproject_name = old_subproject_name;
     vm.options = old_options;
     vm.caller_option_keys = old_caller_option_keys;
 
@@ -3814,12 +3999,10 @@ fn builtin_subproject(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
 
 fn builtin_environment(_vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
     let env = EnvData::new();
-    // Can be initialized with a dict
-    if let Some(Object::Dict(entries)) = VM::get_positional_args(args).first() {
-        let mut values = env.values.borrow_mut();
-        for (k, v) in entries {
-            values.push((k.clone(), EnvOp::Set(v.to_string_value())));
-        }
+    if let Some(initial) = VM::get_positional_args(args).first() {
+        let method = VM::get_arg_str(args, "method", usize::MAX).unwrap_or("set");
+        let separator = VM::get_arg_str(args, "separator", usize::MAX).unwrap_or(":");
+        *env.values.borrow_mut() = env_changes(initial, method, separator)?;
     }
     Ok(Object::Environment(env))
 }
@@ -4495,7 +4678,39 @@ fn builtin_add_languages(vm: &mut VM, args: &[CallArg]) -> Result<Object, String
     Ok(Object::Bool(all_found))
 }
 
-fn builtin_add_test_setup(_vm: &mut VM, _args: &[CallArg]) -> Result<Object, String> {
+fn builtin_add_test_setup(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
+    let name = match VM::get_positional_args(args)[..] {
+        [Object::String(name)] => name,
+        _ => return Err("add_test_setup() requires exactly one name".to_string()),
+    };
+    let is_identifier = |part: &str| {
+        !part.is_empty()
+            && !part.starts_with(|c: char| c.is_ascii_digit())
+            && part.chars().all(|c| c == '_' || c.is_ascii_alphanumeric())
+    };
+    let name = match name.split_once(':') {
+        Some((project, setup)) if is_identifier(project) && is_identifier(setup) => name.clone(),
+        None if is_identifier(name) => format!("{}:{name}", test_project(vm)),
+        _ => return Err("Setup name may only contain alphanumeric characters.".to_string()),
+    };
+    let mut wrapper = Vec::new();
+    if let Some(value) = VM::get_arg_value(args, "exe_wrapper") {
+        push_test_arg(vm, value, None, &mut wrapper, &mut Vec::new())?;
+    }
+    if VM::get_arg_bool(args, "is_default", false) {
+        if let Some(default) = &vm.build_data.default_test_setup {
+            return Err(format!("'{default}' is already set as default. is_default can be set to true only once"));
+        }
+        vm.build_data.default_test_setup = Some(name.clone());
+    }
+    vm.build_data.test_setups.push(TestSetup {
+        name,
+        wrapper,
+        gdb: VM::get_arg_bool(args, "gdb", false),
+        timeout_multiplier: VM::get_arg_int(args, "timeout_multiplier", 1),
+        exclude_suites: VM::get_arg_string_array(args, "exclude_suites"),
+        env: VM::get_arg_value(args, "env").map_or(Ok(Vec::new()), |env| env_changes(env, "set", ":"))?,
+    });
     Ok(Object::None)
 }
 

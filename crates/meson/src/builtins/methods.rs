@@ -1686,10 +1686,15 @@ fn env_set(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, Strin
             .first()
             .map(|v| v.to_string_value())
             .unwrap_or_default();
+        let sep = VM::get_arg_str(args, "separator", usize::MAX)
+            .unwrap_or(":")
+            .to_string();
         let value = positional
-            .get(1)
+            .iter()
+            .skip(1)
             .map(|v| v.to_string_value())
-            .unwrap_or_default();
+            .collect::<Vec<_>>()
+            .join(&sep);
         // Check if the variable was previously unset
         let values = env.values.borrow();
         let was_unset = values
@@ -1716,10 +1721,15 @@ fn env_prepend(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, S
             .first()
             .map(|v| v.to_string_value())
             .unwrap_or_default();
+        let sep = VM::get_arg_str(args, "separator", usize::MAX)
+            .unwrap_or(":")
+            .to_string();
         let value = positional
-            .get(1)
+            .iter()
+            .skip(1)
             .map(|v| v.to_string_value())
-            .unwrap_or_default();
+            .collect::<Vec<_>>()
+            .join(&sep);
         // Check if the variable was previously unset
         let values = env.values.borrow();
         let was_unset = values
@@ -1729,9 +1739,6 @@ fn env_prepend(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, S
         if was_unset {
             return Err(format!("You cannot prepend to unset variable '{}'", key));
         }
-        let sep = VM::get_arg_str(args, "separator", usize::MAX)
-            .unwrap_or(":")
-            .to_string();
         env.values
             .borrow_mut()
             .push((key, EnvOp::Prepend(value, sep)));
@@ -1748,10 +1755,15 @@ fn env_append(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, St
             .first()
             .map(|v| v.to_string_value())
             .unwrap_or_default();
+        let sep = VM::get_arg_str(args, "separator", usize::MAX)
+            .unwrap_or(":")
+            .to_string();
         let value = positional
-            .get(1)
+            .iter()
+            .skip(1)
             .map(|v| v.to_string_value())
-            .unwrap_or_default();
+            .collect::<Vec<_>>()
+            .join(&sep);
         // Check if the variable was previously unset
         let values = env.values.borrow();
         let was_unset = values
@@ -1761,9 +1773,6 @@ fn env_append(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, St
         if was_unset {
             return Err(format!("You cannot append to unset variable '{}'", key));
         }
-        let sep = VM::get_arg_str(args, "separator", usize::MAX)
-            .unwrap_or(":")
-            .to_string();
         env.values
             .borrow_mut()
             .push((key, EnvOp::Append(value, sep)));
