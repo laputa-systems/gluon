@@ -1,7 +1,9 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ffi::OsStr;
 
 use crate::build::dyndep;
 use crate::graph::{Edge, State};
+use state::depfile::canonical_path;
 use state::deps_log::DepsLog;
 
 use super::{inputs, outputs, rule_name, suggest};
@@ -36,7 +38,7 @@ pub(super) fn run(state: &State, args: &[String]) -> Result<u8, String> {
         if arg.is_empty() {
             return Err("error: empty path".into());
         }
-        let path = canonical_path(arg);
+        let path = String::from_utf8_lossy(&canonical_path(arg.as_bytes().into())).into_owned();
         let target = path.strip_suffix('^').unwrap_or(&path);
         if !producers.contains_key(target) && !uses.contains_key(target) &&
             !deps.paths().any(|path| path == target)
@@ -46,7 +48,7 @@ pub(super) fn run(state: &State, args: &[String]) -> Result<u8, String> {
                 "help" => ", did you mean 'ninja -h'?".to_owned(),
                 _ => {
                     let paths: BTreeSet<_> = producers.keys().chain(uses.keys())
-                        .map(String::as_str).chain(deps.paths()).collect();
+                        .map(String::as_str).chain(deps.paths().filter_map(OsStr::to_str)).collect();
                     suggest(target, paths)
                 }
             };
@@ -104,26 +106,6 @@ pub(super) fn run(state: &State, args: &[String]) -> Result<u8, String> {
         }
     }
     Ok(0)
-}
-
-fn canonical_path(path: &str) -> String {
-    let absolute = path.starts_with('/');
-    let mut parts = Vec::new();
-    for part in path.split('/') {
-        match part {
-            "" | "." => {}
-            ".." if parts.last().is_some_and(|last| *last != "..") => { parts.pop(); }
-            ".." if absolute => {}
-            _ => parts.push(part),
-        }
-    }
-    if absolute {
-        format!("/{}", parts.join("/"))
-    } else if parts.is_empty() {
-        ".".to_owned()
-    } else {
-        parts.join("/")
-    }
 }
 
 fn load_dyndep(
