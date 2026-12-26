@@ -4,7 +4,9 @@ use crate::vm::*;
 /// Ninja backend: generates build.ninja from the interpreter's build data.
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
+use std::io::{Read, Write as _};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use deser_json::{Indent, SerializerConfig};
 
@@ -774,26 +776,42 @@ impl NinjaBackend {
         }
         writeln!(out).unwrap();
         let wrapped = !ct.env.is_empty() || ct.capture || ct.feed;
-        let mut argv: Vec<String> = Vec::new();
+        let mut args: Vec<String> = Vec::new();
         if wrapped {
-            argv.extend(self.meson_command.iter().cloned());
-            argv.extend(["--internal".to_string(), "exe".to_string()]);
             if ct.capture {
                 let output = outputs
                     .first()
                     .ok_or_else(|| format!("custom target {} captures output but has none", ct.name))?;
-                argv.extend(["--capture".to_string(), output.clone()]);
+                args.extend(["--capture".to_string(), output.clone()]);
             }
             if ct.feed {
                 let input = inputs
                     .first()
                     .ok_or_else(|| format!("custom target {} feeds input but has none", ct.name))?;
-                argv.extend(["--feed".to_string(), input.clone()]);
+                args.extend(["--feed".to_string(), input.clone()]);
             }
-            argv.extend(crate::internal::exe_env_args(&ct.env));
-            argv.push("--".to_string());
+            args.extend(crate::internal::exe_env_args(&ct.env));
+            args.push("--".to_string());
         }
-        argv.extend(command_parts.iter().cloned());
+        args.extend(command_parts.iter().cloned());
+        let mut argv = Vec::new();
+        if args.iter().any(|arg| arg.contains(['\n', '\r'])) {
+            if !wrapped {
+                args.insert(0, "--".to_string());
+            }
+            let path = self.write_exe_args(&args)?;
+            argv.extend(self.meson_command.iter().cloned());
+            argv.extend(["--internal".to_string(), "exe".to_string(), cli_long_args_file!().to_string(), path]);
+        } else {
+            if wrapped {
+                argv.extend(self.meson_command.iter().cloned());
+                argv.extend(["--internal".to_string(), "exe".to_string()]);
+            }
+            argv.extend(args);
+        }
+        if argv.iter().any(|arg| arg.contains(['\n', '\r'])) {
+            return Err("custom command executable path contains a newline".to_string());
+        }
         let command_line = ninja_command(&argv);
         writeln!(out, "  COMMAND = {}", command_line).unwrap();
         writeln!(out, "  DESC = {description}").unwrap();
@@ -802,6 +820,19 @@ impl NinjaBackend {
         }
 
         Ok(())
+    }
+
+    /// Keep line breaks out of the manifest while preserving exact argv and
+    /// making a changed command change its Ninja command hash.
+    fn write_exe_args(&self, args: &[String]) -> Result<String, String> {
+        let content = deser_json::to_string(&deser_value::Value::from(args.to_vec()))
+            .map_err(|e| format!("cannot serialize custom command arguments: {e}"))?;
+        let digest = crate::file_hash::Algorithm::Sha256.digest(content.as_bytes())
+            .map_err(|e| format!("cannot hash custom command arguments: {e}"))?;
+        let relative = format!("meson-private/gluon-exe-{digest}.json");
+        let path = Path::new(&self.build_root).join(&relative);
+        publish_exe_args(&path, content.as_bytes(), |file, bytes| file.write_all(bytes))?;
+        Ok(relative)
     }
 
     fn write_preprocess_target(
@@ -2122,6 +2153,75 @@ pub(crate) fn option_string_array(options: &HashMap<String, Object>, key: &str) 
     }
 }
 
+/// A generated argument file is immutable at its content-derived name.
+fn check_exe_args(path: &Path, content: &[u8]) -> Result<(), String> {
+    let differs = || format!("custom command argument file differs: {}", path.display());
+    let error = |e: std::io::Error| format!("cannot read {}: {e}", path.display());
+    if !std::fs::symlink_metadata(path).map_err(error)?.is_file() {
+        return Err(differs());
+    }
+    // Do not follow a final-component symlink or block on a FIFO if the
+    // path changes between the metadata check and open.
+    let mut file = std::fs::File::from(rustix::fs::open(
+        path, rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK,
+        rustix::fs::Mode::empty(),
+    ).map_err(|e| error(e.into()))?);
+    if !file.metadata().map_err(error)?.is_file() {
+        return Err(differs());
+    }
+    let mut existing = Vec::new();
+    file.read_to_end(&mut existing).map_err(error)?;
+    if existing != content {
+        return Err(differs());
+    }
+    Ok(())
+}
+
+/// Publish only complete bytes, without replacing another writer's file.
+/// A failed write can leave no digest-named partial file to poison reconfigure.
+fn publish_exe_args(
+    path: &Path,
+    content: &[u8],
+    write: impl FnOnce(&mut std::fs::File, &[u8]) -> std::io::Result<()>,
+) -> Result<(), String> {
+    use std::io::ErrorKind;
+    let error = |e: std::io::Error| format!("cannot write {}: {e}", path.display());
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => return check_exe_args(path, content),
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => return Err(error(e)),
+    }
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let (temporary, mut file) = loop {
+        let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+        let temporary = path.with_extension(format!("tmp-{}-{sequence}", std::process::id()));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&temporary) {
+            Ok(file) => break (temporary, file),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(error(e)),
+        }
+    };
+    let written = write(&mut file, content);
+    drop(file);
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(error(e));
+    }
+    let published = std::fs::hard_link(&temporary, path);
+    // Only remove the particular temporary filename that this call created.
+    let removed = std::fs::remove_file(&temporary).map_err(|e| {
+        format!("argument file {} is complete, but cannot remove temporary {}: {e}", path.display(), temporary.display())
+    });
+    match published {
+        Ok(()) => removed,
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+            check_exe_args(path, content)?;
+            removed
+        }
+        Err(e) => Err(error(e)),
+    }
+}
+
 /// Quotes a command for the shell and escapes it for a Ninja manifest.
 fn ninja_command(parts: &[String]) -> String {
     parts
@@ -2322,6 +2422,53 @@ pub fn write_introspection(
 #[cfg(test)]
 mod assertion_tests {
     use super::*;
+
+    #[test]
+    fn argument_file_publication_recovers_from_a_partial_write() {
+        let dir = std::env::temp_dir().join(format!("gluon-args-publication-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("digest.json");
+        let bytes = b"complete argument file";
+        let error = publish_exe_args(&path, bytes, |file, content| {
+            file.write_all(&content[..7])?;
+            // The destination must not become visible during a partial write.
+            assert!(!path.exists());
+            Err(std::io::Error::other("injected partial write"))
+        }).unwrap_err();
+        assert!(error.contains("injected partial write"), "{error}");
+        assert!(!path.exists());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+
+        // Two concurrent fully-written candidates race to publish the same
+        // immutable name. Exactly one entry remains, both calls succeed.
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let publish = || publish_exe_args(&path, bytes, |file, content| {
+                file.write_all(content)?;
+                barrier.wait();
+                Ok(())
+            });
+            let left = scope.spawn(publish);
+            let right = scope.spawn(publish);
+            left.join().unwrap().unwrap();
+            right.join().unwrap().unwrap();
+        });
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let before = std::fs::metadata(&path).unwrap().modified().unwrap();
+        publish_exe_args(&path, bytes, |_, _| panic!("existing content must not be rewritten")).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), before);
+        assert!(publish_exe_args(&path, b"different", |_, _| panic!("must not overwrite")).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+
+        let target = dir.join("target");
+        std::fs::rename(&path, &target).unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        assert!(publish_exe_args(&path, bytes, |_, _| panic!("must not follow symlink")).is_err());
+        assert!(std::fs::symlink_metadata(&path).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read(&target).unwrap(), bytes);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn custom_target_introspection_keeps_missing_install_slots() {

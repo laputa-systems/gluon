@@ -488,6 +488,21 @@ impl Cli {
         let name = args.first()?;
         if name == cli_short_h!() || name == cli_long_help!() { return Some(CliCommand::Help(Some(cli_long_internal!().into()))); }
         if name == cli_command_gettext!() && args.len() > 2 { return None; }
+        if name == cli_command_exe!() {
+            // The file form is exclusive. Refuse mixed invocations even if
+            // a help flag appeared earlier, but do not inspect flag values
+            // or the child command after the separator.
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--" => break,
+                    cli_long_args_file!() => return None,
+                    cli_long_capture!() | cli_long_feed!() | cli_long_env!() | cli_long_env_unset!() => i += 2,
+                    cli_long_env_prepend!() | cli_long_env_append!() => i += 4,
+                    _ => i += 1,
+                }
+            }
+        }
         let mut i = 1;
         while i < args.len() {
             let arg = args[i].as_str();
@@ -1625,6 +1640,23 @@ fn archiver_args(archiver: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn internal_argument_file_rejects_mixed_help_without_inspecting_child_arguments() {
+        let parse = |words: &[&str]| Cli::parse_internal_help(&words.iter().map(|word| word.to_string()).collect::<Vec<_>>());
+        for words in [
+            &["exe", "--args-file", "file", "--help"][..],
+            &["exe", "--help", "--args-file", "file"],
+            &["exe", "--capture", "out", "--help", "--args-file", "file"],
+            &["exe", "--env-append", "KEY", "value", ":", "--help", "--args-file", "file"],
+            &["exe", "--args-file", "--help"],
+            &["exe", "--", "command", "--args-file", "--help"],
+        ] {
+            assert!(parse(words).is_none(), "{words:?}");
+        }
+        assert!(matches!(parse(&["exe", "--help"]), Some(CliCommand::Help(_))));
+        assert!(matches!(parse(&["exe", "--capture", "--args-file", "--help"]), Some(CliCommand::Help(_))));
+    }
 
     fn test_cli(build_dir: &str, no_rebuild: bool) -> Cli {
         let mut args = vec![

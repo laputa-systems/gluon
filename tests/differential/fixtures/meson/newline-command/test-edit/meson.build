@@ -1,0 +1,16 @@
+project('newline-command')
+writer = find_program('writer tool.py')
+args = ['first\nchanged', '', 'dollar$coin:note', 'quote\'and"tab\t', '--help']
+plain = ['first second', '', 'dollar$coin:note', 'quote\'and"tab\t', '--help']
+e = environment()
+e.set('GLU71_MARK', 'mark\nline')
+e.set('GLU71_EXISTING', 'base')
+e.prepend('GLU71_EXISTING', 'prefix', separator: ':')
+custom_target('newline', output: 'line.json', command: [writer, 'write', '@OUTPUT@', args], build_by_default: true)
+custom_target('plain', output: 'plain.json', command: [writer, 'write', '@OUTPUT@', plain], build_by_default: true)
+custom_target('crlf', output: 'crlf.json', command: [writer, 'write', '@OUTPUT@', 'a\r\nb\n', 'safe'], build_by_default: true)
+custom_target('env', output: 'env.json', command: [writer, 'write', '@OUTPUT@', plain], env: e, build_by_default: true)
+custom_target('capture', input: 'feed.txt', output: 'capture.json', command: [writer, 'capture', args], env: e, capture: true, feed: true, build_by_default: true)
+run_target('run-newline', command: [writer, 'write', 'run.json', args])
+custom_target('fail', output: 'failed.json', command: [writer, 'fail', '@OUTPUT@', args], build_by_default: false)
+test('command argument bytes', find_program('check.py'), args: [meson.current_build_dir()])
