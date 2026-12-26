@@ -139,6 +139,13 @@ pub struct VM {
     pub cmdline_option_keys: HashSet<String>,
     /// Options whose values come from variables like CFLAGS
     pub env_option_keys: HashSet<String>,
+    /// Successful prior project option values and the new configuration's values.
+    pub(crate) previous_project_options: crate::options::ProjectOptionSnapshot,
+    pub(crate) configured_project_options: crate::options::ProjectOptionSnapshot,
+    /// Actual fresh command-line overrides, not the saved command-line replay.
+    pub(crate) fresh_project_options: HashMap<String, String>,
+    /// Yielded values in the current child belong to its parent, not its snapshot.
+    pub(crate) yielded_project_options: HashSet<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -582,6 +589,10 @@ impl VM {
             native_properties: HashMap::new(),
             cmdline_option_keys: HashSet::new(),
             env_option_keys: HashSet::new(),
+            previous_project_options: Default::default(),
+            configured_project_options: Default::default(),
+            fresh_project_options: HashMap::new(),
+            yielded_project_options: HashSet::new(),
         }
     }
 

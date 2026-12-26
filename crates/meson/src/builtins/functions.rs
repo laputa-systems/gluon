@@ -592,6 +592,27 @@ fn builtin_project(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
         }
     }
 
+    // Reuse only validated same-type project options from the prior successful
+    // configuration. A value yielded from a parent follows that parent instead.
+    let project = &vm.subproject_name;
+    let mut configured = HashMap::new();
+    for def in &defs {
+        if vm.yielded_project_options.contains(&def.name) { continue; }
+        let key = format!("{project}:{}", def.name);
+        let fresh = vm.fresh_project_options.get(&key).map(String::as_str);
+        if let Some(previous) = vm.previous_project_options.get(project).and_then(|options| options.get(&def.name))
+            && let Some(retained) = previous.retained(def, &key, fresh)?
+        {
+            vm.options.insert(def.name.clone(), retained);
+        }
+        if let Some(value) = vm.options.get(&def.name)
+            && let Some(option) = crate::options::ConfiguredProjectOption::capture(def, value)
+        {
+            configured.insert(def.name.clone(), option);
+        }
+    }
+    vm.configured_project_options.insert(project.clone(), configured);
+
     // Record language standards for the backend -std flags.
     if let Some(Object::String(s)) = vm.options.get("c_std").cloned() {
         vm.build_data.c_std = s;
@@ -3870,6 +3891,8 @@ fn builtin_subproject(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
 
     // Save and set up subproject state
     let old_build_data = vm.build_data.clone();
+    let old_configured_project_options = vm.configured_project_options.clone();
+    let old_yielded_project_options = std::mem::take(&mut vm.yielded_project_options);
     let old_subdir = vm.current_subdir.clone();
     let old_project_subdir = vm.project_subdir.clone();
     let old_project = vm.project.clone();
@@ -3981,7 +4004,10 @@ fn builtin_subproject(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
                         _ => false,
                     };
                     if types_compatible {
-                        vm.options.entry(def.name.clone()).or_insert(parent_val.clone());
+                        if let std::collections::hash_map::Entry::Vacant(entry) = vm.options.entry(def.name.clone()) {
+                            entry.insert(parent_val.clone());
+                            vm.yielded_project_options.insert(def.name.clone());
+                        }
                         continue;
                     }
                     // Types don't match — fall through to use subproject's own default
@@ -4025,6 +4051,7 @@ fn builtin_subproject(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
         .unwrap_or_default();
 
     for (key, val) in parent_opts {
+        vm.yielded_project_options.remove(&key);
         vm.options.insert(key, val);
     }
 
@@ -4041,6 +4068,7 @@ fn builtin_subproject(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
         })
         .collect();
     for (key, val) in prefixed_from_parent {
+        vm.yielded_project_options.remove(&key);
         vm.options.insert(key, val);
     }
 
@@ -4057,6 +4085,7 @@ fn builtin_subproject(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
             let key = opt_str[..eq_pos].trim().to_string();
             let val = opt_str[eq_pos + 1..].trim();
             let obj = crate::options::parse_option_value(val);
+            vm.yielded_project_options.remove(&key);
             vm.options.insert(key, obj);
         }
     }
@@ -4070,6 +4099,7 @@ fn builtin_subproject(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
                     Object::String(s) => s.clone(),
                     other => other.to_display_string(),
                 };
+                vm.yielded_project_options.remove(k);
                 vm.options
                     .insert(k.clone(), crate::options::parse_option_value(&val_str));
             }
@@ -4124,6 +4154,7 @@ fn builtin_subproject(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
     vm.subproject_name = old_subproject_name;
     vm.options = old_options;
     vm.caller_option_keys = old_caller_option_keys;
+    vm.yielded_project_options = old_yielded_project_options;
 
     // Re-register builtins for the parent scope
     crate::builtins::functions::register(vm);
@@ -4136,6 +4167,7 @@ fn builtin_subproject(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
         // Nothing a failed subproject declared is built, tested or installed.
         let definition_files = std::mem::take(&mut vm.build_data.definition_files);
         vm.build_data = BuildData { definition_files, ..old_build_data };
+        vm.configured_project_options = old_configured_project_options;
         eprintln!("WARNING: Subproject '{}' is disabled: {}", name, e);
         let sp = Object::Subproject(SubprojectData {
             name: name.clone(),

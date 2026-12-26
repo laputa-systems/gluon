@@ -1,0 +1,3 @@
+option('probe', type: 'string', value: 'x')
+option('choice', type: 'combo', choices: ['x', 'y'], value: 'x')
+option('number', type: 'integer', min: 1, max: 9, value: 5)

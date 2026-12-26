@@ -1,0 +1,8 @@
+project('option-retention', meson_version: '>=1.1', default_options: ['probe=project-x'])
+data = configuration_data()
+data.set('ROOT', get_option('probe'))
+data.set('CHOICE', get_option('choice'))
+data.set('NUMBER', get_option('number'))
+configure_file(input: 'values.in', output: 'values.txt', configuration: data)
+subproject('child')
+test('retained values', find_program('check.py'), args: [meson.current_build_dir()])
