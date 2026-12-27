@@ -832,7 +832,6 @@ fn schedule(
                 OutcomeKind::Interrupted => {
                     interrupted = true;
                 }
-                OutcomeKind::SpawnError(e) => return Err(e),
             }
         }
     }
@@ -1375,7 +1374,6 @@ enum OutcomeKind {
     Ok { combined: Vec<u8> },
     Failed { code: u8, combined: Vec<u8> },
     Interrupted,
-    SpawnError(String),
 }
 
 /// Worker-side: write the rspfile, spawn the command, capture output,
@@ -1385,7 +1383,7 @@ fn execute(p: &Prepared) -> OutcomeKind {
     if let Some((path, content)) = &p.rspfile {
         ensure_parent_dir(path);
         if let Err(e) = std::fs::write(path, content) {
-            return OutcomeKind::SpawnError(format!("rspfile '{path}': {e}"));
+            return not_started(p, &format!("rspfile '{path}': {e}"));
         }
     }
 
@@ -1397,7 +1395,7 @@ fn execute(p: &Prepared) -> OutcomeKind {
 
     let output = match result {
         Ok(o) => o,
-        Err(e) => return OutcomeKind::SpawnError(format!("failed to spawn: {e}")),
+        Err(e) => return not_started(p, &format!("failed to spawn: {e}")),
     };
 
     let mut combined = output.stdout;
@@ -1424,6 +1422,12 @@ fn execute(p: &Prepared) -> OutcomeKind {
     OutcomeKind::Failed { code, combined: buf }
 }
 
+/// A command that never ran is a failed one, so that the build waits for the others.
+fn not_started(p: &Prepared, reason: &str) -> OutcomeKind {
+    let combined = format!("FAILED: [code=1] {} \n{}\nninja: {reason}\n", p.outputs, p.command).into_bytes();
+    OutcomeKind::Failed { code: 1, combined }
+}
+
 /// Console-pool variant of `execute`: spawns the subprocess with
 /// stdin/stdout/stderr inherited from ninja so the child owns the
 /// terminal. Returns an `OutcomeKind` with empty `combined` on success
@@ -1434,7 +1438,7 @@ fn execute_console(p: &Prepared) -> OutcomeKind {
     if let Some((path, content)) = &p.rspfile {
         ensure_parent_dir(path);
         if let Err(e) = std::fs::write(path, content) {
-            return OutcomeKind::SpawnError(format!("rspfile '{path}': {e}"));
+            return not_started(p, &format!("rspfile '{path}': {e}"));
         }
     }
 
@@ -1446,7 +1450,7 @@ fn execute_console(p: &Prepared) -> OutcomeKind {
 
     let status = match result {
         Ok(s) => s,
-        Err(e) => return OutcomeKind::SpawnError(format!("failed to spawn: {e}")),
+        Err(e) => return not_started(p, &format!("failed to spawn: {e}")),
     };
 
     if status.success() {
