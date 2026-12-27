@@ -4225,57 +4225,9 @@ fn builtin_import(_vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
         _ => (true, false),
     };
 
-    // Known stabilized modules (can be imported directly without unstable- prefix)
-    const STABILIZED_MODULES: &[&str] = &[
-        "python",
-        "python3",
-        "java",
-        "keyval",
-        "i18n",
-        "pkgconfig",
-        "cmake",
-        "qt4",
-        "qt5",
-        "qt6",
-        "sourceset",
-        "fs",
-        "dlang",
-        "cuda",
-        "rust",
-        "hotdoc",
-        "wayland",
-        "external_project",
-        "modtest",
-    ];
-
-    // Known unstable-only modules (must be imported with unstable- prefix)
-    const UNSTABLE_ONLY_MODULES: &[&str] = &["icestorm", "simd"];
-
-    // Modules of Meson that Gluon leaves out: nothing that the fleet builds needs them.
-    const UNSUPPORTED_MODULES: &[&str] = &["gnome"];
-
-    // Normalize: handle unstable_ (underscore) -> unstable- (dash)
-    let normalized = if name.starts_with("unstable_") {
-        format!("unstable-{}", &name["unstable_".len()..])
-    } else {
-        name.clone()
-    };
-
-    // Resolve the canonical module name
-    let canonical = if let Some(base) = normalized.strip_prefix("unstable-") {
-        // unstable- prefix: check if the base module is known (either stabilized or unstable-only)
-        if STABILIZED_MODULES.contains(&base) || UNSTABLE_ONLY_MODULES.contains(&base) {
-            Some(base.to_string())
-        } else {
-            None
-        }
-    } else if STABILIZED_MODULES.contains(&normalized.as_str()) {
-        // Direct import of a stabilized module
-        Some(normalized.clone())
-    } else {
-        // Not a known module (could be unstable-only without prefix -> invalid)
-        None
-    };
+    // A module that Meson has made stable can still be asked for as an unstable one.
+    let base = name.strip_prefix("unstable-").or_else(|| name.strip_prefix("unstable_")).unwrap_or(&name);
+    let canonical = crate::modules::SUPPORTED.contains(&base).then(|| base.to_string());
 
     let use_disabler = VM::get_arg_bool(args, "disabler", false);
 
@@ -4293,8 +4245,7 @@ fn builtin_import(_vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
             }
         }
         None => {
-            let base = normalized.strip_prefix("unstable-").unwrap_or(&normalized);
-            if required && UNSUPPORTED_MODULES.contains(&base) {
+            if required && crate::modules::UNSUPPORTED.contains(&base) {
                 Err(format!("Gluon does not support the module '{base}'"))
             } else if required {
                 Err(format!("Module '{}' not found", name))

@@ -35,23 +35,8 @@ pub(crate) fn check<'a>(function: &str, given: impl Iterator<Item = &'a str>) ->
     refuse(function, given.filter(|name| !takes(function, name)))
 }
 
-/// Modules that no package of the fleet uses. What they are given is not checked.
-const UNCHECKED_MODULES: &[&str] = &[
-    "cmake", "cuda", "dlang", "external_project", "hotdoc", "icestorm", "java", "keyval", "qt4", "qt5", "qt6", "simd",
-    "sourceset",
-];
-
-/// Whether the method belongs to one of these, or to an object that one of them makes.
-fn is_unchecked(object: &str, method: &str) -> bool {
-    let module = method.split('.').next().unwrap_or(method);
-    matches!(object, "source_set" | "source_set_result") || object == "module" && UNCHECKED_MODULES.contains(&module)
-}
-
 /// Refuse a keyword that the method of an object doesn't take. Those of a module are named `module.method`.
 pub(crate) fn check_method(object: &str, method: &str, args: &[CallArg]) -> Result<(), String> {
-    if is_unchecked(object, method) {
-        return Ok(());
-    }
     let given = || args.iter().filter_map(|arg| arg.name.as_deref());
     refuse(method, given().filter(|name| !takes_in_method(object, method, name)))?;
     let has_effect = |arg: &&CallArg| match &arg.value {
@@ -174,7 +159,6 @@ const PROBE: &[&str] = &["args", "dependencies", "include_directories", "no_buil
 
 fn takes_in_method(object: &str, method: &str, name: &str) -> bool {
     let probe = |more: &[&str]| PROBE.contains(&name) || more.contains(&name);
-    let of_module = || takes("shared_module", name) && !matches!(name, "name_prefix" | "name_suffix");
     let names: &[&str] = match (object, method) {
         ("build_tgt", "extract_all_objects") => &["recursive"],
         ("cfg_data", "set" | "set10" | "set_quoted") => &["description"],
@@ -234,7 +218,6 @@ fn takes_in_method(object: &str, method: &str, name: &str) -> bool {
             "requires_private", "subdirs", "unescaped_uninstalled_variables", "unescaped_variables",
             "uninstalled_variables", "url", "variables", "version",
         ],
-        ("module", "python3.extension_module") => return of_module(),
         ("module", "python.find_installation" | "python.find_python") => {
             &["disabler", "modules", "pure", "required"]
         }
@@ -266,7 +249,7 @@ mod tests {
     const NOT_IN_MESON: &[&str] = &[
         "compiler runs", "custom_tgt found", "dict add", "dict length", "external_program language_version",
         "file found", "function install_tag", "module found", "module python.find_python",
-        "module python3.find_installation", "str length",
+        "str length",
     ];
 
     #[test]
@@ -287,9 +270,6 @@ mod tests {
         let mut wrong = Vec::new();
         for (object, name) in functions.chain(methods) {
             let key = format!("{object} {name}");
-            if is_unchecked(object, name) {
-                continue;
-            }
             let Some(wanted) = reference.get(key.as_str()) else {
                 assert!(NOT_IN_MESON.contains(&key.as_str()), "{key} is not in the reference");
                 continue;

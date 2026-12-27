@@ -211,11 +211,8 @@ module fs.stem:
 module fs.suffix:
 module i18n.gettext: args data_dirs install install_dir languages msgfmt_args preset
 module i18n.merge_file: args build_by_default data_dirs input install install_dir install_tag output po_dir type
-module modtest.print_hello:
 module pkgconfig.generate: cflags_private conflicts d_module_versions dataonly description extra_cflags filebase install_dir libraries libraries_private license name requires requires_private subdirs unescaped_uninstalled_variables unescaped_variables uninstalled_variables url variables version
 module python.find_installation: disabler modules pure required
-module python3.extension_module: build_by_default build_rpath build_subdir c_args c_pch cpp_args cpp_pch cs_args cuda_args cython_args d_args d_debug d_import_dirs d_module_versions d_unittest dependencies extra_files fortran_args gnu_symbol_visibility implicit_include_directories include_directories install install_dir install_mode install_rpath install_tag install_vala_gir install_vala_header install_vala_vapi java_args linearasm_args link_args link_depends link_early_args link_language link_whole link_with masm_args nasm_args native objc_args objcpp_args objects override_options resources rust_abi rust_args rust_crate_type rust_dependency_map sources swift_args swift_interoperability_mode swift_module_name vala_args vala_gir vala_header vala_vapi vs_module_defs win_subsystem
-module python3.find_python:
 module rust.bindgen: args bindgen_version c_args dependencies include_directories input language output output_inline_wrapper
 module rust.proc_macro: dependencies extra_files link_args link_depends link_with override_options rust_args rust_dependency_map sources
 module rust.test: args dependencies depends env expected_exitcode expected_fail is_parallel link_whole link_with priority protocol rust_args should_fail suite timeout verbose workdir

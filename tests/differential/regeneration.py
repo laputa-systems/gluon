@@ -22,7 +22,6 @@ PROJECT = {
 subdir('sub')
 subproject('sp')
 message(import('fs').read('data.txt'))
-message(import('keyval').load('conf.kv')['K'])
 configure_file(input: 'in.h.in', output: 'in.h', configuration: {'A': 1})
 configure_file(input: 'copy.in', output: 'copied', copy: true)
 configure_file(input: 'cmd.in', output: 'cmd.out', depfile: 'cmd.d',
@@ -40,7 +39,6 @@ custom_target('ct', input: 'ct.in', output: 'ct.out', command: ['cp', '@INPUT@',
     "subprojects/sp/deep/meson.build": "message('deep')\n",
     "subprojects/sp/meson_options.txt": "option('p', type: 'boolean')\n",
     "data.txt": "data\n",
-    "conf.kv": "K=v\n",
     "in.h.in": "#define A @A@\n",
     "copy.in": "copy\n",
     "cmd.in": "command\n",

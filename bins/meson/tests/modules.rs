@@ -91,9 +91,9 @@ custom_target('t', input: ['one.a.c', 'two.b'], output: 'here', build_by_default
     }
 }
 
-/// Nothing that the fleet builds needs it. A project can name it where it isn't reached.
+/// A project can name a module that Gluon leaves out where it isn't reached.
 #[test]
-fn the_gnome_module_is_not_supported() {
+fn modules_that_the_fleet_does_not_use_are_not_supported() {
     let project = Project::new("gnome", "project('p')\nif get_option('docs')\n  subdir('docs')\nendif\n");
     project.write("meson.options", "option('docs', type: 'boolean', value: false)\n");
     project.write("docs/meson.build", "gnome = import('gnome')\ngnome.gtkdoc('p', src_dir: '.', main_xml: 'p.xml')\n");
@@ -106,6 +106,15 @@ fn the_gnome_module_is_not_supported() {
         "project('p')\nassert(not import('gnome', required: false).found())\nassert(is_disabler(import('gnome', required: false, disabler: true)))\n",
     );
     project.setup();
+    for (name, message) in [
+        ("unstable-simd", "Gluon does not support the module 'simd'"),
+        ("qt6", "Gluon does not support the module 'qt6'"),
+        ("no_such_module", "Module 'no_such_module' not found"),
+    ] {
+        project.write("meson.build", &format!("project('p')\nimport('{name}')\n"));
+        let said = project.refuses();
+        assert!(said.contains(message), "{said}");
+    }
 }
 
 #[test]

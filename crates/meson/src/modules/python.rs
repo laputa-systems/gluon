@@ -1,5 +1,4 @@
-/// Python module: find_installation, and extension_module of the old python3 module.
-use crate::builtins::functions::builtin_shared_module;
+/// Python module: find_installation.
 use crate::objects::*;
 use crate::vm::*;
 
@@ -12,22 +11,6 @@ pub fn register(vm: &mut VM) {
     vm.method_registry.insert(
         ("module".to_string(), "python.find_python".to_string()),
         python_find_installation,
-    );
-    // python3.find_installation and python3.find_python (alias)
-    vm.method_registry.insert(
-        (
-            "module".to_string(),
-            "python3.find_installation".to_string(),
-        ),
-        python_find_installation,
-    );
-    vm.method_registry.insert(
-        ("module".to_string(), "python3.find_python".to_string()),
-        python_find_installation,
-    );
-    vm.method_registry.insert(
-        ("module".to_string(), "python3.extension_module".to_string()),
-        python3_extension_module,
     );
 }
 
@@ -113,13 +96,4 @@ fn not_found(name: &str, disabler: bool) -> Object {
         return Object::Disabler;
     }
     Object::ExternalProgram(ExternalProgramData { name: name.to_string(), path: String::new(), found: false, version: None })
-}
-
-/// A shared module with the file name that Python looks for.
-fn python3_extension_module(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, String> {
-    let mut call = args.to_vec();
-    for (name, value) in [("name_prefix", ""), ("name_suffix", "so")] {
-        call.push(CallArg { name: Some(name.to_string()), value: Object::String(value.to_string()) });
-    }
-    builtin_shared_module(vm, &call)
 }
