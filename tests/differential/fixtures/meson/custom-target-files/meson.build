@@ -18,6 +18,11 @@ foreach name, input : {
   custom_target(name, input: input, output: name + '.txt', command: [record, '@INPUT@', '@INPUT0@', '@OUTPUT@'], kwargs: include)
 endforeach
 
+# With extracted objects, an output can have any name of its own, or that of a file before them.
+objects = shared.extract_all_objects(recursive: false)
+custom_target(input: objects, output: 'FILENAMES.txt', command: [record, '@INPUT@', '@OUTPUT@'], kwargs: include)
+custom_target(input: ['two.in', objects], output: '@BASENAME0@.objects', command: [record, '@INPUT@', '@OUTPUT@'], kwargs: include)
+
 # Names made from the names of the inputs.
 custom_target(
   input: 'one.c.in',

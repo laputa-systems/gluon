@@ -937,7 +937,9 @@ fn build_target_common(
     // One directory can have a program and both kinds of library with one name.
     // A module counts as a shared library, as in Meson.
     let kind = if type_str == "shared_module" { "shared_library" } else { type_str };
-    let id = format!("{}@{}@{kind}", name, vm.current_subdir);
+    // Its own suffix is part of a target's identity, as in Meson.
+    let suffix = name_suffix.as_ref().map(|suffix| format!(".{suffix}")).unwrap_or_default();
+    let id = format!("{name}{suffix}@{}@{kind}", vm.current_subdir);
     if vm.build_data.targets.iter().any(|target| target.id == id) {
         return Err(already_exists(&name));
     }
@@ -2402,10 +2404,14 @@ fn builtin_custom_target(vm: &mut VM, args: &[CallArg]) -> Result<Object, String
         }
         _ => {}
     }
-    if input.first().is_some_and(|input| input.starts_with("<objects:")) && output.iter().any(|output| output.contains("NAME")) {
+    // The names and the number of extracted objects aren't known yet, so no output can be named
+    // after them or after an input that follows them.
+    let is_objects = |input: &String| input.starts_with("<objects:");
+    let known_inputs = &input[..input.iter().position(is_objects).map_or(input.len(), |index| index + 1)];
+    let output = substitute(&output, known_inputs, &[]).map_err(|error| format!("custom_target '{name}': {error}"))?;
+    if output.iter().any(|output| output.contains("<objects:")) {
         return Err(format!("custom_target '{name}': an output can't be named after extracted objects"));
     }
-    let output = substitute(&output, &input, &[]).map_err(|error| format!("custom_target '{name}': {error}"))?;
     // A target without a name has that of its first output.
     let name = if name.is_empty() { output.first().cloned().unwrap_or_default() } else { name };
 
