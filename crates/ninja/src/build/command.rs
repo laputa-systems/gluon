@@ -1,4 +1,5 @@
 use super::interrupt;
+use std::io::ErrorKind;
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::{Command, ExitStatus, Output};
@@ -95,8 +96,33 @@ pub(crate) fn exit_code(status: ExitStatus) -> i32 {
     }
 }
 
-fn failure(message: String) -> Output {
-    Output { status: ExitStatus::from_raw(1 << 8), stdout: Vec::new(), stderr: format!("{message}\n").into_bytes() }
+/// Runs one plain command with `run`. One that can't be started goes to the shell,
+/// which runs a script without `#!`, or says what is wrong as it does for Ninja.
+/// The error has the exit code of a shell for such a command, or that of an
+/// interrupted one if the build was interrupted before it could start.
+fn start<T>(
+    words: &[String],
+    cwd: &Option<PathBuf>,
+    shell: ShellPolicy,
+    run: impl Fn(&mut Command) -> std::io::Result<T>,
+) -> Result<T, (i32, String)> {
+    let error = match run(&mut step_command(words, cwd)) {
+        Ok(result) => return Ok(result),
+        Err(error) if error.kind() == ErrorKind::Interrupted => return Err((i32::from(INTERRUPTED), String::new())),
+        Err(error) => error,
+    };
+    if shell == ShellPolicy::Allow {
+        let through_shell: Vec<String> = ["sh", "-c", "\"$@\"", "/bin/sh"].map(String::from).into_iter().chain(words.iter().cloned()).collect();
+        if let Ok(result) = run(&mut step_command(&through_shell, cwd)) {
+            return Ok(result);
+        }
+    }
+    let code = if error.kind() == ErrorKind::NotFound { 127 } else { 126 };
+    Err((code, format!("{}: {error}", words[0])))
+}
+
+fn failure(code: i32, message: String) -> Output {
+    Output { status: ExitStatus::from_raw(code << 8), stdout: Vec::new(), stderr: format!("{message}\n").into_bytes() }
 }
 
 /// Runs `command` and collects its stdout and stderr, executing an `&&`
@@ -104,7 +130,12 @@ fn failure(message: String) -> Output {
 pub(crate) fn output(command: &str, shell: ShellPolicy) -> Result<Output, String> {
     let steps = match invocation(command) {
         Invocation::Direct(steps) => steps,
-        Invocation::Shell => return interrupt::output(&mut shell_command(command, shell)?).map_err(|e| e.to_string()),
+        Invocation::Shell => {
+            return match interrupt::output(&mut shell_command(command, shell)?) {
+                Err(e) if e.kind() == ErrorKind::Interrupted => Ok(failure(i32::from(INTERRUPTED), String::new())),
+                result => result.map_err(|e| e.to_string()),
+            };
+        }
     };
     let mut cwd: Option<PathBuf> = None;
     let mut collected = Output { status: ExitStatus::from_raw(0), stdout: Vec::new(), stderr: Vec::new() };
@@ -112,10 +143,10 @@ pub(crate) fn output(command: &str, shell: ShellPolicy) -> Result<Output, String
         match step {
             Step::Cd(dir) => match enter(&cwd, &dir) {
                 Ok(next) => cwd = Some(next),
-                Err(message) => return Ok(failure(message)),
+                Err(message) => return Ok(failure(1, message)),
             },
             Step::Run(words) => {
-                let out = interrupt::output(&mut step_command(&words, &cwd)).map_err(|e| format!("{}: {e}", words[0]))?;
+                let out = start(&words, &cwd, shell, interrupt::output).unwrap_or_else(|(code, message)| failure(code, message));
                 collected.stdout.extend_from_slice(&out.stdout);
                 collected.stderr.extend_from_slice(&out.stderr);
                 collected.status = out.status;
@@ -146,7 +177,10 @@ pub(crate) fn status(command: &str, shell: ShellPolicy) -> Result<ExitStatus, St
                 }
             },
             Step::Run(words) => {
-                last = step_command(&words, &cwd).status().map_err(|e| format!("{}: {e}", words[0]))?;
+                last = start(&words, &cwd, shell, Command::status).unwrap_or_else(|(code, message)| {
+                    eprintln!("{message}");
+                    ExitStatus::from_raw(code << 8)
+                });
                 if !last.success() {
                     return Ok(last);
                 }
