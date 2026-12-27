@@ -80,6 +80,7 @@ fn whole_numbers_round_down_and_do_not_wrap() {
     project.check(
         r#"
 assert(-7 / 2 == -4 and 7 / -2 == -4 and -7 / -2 == 3 and -6 / 3 == -2)
+assert((-9223372036854775807 - 1) % -1 == 0)
 assert(-7 % 2 == 1 and 7 % -2 == -1 and -7 % -2 == -1 and -6 % 3 == 0)
 assert((-5).to_string(fill: 4) == '-005')
 assert(255.to_string(format: 'hex') == '0xff')
@@ -87,7 +88,7 @@ assert((-5).to_string(fill: 8, format: 'bin') == '-0b00101')
 assert(8.to_string(format: 'oct') == '0o10')
 "#,
     );
-    for statement in ["x = 9223372036854775807 + 1", "x = 9223372036854775807 * 2", "x = -9223372036854775807 - 2"] {
+    for statement in ["x = 9223372036854775807 + 1", "x = 9223372036854775807 * 2", "x = -9223372036854775807 - 2", "x = (-9223372036854775807 - 1) / -1"] {
         project.refuses(statement, "does not fit in 64 bits");
     }
 }

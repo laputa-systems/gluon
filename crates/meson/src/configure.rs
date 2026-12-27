@@ -332,11 +332,32 @@ pub fn write(path: &str, contents: &[u8], template: Option<&str>) -> std::io::Re
     if std::fs::read(path).is_ok_and(|existing| existing == contents) {
         return Ok(());
     }
-    std::fs::write(path, contents)?;
-    match template {
-        Some(template) => std::fs::set_permissions(path, std::fs::metadata(template)?.permissions()),
-        None => Ok(()),
+    replace(path, |new| {
+        std::fs::write(new, contents)?;
+        match template {
+            Some(template) => std::fs::set_permissions(new, std::fs::metadata(template)?.permissions()),
+            None => Ok(()),
+        }
+    })
+}
+
+/// Copy a file with its mode and its time.
+pub fn copy(from: &str, to: &str) -> std::io::Result<()> {
+    replace(to, |new| {
+        std::fs::copy(from, new)?;
+        std::fs::File::open(new)?.set_modified(std::fs::metadata(from)?.modified()?)
+    })
+}
+
+/// Make a new file and put it in the place of the old one, which may have been
+/// made read-only by an earlier setup.
+fn replace(path: &str, make: impl FnOnce(&str) -> std::io::Result<()>) -> std::io::Result<()> {
+    let new = format!("{path}~");
+    match std::fs::remove_file(&new) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+        _ => {}
     }
+    make(&new).and_then(|()| std::fs::rename(&new, path))
 }
 
 /// Tell the user which names of a template have no value.

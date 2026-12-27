@@ -821,9 +821,11 @@ impl VM {
                                 return Err("Division by zero".to_string());
                             }
                             // Meson rounds down, also below zero.
-                            let quotient = a.checked_div(*b);
-                            let rounded_up = a % b != 0 && (a < &0) != (b < &0);
-                            self.stack.push(int_result(quotient.map(|q| q - i64::from(rounded_up)))?);
+                            let quotient = a.checked_div(*b).map(|quotient| {
+                                let rounded_up = a % b != 0 && (a < &0) != (b < &0);
+                                quotient - i64::from(rounded_up)
+                            });
+                            self.stack.push(int_result(quotient)?);
                         }
                         (Object::String(a), Object::String(b)) => {
                             self.stack.push(Object::String(join_paths(&[a, b])));

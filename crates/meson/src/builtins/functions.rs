@@ -2546,40 +2546,6 @@ fn split_parent(path: &str) -> &str {
 }
 
 fn builtin_configure_file(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
-    // Resolve `input` to an absolute path. Accepts string, files() result, or
-    // array thereof (using the first element).
-    let input_resolved: Option<(String, bool)> = {
-        let val = VM::get_arg_value(args, "input");
-        let raw = match val {
-            Some(Object::Array(arr)) => arr.first(),
-            other => other,
-        };
-        match raw {
-            Some(Object::String(s)) => Some((s.clone(), false)),
-            Some(Object::File(f)) => {
-                let p = if f.is_built {
-                    if f.subdir.is_empty() {
-                        format!("{}/{}", vm.build_root, f.path)
-                    } else {
-                        format!("{}/{}/{}", vm.build_root, f.subdir, f.path)
-                    }
-                } else if f.subdir.is_empty() {
-                    format!("{}/{}", vm.source_root, f.path)
-                } else {
-                    format!("{}/{}/{}", vm.source_root, f.subdir, f.path)
-                };
-                Some((p, true))
-            }
-            _ => None,
-        }
-    };
-    let input = input_resolved
-        .as_ref()
-        .map(|(p, abs)| if *abs { p.clone() } else { p.clone() });
-    let input_is_absolute = input_resolved
-        .as_ref()
-        .map(|(_, abs)| *abs)
-        .unwrap_or(false);
     let output = VM::get_arg_str(args, "output", 0)
         .ok_or("configure_file() requires 'output'")?
         .to_string();
@@ -2610,36 +2576,20 @@ fn builtin_configure_file(vm: &mut VM, args: &[CallArg]) -> Result<Object, Strin
     let depfile = VM::get_arg_str(args, "depfile", usize::MAX).map(String::from);
     let copy = VM::get_arg_bool(args, "copy", false);
 
-    let input_paths: Vec<String> = {
-        let value = VM::get_arg_value(args, "input");
-        let items: Vec<&Object> = match value {
-            Some(Object::Array(arr)) => arr.iter().collect(),
-            Some(item) => vec![item],
-            None => Vec::new(),
-        };
-        items
-            .into_iter()
-            .filter_map(|item| match item {
-                Object::String(s) => Some(if vm.current_subdir.is_empty() {
-                    format!("{}/{}", vm.source_root, s)
-                } else {
-                    format!("{}/{}/{}", vm.source_root, vm.current_subdir, s)
-                }),
-                Object::File(f) => Some(if f.is_built {
-                    if f.subdir.is_empty() {
-                        format!("{}/{}", vm.build_root, f.path)
-                    } else {
-                        format!("{}/{}/{}", vm.build_root, f.subdir, f.path)
-                    }
-                } else if f.subdir.is_empty() {
-                    format!("{}/{}", vm.source_root, f.path)
-                } else {
-                    format!("{}/{}/{}", vm.source_root, f.subdir, f.path)
-                }),
-                _ => None,
-            })
-            .collect()
-    };
+    let mut inputs = Vec::new();
+    if let Some(value) = VM::get_arg_value(args, "input") {
+        flatten_objects(value, &mut inputs);
+    }
+    // A string may be an absolute path.
+    let input_paths: Vec<String> = inputs
+        .iter()
+        .map(|item| match item {
+            Object::String(name) => Ok(join_paths(&[&vm.source_root, &vm.current_subdir, name])),
+            Object::File(file) => Ok(resolved_file_path(vm, file)),
+            other => Err(format!("configure_file: input must be strings or files, not {}", other.type_name())),
+        })
+        .collect::<Result<_, _>>()?;
+    let input = input_paths.first().cloned();
     for path in &input_paths {
         vm.add_definition_file(path);
     }
@@ -2726,42 +2676,20 @@ fn builtin_configure_file(vm: &mut VM, args: &[CallArg]) -> Result<Object, Strin
     let output_path = format!("{}/{}", build_subdir, output);
 
     if copy {
-        // Copy mode: just copy the input file (preserving mtime)
-        if let Some(ref inp) = input {
-            let input_path = if input_is_absolute || std::path::Path::new(inp).is_absolute() {
-                inp.clone()
-            } else if vm.current_subdir.is_empty() {
-                format!("{}/{}", vm.source_root, inp)
-            } else {
-                format!("{}/{}/{}", vm.source_root, vm.current_subdir, inp)
-            };
-            std::fs::copy(&input_path, &output_path).map_err(|e| {
-                format!("configure_file: cannot copy {input_path} to {output_path}: {e}")
-            })?;
-            if let Ok(meta) = std::fs::metadata(&input_path) {
-                if let Ok(mtime) = meta.modified() {
-                    if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&output_path) {
-                        let _ = f.set_modified(mtime);
-                    }
-                }
-            }
-        }
+        let [input_path] = input_paths.as_slice() else {
+            return Err("configure_file: exactly one input file must be given in copy mode".to_string());
+        };
+        configure::copy(input_path, &output_path)
+            .map_err(|e| format!("configure_file: cannot copy {input_path} to {output_path}: {e}"))?;
     } else if let Some(configuration) = configuration.as_ref().filter(|_| command.is_empty()) {
         let values = configure::values(configuration)?;
-        if let Some(ref inp) = input {
-            let input_path = if input_is_absolute || std::path::Path::new(inp).is_absolute() {
-                inp.clone()
-            } else if vm.current_subdir.is_empty() {
-                format!("{}/{}", vm.source_root, inp)
-            } else {
-                format!("{}/{}/{}", vm.source_root, vm.current_subdir, inp)
-            };
-            let content = std::fs::read_to_string(&input_path)
+        if let Some(input_path) = &input {
+            let content = std::fs::read_to_string(input_path)
                 .map_err(|e| format!("configure_file: cannot read {input_path}: {e}"))?;
             let mut template = Template::new(configure::Format::parse(&format)?, &values);
             let content = template.render(&content).map_err(|e| format!("configure_file: {input_path}: {e}"))?;
-            configure::warn_missing(Path::new(&input_path), &mut template.missing);
-            configure::write(&output_path, content.as_bytes(), Some(&input_path))
+            configure::warn_missing(Path::new(input_path), &mut template.missing);
+            configure::write(&output_path, content.as_bytes(), Some(input_path))
                 .map_err(|e| format!("configure_file: cannot write {output_path}: {e}"))?;
         } else {
             let macro_name = VM::get_arg_str(args, "macro_name", usize::MAX);

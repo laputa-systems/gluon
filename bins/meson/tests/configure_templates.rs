@@ -123,6 +123,43 @@ assert(run_command(tool, check: true).stdout().strip() == 'hello')
     );
 }
 
+/// Root may write to a read-only file, so this looks at the old file too: a
+/// second setup has to put a new one in its place, and leave that alone.
+#[test]
+fn a_read_only_template_can_be_configured_again() {
+    let project = Project::new("read-only");
+    project.write("src/config.in", "@WORD@\n");
+    let template = project.0.join("src/config.in");
+    fs::set_permissions(&template, fs::Permissions::from_mode(0o444)).unwrap();
+    let build = |word: &str| {
+        format!(
+            "project('read-only')\nconfigure_file(input: 'config.in', output: 'made', configuration: {{'WORD': '{word}'}})\nconfigure_file(input: 'config.in', output: 'copied', copy: true)\n"
+        )
+    };
+    project.configure(&build("first"));
+    for name in ["made", "copied"] {
+        fs::hard_link(project.0.join("build").join(name), project.0.join("build").join(format!("{name}.old"))).unwrap();
+    }
+
+    fs::set_permissions(&template, fs::Permissions::from_mode(0o644)).unwrap();
+    project.write("src/config.in", "@WORD@ again\n");
+    fs::set_permissions(&template, fs::Permissions::from_mode(0o444)).unwrap();
+    project.write("src/meson.build", &build("second"));
+    let output = Command::new(env!("CARGO_BIN_EXE_meson"))
+        .args(["setup", "--reconfigure"])
+        .arg(project.0.join("build"))
+        .arg(project.0.join("src"))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!((project.built("made"), project.built("made.old")), ("second again\n".into(), "first\n".into()));
+    assert_eq!((project.built("copied"), project.built("copied.old")), ("@WORD@ again\n".into(), "@WORD@\n".into()));
+    for name in ["made", "copied"] {
+        let mode = fs::metadata(project.0.join("build").join(name)).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o444, "{name}");
+    }
+}
+
 #[test]
 fn a_dumped_header_has_the_wanted_form() {
     let project = Project::new("dump");
@@ -150,9 +187,16 @@ fn a_command_gets_each_of_its_inputs() {
         r#"project('command')
 configure_file(input: ['one.txt', 'two.txt'], output: 'joined', capture: true, command: ['cat', '@INPUT@', '@INPUT1@'])
 configure_file(output: 'dir', capture: true, command: ['echo', '@OUTDIR@'])
+one = meson.current_source_dir() / 'one.txt'
+configure_file(input: one, output: 'absolute', capture: true, command: ['cat', '@INPUT@'])
+configure_file(input: [files('one.txt')], output: 'file', capture: true, command: ['cat', '@INPUT@'])
+configure_file(input: one, output: 'copied', copy: true)
 "#,
     );
     assert_eq!(project.built("joined"), "1\n2\n2\n");
+    for name in ["absolute", "file", "copied"] {
+        assert_eq!(project.built(name), "1\n", "{name}");
+    }
     assert_eq!(project.built("dir").trim_end(), project.0.join("build").to_str().unwrap());
 }
 
@@ -169,6 +213,27 @@ import('cmake').configure_package_config_file(
     let text = project.built("PkgConfig.cmake");
     assert!(text.contains("\"${CMAKE_CURRENT_LIST_DIR}/../../../..\" ABSOLUTE"), "{text}");
     assert!(text.ends_with("\nset(VALUE \"seven\")\nset(OTHER \"${OTHER}\")\n"), "{text}");
+
+    // The version file asks a cmake, here a false one, where its templates are.
+    // Nothing for it may go where other users can write.
+    let tools = project.0.join("tools");
+    project.write("tools/cmake", "#!/bin/sh\necho \"$2\" > \"${0%/*}/script\"\necho \"${0%/*}\" >&2\n");
+    fs::set_permissions(tools.join("cmake"), fs::Permissions::from_mode(0o755)).unwrap();
+    project.write("tools/Modules/BasicConfigVersion-ExactVersion.cmake.in", "@CVF_VERSION@ @CVF_ARCH_INDEPENDENT@\n");
+    project.write(
+        "src/meson.build",
+        "project('package', 'c')\nimport('cmake').write_basic_package_version_file(name: 'Pkg', version: '2.1', compatibility: 'ExactVersion')\n",
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_meson"))
+        .arg("setup")
+        .args([project.0.join("version"), project.0.join("src")])
+        .env("PATH", format!("{}:{}", tools.display(), std::env::var("PATH").unwrap()))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(fs::read_to_string(project.0.join("version/PkgConfigVersion.cmake")).unwrap(), "2.1 False\n");
+    let script = PathBuf::from(fs::read_to_string(tools.join("script")).unwrap().trim());
+    assert!(script.parent().unwrap().ends_with("version/meson-private"), "{}", script.display());
 
     let output = project.setup(
         "project('package')\nimport('cmake').configure_package_config_file(input: 'none.in', name: 'Pkg', configuration: {})\n",

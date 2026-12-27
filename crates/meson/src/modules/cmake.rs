@@ -51,7 +51,7 @@ fn cmake_write_basic_package_version_file(
         .join(&vm.current_subdir)
         .join(format!("{}ConfigVersion.cmake", name));
 
-    let content = match cmake_root() {
+    let content = match cmake_root(vm) {
         // CMake brings a template for each kind of compatibility.
         Some(root) => {
             let path = format!("{root}/Modules/BasicConfigVersion-{compatibility}.cmake.in");
@@ -108,8 +108,10 @@ fn write_package_file(path: &Path, content: &str, template: Option<&Path>) -> Re
 }
 
 /// The directory of CMake's own files.
-fn cmake_root() -> Option<String> {
-    let script = std::env::temp_dir().join(format!("gluon-cmake-root-{}.cmake", std::process::id()));
+fn cmake_root(vm: &VM) -> Option<String> {
+    let private = Path::new(&vm.build_root).join("meson-private");
+    std::fs::create_dir_all(&private).ok()?;
+    let script = private.join("cmake_root.cmake");
     std::fs::write(&script, "message(\"${CMAKE_ROOT}\")\n").ok()?;
     let output = std::process::Command::new("cmake").arg("-P").arg(&script).output();
     let _ = std::fs::remove_file(&script);
