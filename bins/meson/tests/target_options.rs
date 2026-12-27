@@ -266,3 +266,18 @@ install_emptydir('.')
         assert!(!origin(installed));
     }
 }
+
+/// Meson lets the linker optimize at the highest level only.
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn the_highest_optimization_reaches_the_linker() {
+    let project = Project::new(
+        "linker-level",
+        "project('p', 'c')\nexecutable('main', 'main.c')\nexecutable('own', 'main.c', override_options: ['optimization=2'])\n",
+    );
+    for (level, wanted) in [("0", false), ("2", false), ("s", false), ("3", true)] {
+        project.setup(&[&format!("-Doptimization={level}")]);
+        assert_eq!(project.link_args("main").contains(&"-Wl,-O1".to_string()), wanted, "level {level}");
+        assert!(!project.link_args("own").contains(&"-Wl,-O1".to_string()));
+    }
+}

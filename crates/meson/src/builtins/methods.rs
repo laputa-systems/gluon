@@ -1377,12 +1377,17 @@ fn partial_dependency(dependency: &DependencyData, keep: &PartialDependency) -> 
     partial
 }
 
-fn dep_include_type(_vm: &mut VM, _obj: &Object, _args: &[CallArg]) -> Result<Object, String> {
-    Ok(Object::String("preserve".to_string()))
+fn dep_include_type(_vm: &mut VM, obj: &Object, _args: &[CallArg]) -> Result<Object, String> {
+    let Object::Dependency(dependency) = obj else { return Err("Not a dependency".to_string()) };
+    Ok(Object::String(dependency.include_type.name().to_string()))
 }
 
-fn dep_as_system(_vm: &mut VM, obj: &Object, _args: &[CallArg]) -> Result<Object, String> {
-    Ok(obj.clone())
+fn dep_as_system(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, String> {
+    let Object::Dependency(dependency) = obj else { return Err("Not a dependency".to_string()) };
+    let name = VM::get_arg_str(args, "include_type", 0).unwrap_or("system");
+    let include_type = IncludeType::from_name(name)
+        .ok_or_else(|| format!("dependency.as_system: \"{name}\" is not one of \"preserve\", \"system\", \"non-system\""))?;
+    Ok(Object::Dependency(dependency.clone().with_include_type(include_type)))
 }
 
 fn dep_as_link_whole(_vm: &mut VM, obj: &Object, _args: &[CallArg]) -> Result<Object, String> {
@@ -2492,6 +2497,7 @@ fn subproject_dependency(vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<
                 version_reqs: Vec::new(),
                 is_internal: false,
                 kind: "external_project".to_string(),
+                include_type: IncludeType::Preserve,
                 config_tool: None,
             }));
         }
@@ -3496,6 +3502,30 @@ fn compiler_first_supported_link_argument(
     }
 }
 
+/// The arguments that the compiler takes. `checked:` says what one that it doesn't take is.
+fn supported_arguments(
+    args: &[CallArg],
+    given: Vec<String>,
+    is_supported: impl Fn(&String) -> bool,
+    compiler: &CompilerData,
+) -> Result<Object, String> {
+    let checked = VM::get_arg_str(args, "checked", usize::MAX).unwrap_or("off");
+    let mut supported = Vec::new();
+    for arg in given {
+        if is_supported(&arg) {
+            supported.push(Object::String(arg));
+            continue;
+        }
+        let message = format!("Compiler for {} does not support \"{arg}\"", compiler.language.to_uppercase());
+        match checked {
+            "require" => return Err(message),
+            "warn" => eprintln!("WARNING: {message}"),
+            _ => {}
+        }
+    }
+    Ok(Object::Array(supported))
+}
+
 fn compiler_get_supported_arguments(
     _vm: &mut VM,
     obj: &Object,
@@ -3503,12 +3533,7 @@ fn compiler_get_supported_arguments(
 ) -> Result<Object, String> {
     if let Object::Compiler(c) = obj {
         let test_args = flatten_positional_strings(args);
-        let supported: Vec<Object> = test_args
-            .into_iter()
-            .filter(|a| crate::compilers::has_arguments(c, &[a.clone()]))
-            .map(Object::String)
-            .collect();
-        Ok(Object::Array(supported))
+        supported_arguments(args, test_args, |arg| crate::compilers::has_arguments(c, std::slice::from_ref(arg)), c)
     } else {
         Err("Not a compiler".to_string())
     }
@@ -3521,12 +3546,7 @@ fn compiler_get_supported_link_arguments(
 ) -> Result<Object, String> {
     if let Object::Compiler(c) = obj {
         let test_args = flatten_positional_strings(args);
-        let supported: Vec<Object> = test_args
-            .into_iter()
-            .filter(|a| crate::compilers::has_link_arguments(c, &[a.clone()]))
-            .map(Object::String)
-            .collect();
-        Ok(Object::Array(supported))
+        supported_arguments(args, test_args, |arg| crate::compilers::has_link_arguments(c, std::slice::from_ref(arg)), c)
     } else {
         Err("Not a compiler".to_string())
     }
@@ -3545,7 +3565,7 @@ fn compiler_get_define(vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Ob
     }
 }
 
-fn compiler_find_library(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, String> {
+fn compiler_find_library(vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, String> {
     if let Object::Compiler(c) = obj {
         let name = VM::get_positional_args(args)
             .first()
@@ -3570,7 +3590,21 @@ fn compiler_find_library(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result
             Some(Object::Bool(value)) => Some(*value),
             _ => None,
         };
-        let result = crate::compilers::find_library_with_mode(c, &name, &dirs, static_only);
+        // A header that is missing counts as a missing library.
+        let header_args: Vec<CallArg> = args
+            .iter()
+            .filter_map(|arg| Some(CallArg { name: Some(arg.name.as_deref()?.strip_prefix("header_")?.to_string()), value: arg.value.clone() }))
+            .collect();
+        for header in VM::get_arg_string_array(args, "has_headers") {
+            if !crate::compilers::has_header(c, &header, &check_args(vm, c, &header_args)?) {
+                if required {
+                    return Err(format!("{} header '{header}' not found", c.language.to_uppercase()));
+                }
+                return Ok(Object::Dependency(DependencyData::not_found(&name)));
+            }
+        }
+        let prefer_static = matches!(vm.options.get("prefer_static"), Some(Object::Bool(true)));
+        let result = crate::compilers::find_library_with_mode(c, &name, &dirs, static_only, prefer_static);
         if result.is_none() {
             // Handle disabler: true kwarg
             if VM::get_arg_bool(args, "disabler", false) {

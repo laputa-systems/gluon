@@ -429,6 +429,12 @@ impl NinjaBackend {
             let file_compile_rule = format!("{}_COMPILER", file_lang);
 
             let mut args = vec![format!("-I{}{}.p", target_dir, target.output_name)];
+            // The header counts as if it was included first. It isn't compiled ahead.
+            if TargetOptions::of_target(build_data, target).bool("b_pch", true)
+                && let Some((_, header)) = target.extra.precompiled_headers.iter().find(|(language, _)| *language == file_lang)
+            {
+                args.extend(["-include".to_string(), self.build_relative(header)]);
+            }
             if target.implicit_include_directories {
                 if target.subdir.is_empty() {
                     args.push("-I.".to_string());
@@ -561,6 +567,9 @@ impl NinjaBackend {
                     write!(out, " | {}", escape_build_paths(&implicit)).unwrap();
                 }
                 writeln!(out).unwrap();
+                if !target.extra.link_early_args.is_empty() {
+                    writeln!(out, "  ARGS = {}", ninja_command(&target.extra.link_early_args)).unwrap();
+                }
                 if !link_args.is_empty() {
                     writeln!(out, "  LINK_ARGS = {}", ninja_command(&link_args)).unwrap();
                 }
@@ -568,6 +577,13 @@ impl NinjaBackend {
             }
             TargetType::StaticLibrary => {
                 object_files.extend(self.absorbed_whole_archive_objects(build_data, target)?);
+                if target.extra.prelink {
+                    let joined = format!("{output_path}.p/{}-prelink.o", target.name);
+                    let language = self.link_language(build_data, target, &lang);
+                    let objects = escape_build_paths(&object_files);
+                    writeln!(out, "build {}: {language}_LINKER {objects}\n  LINK_ARGS = -r\n", escape_build_path(&joined)).unwrap();
+                    object_files = vec![joined];
+                }
                 write!(
                     out,
                     "build {}: STATIC_LINKER {}",
@@ -610,6 +626,9 @@ impl NinjaBackend {
                     write!(out, " | {}", escape_build_paths(&implicit)).unwrap();
                 }
                 writeln!(out).unwrap();
+                if !target.extra.link_early_args.is_empty() {
+                    writeln!(out, "  ARGS = {}", ninja_command(&target.extra.link_early_args)).unwrap();
+                }
                 if !link_args.is_empty() {
                     writeln!(out, "  LINK_ARGS = {}", ninja_command(&link_args)).unwrap();
                 }
@@ -1569,6 +1588,10 @@ impl NinjaBackend {
 
         match target.target_type {
             TargetType::Executable => {
+                if target.extra.export_dynamic {
+                    let argument = if cfg!(target_os = "macos") { "-Wl,-export_dynamic" } else { "-Wl,-export-dynamic" };
+                    link_args.push(argument.to_string());
+                }
                 if options.has_pie(target) {
                     link_args.push("-pie".to_string());
                 }
@@ -1645,7 +1668,8 @@ impl NinjaBackend {
 
         link_args.extend(self.rpath_arguments(build_data, target));
 
-        for linked in link_targets {
+        // The program that loads a module is there when it runs. It is only built first.
+        for linked in link_targets.iter().filter(|linked| linked.target_type != TargetType::Executable) {
             link_args.push(Self::link_target_path(linked));
         }
         link_args.extend(custom_link_inputs.iter().cloned());
@@ -1815,6 +1839,9 @@ impl NinjaBackend {
     }
 
     fn link_language(&self, build_data: &BuildData, target: &BuildTarget, own: &str) -> String {
+        if let Some(language) = &target.extra.link_language {
+            return language.clone();
+        }
         if own != "c" {
             return own.to_string();
         }

@@ -113,6 +113,7 @@ fn simd_check(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, St
                     soversion: None,
                     darwin_versions: None,
                     shared_library_only: false,
+                    extra: Default::default(),
                     subproject: vm.subproject_name.clone(),
                 };
 

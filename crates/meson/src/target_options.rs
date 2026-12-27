@@ -144,6 +144,9 @@ impl<'a> TargetOptions<'a> {
             (true, false) => args.push("-Wl,-undefined,dynamic_lookup".to_string()),
             (true, true) => {}
         }
+        if !is_macos && self.optimization() == "3" {
+            args.push("-Wl,-O1".to_string());
+        }
         args
     }
 

@@ -212,6 +212,7 @@ fn python_extension_module(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Resu
         soversion: None,
         darwin_versions: None,
         shared_library_only: false,
+        extra: Default::default(),
         subproject: vm.subproject_name.clone(),
     };
 
