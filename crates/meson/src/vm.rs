@@ -1042,6 +1042,12 @@ impl VM {
                     }
                     return Ok(StepResult::Next);
                 }
+                // Both libraries together answer as their shared one, but for the two methods that
+                // choose one.
+                let obj = match obj {
+                    Object::BothLibraries(shared, _) if method != "get_shared_lib" && method != "get_static_lib" => *shared,
+                    other => other,
+                };
                 let type_name = obj.type_name();
                 // For modules, try the qualified method name first (e.g., "python.find_python")
                 let key = if let Object::Module(ref module_name) = obj {

@@ -875,7 +875,8 @@ fn build_target_common(
         TargetType::Jar => "jar",
     };
 
-    let id = format!("{}@{}", name, vm.current_subdir);
+    // One directory can have a program and both kinds of library with one name.
+    let id = format!("{}@{}@{}", name, vm.current_subdir, type_str);
     let subdir = vm.current_subdir.clone();
 
     // Compute output name

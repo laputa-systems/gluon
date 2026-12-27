@@ -13,6 +13,7 @@ pub fn run(args: &[String]) -> i32 {
         Some((name, rest)) if name == cli_command_exe!() => exe(rest),
         Some((name, rest)) if name == cli_command_copy!() => copy(rest),
         Some((name, rest)) if name == cli_command_static_link!() => static_link(rest),
+        Some((name, rest)) if name == cli_command_symbolextractor!() => crate::symbol_extractor::run(rest),
         Some((name, rest)) if name == cli_command_vcstagger!() => vcstagger(rest),
         Some((name, rest)) if name == cli_command_gettext!() => gettext(rest),
         Some((name, _)) => Err(format!("unknown internal command '{name}'")),

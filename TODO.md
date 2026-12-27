@@ -1,5 +1,5 @@
 Prefix: GLU
-Next: 72
+Next: 77
 
 ### GLU-54 · P2 · edges do not wait for what a dyndep file written in the same build adds
 
@@ -7,16 +7,6 @@ Next: 72
 - **Where:** crates/ninja/src/build/runner.rs (`schedule`, `merge_dyndep`)
 - **Problem:** Generate `y` and the dyndep file `dd` in one build, where `dd` says that `a` reads `y`. Ninja 1.13.2 builds `dd`, `y`, then `a`. Gluon with `-j1` runs `a` before `y`, and a clean build fails because `y` is missing. After an edit that rewrites both, `a` keeps the old `y` until the next build. An output that `dd` adds has the same problem for readers that only name it in a depfile.
 - **Recommendation:** When a dyndep file is loaded, add its inputs and outputs to the scheduler's ordering and check the readers of its new outputs again, as `Plan::DyndepsLoaded` does.
-- **Fix with:** reference-parity
-- **Effort:** M
-
-### GLU-58 · P2 · No check in this repository builds real projects
-
-- **Area:** tests
-- **Where:** `tests/consumers`, `docs/testing.md`
-- **Problem:** The differential fixtures are small, so faults that only real projects reach are found after a release, in the consumers' repositories.
-- **Recommendation:** Set up, build and install pinned releases of 13 projects with the pinned Meson and Ninja and with gluon, in new build directories, and compare the setup result, the installed paths, their modes and the contents of generated files.
-- **Acceptance:** One command reports each project as passed, failed or not run. A missing archive or build dependency is reported as not run and never as a pass.
 - **Fix with:** reference-parity
 - **Effort:** M
 
@@ -40,21 +30,22 @@ Next: 72
 - **Fix with:** reference-parity
 - **Effort:** S
 
-### GLU-19 · P3 · shared libraries have no symbol-extractor edge
+### GLU-74 · P2 · A built target as input to custom_target() stops the build
 
 - **Area:** meson
-- **Where:** `crates/meson/src/backend.rs`, `tests/differential/fixtures/meson/shared-args/skip-edge-count`
-- **Problem:** Meson 1.12.1 adds a `SHSYM` edge per shared library so relinks skip dependents whose exported symbols did not change; gluon emits none, so the `gnu-symbol-visibility` and `shared-args` fixtures skip the edge-count comparison.
-- **Recommendation:** Emit the symbol-extractor edge and make dependents' links depend on the `.symbols` output, then delete the `skip-edge-count` markers.
+- **Where:** crates/meson/src/builtins/functions.rs (custom_target)
+- **Problem:** custom_target(input: exe) writes the target's description in place of its path, so ninja stops with "missing and no known rule to make it". The same happens for libraries, both_libraries() and extracted objects. Meson 1.12.1 passes the path of the built file and waits for it.
+- **Recommendation:** Resolve these inputs to the built paths, also for @INPUT@, @BASENAME@ and @PLAINNAME@.
+- **Acceptance:** A fixture with an executable, a shared and a static library, both libraries and extracted objects as inputs builds the same files as with Meson.
 - **Fix with:** reference-parity
-- **Effort:** M
+- **Effort:** S
 
 ### GLU-22 · P3 · install does not rewrite dependent load paths
 
 - **Area:** meson
 - **Where:** `crates/meson/src/install.rs`
-- **Problem:** ELF RPATH/RUNPATH is rewritten in process and `install_name_tool -id` is applied to installed dylibs, but Meson also runs `install_name_tool -change` from `get_link_deps_mapping()` for build targets the library links. A macOS library that links another target of the same project keeps the build-tree install name after install.
-- **Recommendation:** Pass the linked targets' install-name mappings to `install_name_tool`.
+- **Problem:** ELF RPATH/RUNPATH is rewritten in process and `install_name_tool -id` is applied to installed dylibs, but Meson also runs `install_name_tool -change` from `get_link_deps_mapping()` for build targets the library links. A macOS library that links another target of the same project keeps the build-tree install name after install. Installed programs and libraries also keep the `@loader_path` entries of the build directory, which Meson removes with `-delete_rpath`.
+- **Recommendation:** Pass the linked targets' install-name mappings, and the load paths to add and delete, to `install_name_tool`.
 - **Fix with:** reference-parity
 - **Effort:** M
 
@@ -159,5 +150,45 @@ Next: 72
 - **Problem:** An argument of a custom target that holds a newline is written into `COMMAND =` as it is. The command is cut there and the build fails. Meson runs such a command through its wrapper.
 - **Recommendation:** Keep the arguments in a file that `--internal exe` reads.
 - **Acceptance:** A differential fixture runs a command with a newline in an argument.
+- **Fix with:** reference-parity
+- **Effort:** S
+
+### GLU-72 · P3 · default_both_libraries is ignored
+
+- **Area:** meson
+- **Where:** crates/meson/src/objects.rs, crates/meson/src/backend.rs, crates/meson/src/vm.rs
+- **Problem:** With -Ddefault_both_libraries=static, a program that links the result of both_libraries() gets the shared library. Meson 1.12.1 links the static one. The option is accepted without an error.
+- **Recommendation:** Keep the preferred library in the object for both libraries and use it wherever the shared one is taken now. auto follows default_library.
+- **Acceptance:** A fixture that sets the option to static links libNAME.a, as with Meson.
+- **Fix with:** reference-parity
+- **Effort:** S
+
+### GLU-73 · P3 · both_libraries compiles each source twice
+
+- **Area:** meson
+- **Where:** crates/meson/src/builtins/functions.rs (builtin_both_libraries)
+- **Problem:** Meson 1.12.1 compiles the sources of both_libraries() once and makes the static library from the shared library's objects, unless the static one isn't position-independent, uses Rust or has arguments of its own kind. Gluon compiles them for each.
+- **Recommendation:** Give the static library the extracted objects of the shared one under the same conditions, and link it with the compiler that those objects need.
+- **Acceptance:** A fixture with both_libraries() has as many compile commands as with Meson.
+- **Fix with:** reference-parity
+- **Effort:** S
+
+### GLU-75 · P3 · Two targets of one kind and name in a directory are accepted
+
+- **Area:** meson
+- **Where:** crates/meson/src/builtins/functions.rs, crates/meson/src/backend.rs
+- **Problem:** Two executables of one name in a directory give two build edges for one output. Meson 1.12.1 stops at setup: Tried to create target "a", but a target of that name already exists.
+- **Recommendation:** Refuse a target whose identifier exists already.
+- **Acceptance:** A setup-exit fixture with two executables of one name fails with both.
+- **Fix with:** reference-parity
+- **Effort:** S
+
+### GLU-76 · P3 · as_link_whole() accepts the result of both_libraries()
+
+- **Area:** meson
+- **Where:** crates/meson/src/builtins/methods.rs (dep_as_link_whole)
+- **Problem:** A dependency that links the result of both_libraries() and is changed with as_link_whole() links nothing from the library, with no error. Meson 1.12.1 takes the preferred library, which is the shared one by default, and refuses it: Cannot convert a dependency to link_whole when it contains a SharedLibrary.
+- **Recommendation:** Look at the preferred library, together with GLU-72.
+- **Acceptance:** A setup-exit fixture with both_libraries() fails with both.
 - **Fix with:** reference-parity
 - **Effort:** S

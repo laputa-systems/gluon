@@ -1,0 +1,93 @@
+[
+  {
+    "name": "dav1d", "version": "1.4.1",
+    "url": "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/universe/d/dav1d/dav1d_1.4.1.orig.tar.xz",
+    "sha256": "8d407dd5fe7986413c937b14e67f36aebd06e1fa5cfec679d10e548476f2d5f8",
+    "edits": [],
+    "options": []
+  },
+  {
+    "name": "fontconfig", "version": "2.15.0",
+    "url": "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/f/fontconfig/fontconfig_2.15.0.orig.tar.xz",
+    "sha256": "63a0658d0e06e0fa886106452b58ef04f21f58202ea02a94c39de0d3335d7c0e",
+    "edits": [],
+    "options": ["-Ddoc=disabled", "-Dcache-build=disabled"]
+  },
+  {
+    "name": "libdrm", "version": "2.4.125",
+    "url": "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/libd/libdrm/libdrm_2.4.125.orig.tar.xz",
+    "sha256": "d4bae92797a50f81a93524762e0410a49cd84cfa0f997795bc0172ac8fb1d96a",
+    "edits": [],
+    "options": ["-Dman-pages=disabled", "-Dvalgrind=disabled", "-Dcairo-tests=disabled"]
+  },
+  {
+    "name": "libplacebo", "version": "6.338.2",
+    "url": "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/universe/libp/libplacebo/libplacebo_6.338.2.orig.tar.xz",
+    "sha256": "15e30f2fdce41ac1cd6475763dbf6a6011126bc7a4f901b1dcfaa4582b01ec30",
+    "edits": [{"file": "src/vulkan/utils_gen.py", "old": "VkXML(ET.parse(xmlfile))", "new": "VkXML(ET.parse(xmlfile).getroot())", "why": "Python 3.13 refuses an ElementTree here"}],
+    "options": ["-Dvulkan=enabled", "-Dopengl=disabled", "-Dtests=true", "-Ddemos=false", "-Dlcms=disabled", "-Dshaderc=disabled", "-Dglslang=disabled"]
+  },
+  {
+    "name": "libva", "version": "2.24.1",
+    "url": "https://github.com/intel/libva/releases/download/2.24.1/libva-2.24.1.tar.bz2",
+    "sha256": "eec6050b52876f229bd35e9df17cd31a06785e18e6f7990c445b584628483d67",
+    "edits": [],
+    "options": ["-Dwith_x11=no", "-Dwith_glx=no", "-Dwith_wayland=yes"]
+  },
+  {
+    "name": "libxkbcommon", "version": "1.13.2",
+    "url": "https://github.com/xkbcommon/libxkbcommon/archive/xkbcommon-1.13.2.tar.gz",
+    "sha256": "acc4d5f7c3cbba5f9f8d08d8bdbeede84ecede46792f47929aa9321873385528",
+    "edits": [],
+    "options": ["-Denable-x11=false", "-Denable-docs=false", "-Denable-wayland=false"]
+  },
+  {
+    "name": "linux-pam", "version": "1.7.3",
+    "url": "https://github.com/linux-pam/linux-pam/releases/download/v1.7.3/Linux-PAM-1.7.3.tar.xz",
+    "sha256": "2ce4765fd49df6693771ef2941f81e33d8ee14b94a81a5c7b369aa3b137b85a5",
+    "edits": [],
+    "options": ["-Di18n=enabled", "-Ddocs=disabled", "-Dselinux=disabled", "-Dpam_userdb=disabled", "-Dnis=disabled"]
+  },
+  {
+    "name": "mesa", "version": "25.2.8",
+    "url": "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/m/mesa/mesa_25.2.8.orig.tar.xz",
+    "sha256": "097842f3e49d996868b38688db87b006f7d4541e93ce86d2f341d8b3e7be7c93",
+    "edits": [],
+    "options": ["-Dplatforms=wayland", "-Dgallium-drivers=softpipe,virgl", "-Dvulkan-drivers=virtio", "-Dllvm=disabled", "-Dglx=disabled", "-Degl=enabled", "-Dgbm=enabled", "-Dgles1=disabled", "-Dgles2=enabled", "-Dvideo-codecs=", "-Dvalgrind=disabled", "-Dlibunwind=disabled"]
+  },
+  {
+    "name": "spirv-cross", "version": "1.4.363.0",
+    "url": "https://github.com/KhronosGroup/SPIRV-Cross/archive/refs/tags/vulkan-sdk-1.4.363.0.tar.gz",
+    "sha256": "f708982e88b763ef5b0394ed468fc2c3628f68cdab89f2e7a946cd628c04e721",
+    "edits": [],
+    "options": []
+  },
+  {
+    "name": "wayland", "version": "1.22.0",
+    "url": "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/w/wayland/wayland_1.22.0.orig.tar.gz",
+    "sha256": "b1b023a31902286e476e109ed48070a815d3ab5f615daec29e9635188881eece",
+    "edits": [],
+    "options": ["-Ddocumentation=false", "-Ddtd_validation=false"]
+  },
+  {
+    "name": "wayland-protocols", "version": "1.45",
+    "url": "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/w/wayland-protocols/wayland-protocols_1.45.orig.tar.xz",
+    "sha256": "4d2b2a9e3e099d017dc8107bf1c334d27bb87d9e4aff19a0c8d856d17cd41ef0",
+    "edits": [],
+    "options": ["-Dtests=false"]
+  },
+  {
+    "name": "wl-clipboard", "version": "2.3.0",
+    "url": "https://github.com/bugaevc/wl-clipboard/archive/refs/tags/v2.3.0.tar.gz",
+    "sha256": "b4dc560973f0cd74e02f817ffa2fd44ba645a4f1ea94b7b9614dacc9f895f402",
+    "edits": [],
+    "options": []
+  },
+  {
+    "name": "xkeyboard-config", "version": "2.41",
+    "url": "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/x/xkeyboard-config/xkeyboard-config_2.41.orig.tar.gz",
+    "sha256": "8af4ed51ce0dc6fcf8cd9291355eec0221b3f0e531ad3ab022f086c05b7fe93f",
+    "edits": [],
+    "options": []
+  }
+]
