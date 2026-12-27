@@ -424,7 +424,7 @@ fn flatten(objects: &[Object]) -> Vec<&Object> {
                     collect(item, out);
                 }
             }
-            Object::BothLibraries(shared, _) => collect(shared, out),
+            Object::BothLibraries(preferred, _) => collect(preferred, out),
             other => out.push(other),
         }
     }

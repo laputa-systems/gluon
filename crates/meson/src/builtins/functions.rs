@@ -4,6 +4,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::Command;
 
+use crate::command_templates::{file_name, file_stem, substitute};
 use crate::mtest::plan::{EnvChanges, Protocol, TestSetup};
 use crate::configure::{self, Template};
 use crate::objects::*;
@@ -968,7 +969,14 @@ fn build_target_common(
     };
 
     // One directory can have a program and both kinds of library with one name.
-    let id = format!("{}@{}@{}", name, vm.current_subdir, type_str);
+    // A module counts as a shared library, as in Meson.
+    let kind = if type_str == "shared_module" { "shared_library" } else { type_str };
+    // Its own suffix is part of a target's identity, as in Meson.
+    let suffix = name_suffix.as_ref().map(|suffix| format!(".{suffix}")).unwrap_or_default();
+    let id = format!("{name}{suffix}@{}@{kind}", vm.current_subdir);
+    if vm.build_data.targets.iter().any(|target| target.id == id) {
+        return Err(already_exists(&name));
+    }
     let subdir = vm.current_subdir.clone();
 
     // Compute output name
@@ -1103,16 +1111,14 @@ fn refuse_fixed_position_code(vm: &VM, target: &BuildTarget) -> Result<(), Strin
     if !matches!(target.target_type, TargetType::SharedLibrary | TargetType::SharedModule) {
         return Ok(());
     }
-    let whole = target.link_whole.iter().map(|library| match library {
-        Object::BothLibraries(_, static_library) => static_library.as_ref(),
-        library => library,
+    let linked = target.link_with.iter().filter_map(|library| match library {
+        Object::BothLibraries(preferred, _) => preferred.library("static_library"),
+        library => library.library("static_library"),
     });
-    for library in target.link_with.iter().chain(whole) {
-        let Object::BuildTarget(reference) = library else {
-            continue;
-        };
+    let whole = target.link_whole.iter().filter_map(|library| library.library("static_library"));
+    for reference in linked.chain(whole) {
         let linked = vm.build_data.targets.iter().find(|linked| {
-            linked.id == reference.id && linked.target_type == TargetType::StaticLibrary && reference.target_type == "static_library"
+            linked.id == reference.id && linked.target_type == TargetType::StaticLibrary
         });
         if let Some(linked) = linked
             && !TargetOptions::of_target(&vm.build_data, linked).has_pic(linked)
@@ -1124,6 +1130,10 @@ fn refuse_fixed_position_code(vm: &VM, target: &BuildTarget) -> Result<(), Strin
         }
     }
     Ok(())
+}
+
+fn already_exists(name: &str) -> String {
+    format!("Tried to create target \"{name}\", but a target of that name already exists.")
 }
 
 fn parse_darwin_versions(value: Option<&Object>) -> Option<(String, String)> {
@@ -1411,10 +1421,16 @@ fn builtin_library(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
 fn builtin_both_libraries(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
     let shared = build_target_common(vm, args, TargetType::SharedLibrary, false)?;
     let static_lib = build_target_common(vm, args, TargetType::StaticLibrary, false)?;
-    Ok(Object::BothLibraries(
-        Box::new(shared),
-        Box::new(static_lib),
-    ))
+    let option = |name: &str| match vm.options.get(name) {
+        Some(Object::String(value)) => value.as_str(),
+        _ => "shared",
+    };
+    let preferred = match option("default_both_libraries") {
+        "auto" => option("default_library"),
+        kind => kind,
+    };
+    let (preferred, other) = if preferred == "static" { (static_lib, shared) } else { (shared, static_lib) };
+    Ok(Object::BothLibraries(Box::new(preferred), Box::new(other)))
 }
 
 pub(crate) fn builtin_shared_module(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
@@ -2536,7 +2552,16 @@ pub(crate) fn builtin_custom_target(vm: &mut VM, args: &[CallArg]) -> Result<Obj
 
     let mut input = Vec::new();
     if let Some(input_obj) = VM::get_arg_value(args, "input") {
-        collect_input_parts(vm, input_obj, &mut input)?;
+        let mut items = Vec::new();
+        flatten_objects(input_obj, &mut items);
+        for item in items {
+            if let Object::ExtractedObjects(objects) = item {
+                input.push(format!("<objects:{}>", vm.build_data.input_objects.len()));
+                vm.build_data.input_objects.push(objects);
+            } else {
+                collect_input_parts(vm, &item, &mut input)?;
+            }
+        }
     }
 
     let mut depend_files = Vec::new();
@@ -2558,6 +2583,16 @@ pub(crate) fn builtin_custom_target(vm: &mut VM, args: &[CallArg]) -> Result<Obj
         }
         _ => {}
     }
+    // The names and the number of extracted objects aren't known yet, so no output can be named
+    // after them or after an input that follows them.
+    let is_objects = |input: &String| input.starts_with("<objects:");
+    let known_inputs = &input[..input.iter().position(is_objects).map_or(input.len(), |index| index + 1)];
+    let output = substitute(&output, known_inputs, &[]).map_err(|error| format!("custom_target '{name}': {error}"))?;
+    if output.iter().any(|output| output.contains("<objects:")) {
+        return Err(format!("custom_target '{name}': an output can't be named after extracted objects"));
+    }
+    // A target without a name has that of its first output.
+    let name = if name.is_empty() { output.first().cloned().unwrap_or_default() } else { name };
 
     let names = output.iter().chain(VM::get_positional_args(args).first().map(|_| &name));
     for name in names {
@@ -2574,7 +2609,11 @@ pub(crate) fn builtin_custom_target(vm: &mut VM, args: &[CallArg]) -> Result<Obj
     let build_by_default = VM::get_arg_bool(args, "build_by_default", install || build_always);
     refuse_unsupported(args, "custom_target", "build_subdir")?;
     let build_always_stale = VM::get_arg_bool(args, "build_always_stale", build_always);
-    let depfile = VM::get_arg_str(args, "depfile", usize::MAX).map(String::from);
+    let depfile = VM::get_arg_str(args, "depfile", usize::MAX)
+        .map(|depfile| match input.first() {
+            Some(first) => depfile.replace("@BASENAME@", &file_stem(first)).replace("@PLAINNAME@", &file_name(first)),
+            None => depfile.to_string(),
+        });
     let mut ct_depends: Vec<Object> = Vec::new();
     if let Some(depends) = VM::get_arg_value(args, "depends") {
         push_custom_target_depends(depends, &mut ct_depends);
@@ -2590,6 +2629,9 @@ pub(crate) fn builtin_custom_target(vm: &mut VM, args: &[CallArg]) -> Result<Obj
     let ct_env = env_argument(args)?;
 
     let id = format!("custom_target:{}@{}", name, vm.current_subdir);
+    if vm.build_data.custom_targets.iter().any(|target| target.id == id) {
+        return Err(already_exists(&name));
+    }
     let subdir = vm.current_subdir.clone();
 
     let ct = CustomTarget {
@@ -2656,6 +2698,7 @@ fn builtin_run_target(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
     }
     let env = env_argument(args)?;
     check_target_name(vm, &name)?;
+    refuse_second_run_target(vm, &name)?;
     Ok(record_run_target(vm, name, command, depends, env))
 }
 
@@ -2672,7 +2715,15 @@ fn builtin_alias_target(vm: &mut VM, args: &[CallArg]) -> Result<Object, String>
         push_custom_target_depends(target, &mut depends);
     }
     check_target_name(vm, name)?;
+    refuse_second_run_target(vm, name)?;
     Ok(record_run_target(vm, name.clone(), Vec::new(), depends, Vec::new()))
+}
+
+fn refuse_second_run_target(vm: &VM, name: &str) -> Result<(), String> {
+    match vm.build_data.run_targets.iter().any(|target| target.name == name && target.subproject == vm.subproject_name) {
+        true => Err(already_exists(name)),
+        false => Ok(()),
+    }
 }
 
 /// Record a target that only runs by name, and return what other targets depend on.
@@ -2953,10 +3004,10 @@ fn builtin_configure_file(vm: &mut VM, args: &[CallArg]) -> Result<Object, Strin
 }
 
 fn substitute_filename_templates(template: &str, inputs: &[String]) -> Result<String, String> {
-    if inputs.is_empty() {
-        return Ok(template.to_string());
+    match substitute(&[template.to_string()], inputs, &[])?.as_slice() {
+        [name] => Ok(name.clone()),
+        _ => Err(format!("'{template}' stands for more than one file")),
     }
-    crate::templates::fill(template, inputs, &[])
 }
 
 fn builtin_vcs_tag(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
@@ -3476,7 +3527,7 @@ fn push_test_depends(value: &Object, depends: &mut Vec<Object>) -> Result<(), St
     match value {
         Object::Array(items) => items.iter().try_for_each(|item| push_test_depends(item, depends))?,
         Object::BuildTarget(_) | Object::CustomTarget(_) | Object::CustomTargetIndex(..) => depends.push(value.clone()),
-        Object::BothLibraries(shared, _) => push_test_depends(shared, depends)?,
+        Object::BothLibraries(preferred, _) => push_test_depends(preferred, depends)?,
         Object::ExternalProgram(_) => {}
         other => return Err(format!("{} not allowed as a dependency for test", other.type_name())),
     }
@@ -4912,7 +4963,7 @@ fn collect_command_parts(
             deps.push(built_target_file(t));
             command.push(target_output_path(&vm.build_root, &t.subdir, output));
         }
-        Object::BothLibraries(shared, _) => collect_command_parts(vm, shared, command, deps),
+        Object::BothLibraries(preferred, _) => collect_command_parts(vm, preferred, command, deps),
         Object::CustomTarget(r) => {
             if let Some(output) = r.outputs.first() {
                 deps.push(Object::File(FileData {
@@ -4944,7 +4995,7 @@ fn push_custom_target_depends(value: &Object, depends: &mut Vec<Object>) {
                 push_custom_target_depends(item, depends);
             }
         }
-        Object::BothLibraries(shared, _) => push_custom_target_depends(shared, depends),
+        Object::BothLibraries(preferred, _) => push_custom_target_depends(preferred, depends),
         Object::BuildTarget(target) => depends.push(built_target_file(target)),
         Object::ExternalProgram(program) => {
             if Path::new(&program.path).is_absolute() {
@@ -4988,6 +5039,13 @@ pub(crate) fn collect_input_parts(vm: &VM, obj: &Object, input: &mut Vec<String>
         Object::String(name) => {
             named_source(vm, name)?;
             input.push(name.clone());
+        }
+        Object::BuildTarget(t) => {
+            input.push(target_output_path(&vm.build_root, &t.subdir, t.outputs.first().unwrap_or(&t.name)));
+        }
+        Object::BothLibraries(preferred, _) => collect_input_parts(vm, preferred, input)?,
+        Object::GeneratedList(list) => {
+            input.extend(list.outputs.iter().map(|output| target_output_path(&vm.build_root, &list.subdir, output)));
         }
         other => input.push(other.to_string_value()),
     }

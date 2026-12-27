@@ -173,11 +173,12 @@ fn names_can_hold_blanks() {
     let p = Project::new("blank $names");
     p.write("src/a dir/in put.txt", "#define VALUE 5\n");
     p.write("src/a dir/listed", "");
+    p.write("src/a dir/make.sh", "cp \"$1\" \"$2\" && echo 'gen\\ erated.h: ../src/a\\ dir/listed' > \"$3\"\n");
     p.write("src/a dir/li b.c", "int part(void) { return 2; }\n");
     p.write("src/a dir/sh.c", "int other(void) { return 3; }\n");
     p.write("src/a dir/ma in.c", "#include \"gen erated.h\"\nint part(void);\nint other(void);\nint main(void) { return VALUE * 10 + part() + other(); }\n");
     p.write("src/a dir/meson.build", "part = static_library('pa rt', 'li b.c')\nother = shared_library('oth er', 'sh.c')\n");
-    let build = "project('p', 'c')\nsubdir('a dir')\nheader = custom_target('h', input: 'a dir/in put.txt', output: 'gen erated.h', depfile: 'gen erated.d', command: ['sh', '-c', 'cp \"$1\" \"$2\" && echo \"gen\\\\ erated.h: ../src/a\\\\ dir/listed\" > \"$3\"', 'x', '@INPUT@', '@OUTPUT@', '@DEPFILE@'])\nexecutable('ma in', 'a dir/ma in.c', header, link_with: [part, other])\n";
+    let build = "project('p', 'c')\nsubdir('a dir')\nheader = custom_target('h', input: 'a dir/in put.txt', output: 'gen erated.h', depfile: 'gen erated.d', command: ['sh', files('a dir/make.sh'), '@INPUT@', '@OUTPUT@', '@DEPFILE@'])\nexecutable('ma in', 'a dir/ma in.c', header, link_with: [part, other])\n";
     p.succeeds(build, &[]);
     assert_eq!(p.builds_and_runs("ma in"), Some(55));
     // A changed header is noticed through the depfile of the compiler.

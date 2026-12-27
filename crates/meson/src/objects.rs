@@ -53,7 +53,8 @@ pub enum Object {
     File(FileData),
     /// Module object (returned by import())
     Module(String),
-    /// Both libraries (shared + static)
+    /// The result of both_libraries(): the library that is used unless one is asked for, then the
+    /// other.
     BothLibraries(Box<Object>, Box<Object>),
     /// Generated list from generator.process()
     GeneratedList(GeneratedListData),
@@ -144,6 +145,15 @@ impl Object {
             Object::CustomTargetIndex(_, _) => "custom_idx",
             Object::SourceSet(_) => "source_set",
             Object::SourceSetResult(_) => "source_set_result",
+        }
+    }
+
+    /// The library of `kind`, such as "static_library", if this is a library of that kind or both.
+    pub fn library(&self, kind: &str) -> Option<&BuildTargetRef> {
+        match self {
+            Object::BuildTarget(target) => (target.target_type == kind).then_some(target),
+            Object::BothLibraries(preferred, other) => preferred.library(kind).or_else(|| other.library(kind)),
+            _ => None,
         }
     }
 

@@ -9,6 +9,7 @@ pub mod backend;
 pub mod builtins;
 mod check_args;
 pub mod cli;
+mod command_templates;
 mod configure;
 pub mod help;
 pub mod compiler;
@@ -31,7 +32,6 @@ pub mod options;
 pub mod parser;
 mod symbol_extractor;
 mod target_options;
-mod templates;
 pub mod vm;
 pub mod wrap;
 

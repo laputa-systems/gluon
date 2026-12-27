@@ -45,10 +45,10 @@ pub fn call_args(names: Vec<Option<String>>, values: Vec<Object>) -> Result<Vec<
     Ok(args)
 }
 
-/// What stands for both_libraries() where one library is meant: the shared one.
+/// What stands for both_libraries() where one library is meant: the preferred one.
 fn one_library(value: Object) -> Object {
     match value {
-        Object::BothLibraries(shared, _) => *shared,
+        Object::BothLibraries(preferred, _) => *preferred,
         Object::Array(items) => Object::Array(items.into_iter().map(one_library).collect()),
         Object::Dict(entries) => Object::Dict(entries.into_iter().map(|(key, value)| (key, one_library(value))).collect()),
         other => other,
@@ -208,6 +208,8 @@ pub struct BuildData {
     pub custom_targets: Vec<CustomTarget>,
     /// The indexes in `custom_targets` of explicit custom_target declarations.
     pub custom_target_definitions: HashSet<usize>,
+    /// The objects that the input `<objects:INDEX>` of a custom target stands for.
+    pub input_objects: Vec<crate::objects::ExtractedObjects>,
     pub preprocess_targets: Vec<PreprocessTarget>,
     pub tests: Vec<TestDef>,
     pub benchmarks: Vec<TestDef>,

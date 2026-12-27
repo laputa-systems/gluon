@@ -1397,7 +1397,12 @@ fn dep_as_link_whole(_vm: &mut VM, obj: &Object, _args: &[CallArg]) -> Result<Ob
     for library in std::mem::take(&mut whole.link_with) {
         crate::builtins::functions::flatten_objects(&library, &mut libraries);
     }
-    if libraries.iter().any(|library| matches!(library, Object::BuildTarget(t) if t.target_type == "shared_library")) {
+    for library in &mut libraries {
+        if let Object::BothLibraries(preferred, _) = library {
+            *library = preferred.as_ref().clone();
+        }
+    }
+    if libraries.iter().any(|library| library.library("shared_library").is_some()) {
         return Err("Cannot convert a dependency to link_whole when it contains a SharedLibrary".to_string());
     }
     whole.link_whole.extend(libraries);
@@ -2591,19 +2596,11 @@ fn generator_process(vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Obje
 // ---- Both libraries methods ----
 
 fn both_libs_shared(_vm: &mut VM, obj: &Object, _args: &[CallArg]) -> Result<Object, String> {
-    if let Object::BothLibraries(shared, _) = obj {
-        Ok(*shared.clone())
-    } else {
-        Err("Not both_libraries".to_string())
-    }
+    obj.library("shared_library").cloned().map(Object::BuildTarget).ok_or_else(|| "Not both_libraries".to_string())
 }
 
 fn both_libs_static(_vm: &mut VM, obj: &Object, _args: &[CallArg]) -> Result<Object, String> {
-    if let Object::BothLibraries(_, static_lib) = obj {
-        Ok(*static_lib.clone())
-    } else {
-        Err("Not both_libraries".to_string())
-    }
+    obj.library("static_library").cloned().map(Object::BuildTarget).ok_or_else(|| "Not both_libraries".to_string())
 }
 
 // ---- File methods ----

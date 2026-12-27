@@ -35,7 +35,7 @@ pub struct Toolchain {
 fn linked_references(target: &BuildTarget) -> impl Iterator<Item = &BuildTargetRef> {
     target.link_with.iter().chain(target.link_whole.iter()).filter_map(|object| match object {
         Object::BuildTarget(reference) => Some(reference),
-        Object::BothLibraries(shared, _) => match &**shared {
+        Object::BothLibraries(preferred, _) => match &**preferred {
             Object::BuildTarget(reference) => Some(reference),
             _ => None,
         },
@@ -110,7 +110,7 @@ impl NinjaBackend {
 
         // Custom targets
         for ct in &build_data.custom_targets {
-            self.write_custom_target(&mut out, ct)?;
+            self.write_custom_target(&mut out, ct, build_data)?;
         }
 
         self.write_regeneration(&mut out, build_data);
@@ -670,7 +670,7 @@ impl NinjaBackend {
         files
     }
 
-    fn write_custom_target(&self, out: &mut String, ct: &CustomTarget) -> Result<(), String> {
+    fn write_custom_target(&self, out: &mut String, ct: &CustomTarget, build_data: &BuildData) -> Result<(), String> {
         let target_dir = if ct.subdir.is_empty() {
             String::new()
         } else {
@@ -682,7 +682,7 @@ impl NinjaBackend {
             .iter()
             .map(|o| format!("{}{}", target_dir, o))
             .collect();
-        self.write_custom_command(out, ct, &outputs, &format!("Generating {}", ct.name))?;
+        self.write_custom_command(out, ct, &outputs, &format!("Generating {}", ct.name), build_data)?;
         writeln!(out).unwrap();
         Ok(())
     }
@@ -693,6 +693,7 @@ impl NinjaBackend {
         ct: &CustomTarget,
         outputs: &[String],
         description: &str,
+        build_data: &BuildData,
     ) -> Result<(), String> {
         let target_dir = if ct.subdir.is_empty() {
             String::new()
@@ -708,32 +709,41 @@ impl NinjaBackend {
                 format!("{}/{}/{}", self.build_to_source, ct.subdir, i)
             }
         };
-        let inputs: Vec<String> = ct.input.iter().map(source_path).collect();
-
-        let private_dir = outputs.first().map(|output| format!("{output}.p"));
-        let mut command = Vec::new();
+        let mut inputs: Vec<String> = Vec::with_capacity(ct.input.len());
+        for input in &ct.input {
+            match input.strip_prefix("<objects:").and_then(|index| index.strip_suffix('>')?.parse::<usize>().ok()) {
+                Some(index) => inputs.extend(self.extracted_objects(build_data, &build_data.input_objects[index..=index])?),
+                None => inputs.push(source_path(input)),
+            }
+        }
+        let private_dir = outputs.first().map(|output| format!("{output}.p")).unwrap_or_default();
+        let mut command_parts = Vec::with_capacity(ct.command.len());
         for part in &ct.command {
             let mut part = part
                 .replace("@SOURCE_ROOT@", &self.build_to_source)
                 .replace("@BUILD_ROOT@", ".")
                 .replace("@CURRENT_SOURCE_DIR@", &format!("{}/{}", self.build_to_source, ct.subdir));
             if part.contains("@DEPFILE@") {
-                let depfile = ct.depfile.as_ref().ok_or_else(|| {
-                    format!("Custom target '{}' has @DEPFILE@ but no depfile keyword argument.", ct.name)
-                })?;
+                let depfile = ct.depfile.as_ref()
+                    .ok_or_else(|| format!("Custom target '{}' has @DEPFILE@ but no depfile keyword argument.", ct.name))?;
                 part = part.replace("@DEPFILE@", &format!("{target_dir}{depfile}"));
             }
-            if let Some(private_dir) = private_dir.as_ref().filter(|_| part.contains("@PRIVATE_DIR@")) {
-                let path = Path::new(&self.build_root).join(private_dir);
-                std::fs::create_dir_all(&path).map_err(|error| format!("Cannot make {}: {error}", path.display()))?;
-                part = part.replace("@PRIVATE_DIR@", private_dir);
+            if part.contains("@PRIVATE_DIR@") {
+                let path = Path::new(&self.build_root).join(&private_dir);
+                std::fs::create_dir_all(&path).map_err(|error| format!("cannot create {}: {error}", path.display()))?;
+                part = part.replace("@PRIVATE_DIR@", &private_dir);
             }
-            command.push(part);
+            command_parts.push(part);
         }
         // The output of a run target is only its name.
         let name = [ct.name.clone()];
         let files = if ct.output.is_empty() { &name } else { outputs };
-        let command_parts = crate::templates::substitute(&command, &inputs, files)?;
+        let mut command_parts = crate::command_templates::substitute(&command_parts, &inputs, files)
+            .map_err(|error| format!("custom target '{}': {error}", ct.name))?;
+        // Meson does this on every system, so projects can't rely on a backslash.
+        for part in command_parts.iter_mut().skip(1) {
+            *part = part.replace('\\', "/");
+        }
 
         let rule = if ct.depfile.is_some() {
             "CUSTOM_COMMAND_DEP"
@@ -1041,7 +1051,7 @@ impl NinjaBackend {
             let output = format!("meson-internal__{name}");
             writeln!(out, "build {listed_name}: phony {}", escape_build_path(&output)).unwrap();
             writeln!(out).unwrap();
-            self.write_custom_command(out, &command, &[output], &format!("Running external command {}", target.name))?;
+            self.write_custom_command(out, &command, &[output], &format!("Running external command {}", target.name), build_data)?;
             writeln!(out, "  pool = console").unwrap();
             writeln!(out).unwrap();
         }
@@ -1331,7 +1341,7 @@ impl NinjaBackend {
     fn object_target_path(obj: &Object) -> Option<String> {
         match obj {
             Object::BuildTarget(r) => Some(Self::build_target_ref_path(r)),
-            Object::BothLibraries(shared, _) => match &**shared {
+            Object::BothLibraries(preferred, _) => match &**preferred {
                 Object::BuildTarget(r) => Some(Self::build_target_ref_path(r)),
                 _ => None,
             },
@@ -1404,14 +1414,7 @@ impl NinjaBackend {
     fn absorbed_whole_archive_objects(&self, build_data: &BuildData, target: &BuildTarget) -> Result<Vec<String>, String> {
         let mut objects = Vec::new();
         for obj in &target.link_whole {
-            let reference = match obj {
-                Object::BuildTarget(r) => r,
-                Object::BothLibraries(_, static_lib) => match &**static_lib {
-                    Object::BuildTarget(r) => r,
-                    _ => continue,
-                },
-                _ => continue,
-            };
+            let Some(reference) = obj.library("static_library") else { continue };
             let Some(library) = build_data.targets.iter().find(|candidate| {
                 candidate.id == reference.id && candidate.target_type == TargetType::StaticLibrary
             }) else {
@@ -1461,8 +1464,8 @@ impl NinjaBackend {
                     }
                 }
             }
-            Object::BothLibraries(shared, _) => {
-                self.collect_custom_link_object(build_data, shared, result, seen);
+            Object::BothLibraries(preferred, _) => {
+                self.collect_custom_link_object(build_data, preferred, result, seen);
             }
             Object::CustomTarget(reference) => {
                 if let Some(full) = build_data
@@ -1920,7 +1923,7 @@ fn linked_targets<'a>(build_data: &'a BuildData, target: &'a BuildTarget) -> Vec
     fn collect<'a>(build_data: &'a BuildData, object: &'a Object, result: &mut Vec<&'a BuildTarget>, seen: &mut HashSet<&'a str>) {
         let reference = match object {
             Object::BuildTarget(reference) => reference,
-            Object::BothLibraries(shared, _) => match &**shared {
+            Object::BothLibraries(preferred, _) => match &**preferred {
                 Object::BuildTarget(reference) => reference,
                 _ => return,
             },
@@ -1976,7 +1979,7 @@ fn external_library_dirs(build_data: &BuildData, target: &BuildTarget, source_ro
                     collect(build_data, nested, libraries, seen);
                 }
             }
-            Object::BothLibraries(shared, _) => collect(build_data, shared, libraries, seen),
+            Object::BothLibraries(preferred, _) => collect(build_data, preferred, libraries, seen),
             Object::Array(items) => items.iter().for_each(|item| collect(build_data, item, libraries, seen)),
             Object::BuildTarget(reference) if !seen.contains(&reference.id.as_str()) => {
                 seen.push(&reference.id);
@@ -2077,7 +2080,7 @@ fn shared_libraries<'a>(build_data: &'a BuildData, target: &'a BuildTarget) -> V
         }
         for linked in target.link_with.iter().chain(&target.link_whole) {
             let linked = match linked {
-                Object::BothLibraries(shared, _) => shared,
+                Object::BothLibraries(preferred, _) => preferred,
                 linked => linked,
             };
             if let Object::BuildTarget(linked) = linked {
