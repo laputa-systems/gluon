@@ -7,7 +7,6 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::process::Command;
 
-/// Resolve the pkg-config command, honoring meson.override_find_program('pkg-config', ...).
 /// How to ask pkg-config: the command and the variables that it gets.
 pub(crate) struct PkgConfig {
     command: Vec<String>,
