@@ -100,6 +100,7 @@ macro_rules! cli_command_setup { () => { "setup" }; }
 macro_rules! cli_command_static_link { () => { "static-link" }; }
 macro_rules! cli_command_status { () => { "status" }; }
 macro_rules! cli_command_subprojects { () => { "subprojects" }; }
+macro_rules! cli_command_symbolextractor { () => { "symbolextractor" }; }
 macro_rules! cli_command_test { () => { "test" }; }
 macro_rules! cli_command_update { () => { "update" }; }
 macro_rules! cli_command_vcstagger { () => { "vcstagger" }; }
