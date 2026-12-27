@@ -1564,8 +1564,6 @@ pub fn split_command(value: &str) -> Vec<String> {
     value.split_whitespace().map(str::to_string).collect()
 }
 
-/// Publish the updated private command line without a partial snapshot or
-/// following a preexisting temporary path. A failed write leaves the prior one.
 /// Every option given for a build directory, from its saved command line. One
 /// that an older Gluon wrote lists only those of the last setup.
 fn saved_given_options(saved: &deser_value::Value) -> Vec<(String, String)> {
@@ -1631,6 +1629,8 @@ fn empty_build_directory(build_dir: &Path, private_dir: &Path) -> Result<(), Str
     Ok(())
 }
 
+/// Publish the updated private command line without a partial snapshot or
+/// following a preexisting temporary path. A failed write leaves the prior one.
 fn publish_command_line(path: &Path, contents: &str) -> std::io::Result<()> {
     use std::io::Write;
     let temporary = path.with_extension(format!("txt.new-{}", std::process::id()));
