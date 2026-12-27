@@ -89,6 +89,9 @@ Gates, narrowest first:
 
 ## Consumer checks
 
+- [`tests/consumers`](../tests/consumers/README.md) sets up, builds and installs 13 pinned
+  projects with the reference tools and with gluon, and compares what they install. It runs on
+  Linux, by hand.
 - FFmpeg-build's `build_dav1d` builds and installs the locked archive through
   Meson and Ninja. Verify the installed library with a linked decoder check.
 - Laputa's `packages/gluon/proof.xsh` covers shell-free setup, build and

@@ -10,16 +10,6 @@ Next: 72
 - **Fix with:** reference-parity
 - **Effort:** M
 
-### GLU-58 · P2 · No check in this repository builds real projects
-
-- **Area:** tests
-- **Where:** `tests/consumers`, `docs/testing.md`
-- **Problem:** The differential fixtures are small, so faults that only real projects reach are found after a release, in the consumers' repositories.
-- **Recommendation:** Set up, build and install pinned releases of 13 projects with the pinned Meson and Ninja and with gluon, in new build directories, and compare the setup result, the installed paths, their modes and the contents of generated files.
-- **Acceptance:** One command reports each project as passed, failed or not run. A missing archive or build dependency is reported as not run and never as a pass.
-- **Fix with:** reference-parity
-- **Effort:** M
-
 ### GLU-68 · P2 · CC_LD and CXX_LD are ignored
 
 - **Area:** meson
