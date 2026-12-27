@@ -55,111 +55,10 @@ fn text(output: &Output) -> String {
     format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
 }
 
-
-/// A stand-in for a tool of GLib: writes its name and arguments to the output that they name.
-const TOOL: &str = r#"#!/bin/sh
-output=
-for argument; do
-    case "$previous" in --output|--target) output=$argument ;; esac
-    previous=$argument
-done
-{ echo "${0##*/}"; printf '[%s]\n' "$@"; } > "${output:-/dev/stdout}"
-"#;
-
-const TOOLS: &[&str] = &["gdbus-codegen", "glib-compile-resources", "glib-compile-schemas", "glib-genmarshal", "glib-mkenums"];
-
-impl Project {
-    /// A project that finds the stand-ins, and works on `input.xml`.
-    fn with_tools(name: &str, build: &str) -> Self {
-        use std::os::unix::fs::PermissionsExt;
-        let overrides: String = TOOLS.iter().map(|tool| format!("meson.override_find_program('{tool}', files('tools/{tool}'))\n")).collect();
-        let project = Self::new(name, &format!("project('p', 'c')\n{overrides}gnome = import('gnome')\n{build}"));
-        for tool in TOOLS {
-            project.write(&format!("tools/{tool}"), TOOL);
-            fs::set_permissions(project.0.join("tools").join(tool), fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        project.write("input.xml", "");
-        project
-    }
-
-    /// What a stand-in wrote.
-    fn arguments(&self, output: &str) -> String {
-        fs::read_to_string(self.0.join("build").join(output)).unwrap().replace("]\n", "] ").replace('\n', " ")
-    }
-}
-
 fn has(text: &str, wanted: &[&str]) {
     for part in wanted {
         assert!(text.contains(part), "no {part} in {text}");
     }
-}
-
-#[test]
-fn gnome_gives_its_tools_what_they_need() {
-    let project = Project::with_tools(
-        "gnome",
-        "made = custom_target('made', output: 'made.txt', command: ['touch', '@OUTPUT@'])
-gnome.compile_resources('res', 'input.xml', source_dir: 'data', dependencies: made, c_name: 'other', extra_args: '--more')
-gnome.gdbus_codegen('bus', 'input.xml', interface_prefix: 'org.p.', namespace: 'P', autocleanup: 'none', annotations: ['a', 'b', 'c'])
-gnome.mkenums('enums.h', sources: 'input.xml', fhead: 'head', vprod: 'value', identifier_prefix: 'P', install_header: true)
-simple = gnome.mkenums_simple('simple', sources: 'input.xml', function_prefix: '_', decorator: 'extern')
-marshal = gnome.genmarshal('marshal', sources: 'input.xml', prefix: 'p_marshal', internal: true)
-alias_target('code', simple, marshal)
-",
-    );
-    project.setup();
-    project.passes(&["compile", "-C", "build"]);
-    project.passes(&["compile", "-C", "build", "code"]);
-    let resources = project.arguments("res.c");
-    has(&resources, &["[../input.xml]", "[--sourcedir] [../data] [--sourcedir] [.] [--sourcedir] [..]", "[--c-name] [other]"]);
-    has(&resources, &["[--internal]", "[--target] [res.c] [--more]", "[--dependency-file] [res.c.d]"]);
-    assert!(!project.arguments("res.h").contains("--dependency-file"));
-    let common = "[--c-generate-autocleanup] [none] [--interface-prefix] [org.p.] [--c-namespace] [P] [--annotate] [a] [b] [c]";
-    has(&project.arguments("bus.c"), &[common, "[--body] [--output] [bus.c] [../input.xml]"]);
-    has(&project.arguments("bus.h"), &[common, "[--header] [--output] [bus.h] [../input.xml]"]);
-    has(&project.arguments("enums.h"), &["[--fhead] [head] [--identifier-prefix] [P] [--vprod] [value]", "input.xml]"]);
-    has(&project.arguments("simple.c"), &["#include \"simple.h\" #include \"input.xml\"", "_@enum_name@_get_type (void)", "[--vtail]"]);
-    has(&project.arguments("simple.h"), &["#pragma once", "extern GType _@enum_name@_get_type (void);", "G_END_DECLS"]);
-    has(&project.arguments("marshal.c"), &["[--prefix] [p_marshal] [--internal]", "[--body] [../input.xml] [--include-header] [marshal.h]"]);
-    has(&project.arguments("marshal.h"), &["[--header] [../input.xml] [--pragma-once]"]);
-    let plan = fs::read_to_string(project.0.join("build/meson-info/intro-installed.json")).unwrap();
-    assert!(plan.contains("include/enums.h"), "{plan}");
-}
-
-#[test]
-fn enums_come_from_a_template() {
-    let project = Project::with_tools(
-        "template",
-        "both = gnome.mkenums('enums', sources: 'input.xml', h_template: 'enums.h.in', c_template: 'enums.c.in')
-custom_target('use', input: both[0], output: 'use', command: ['cp', '@INPUT@', '@OUTPUT@'], build_by_default: true)
-",
-    );
-    project.write("enums.h.in", "");
-    project.write("enums.c.in", "");
-    project.setup();
-    project.passes(&["compile", "-C", "build"]);
-    has(&project.arguments("use"), &["[--template] ", "enums.c.in] ", "input.xml]"]);
-    // The code includes the header.
-    assert!(project.0.join("build/enums.h").exists());
-}
-
-/// Databases that programs read are brought up to date, but not in a staged installation.
-#[test]
-fn an_installation_updates_the_databases_of_the_system() {
-    let project = Project::with_tools("post-install", "gnome.compile_schemas()\ngnome.post_install(glib_compile_schemas: true)\ngnome.post_install(glib_compile_schemas: true)\n");
-    let tool = "#!/bin/sh\necho \"$@\" >> \"$(dirname \"$0\")/../ran\"\n[ \"$1\" != --targetdir ] || touch \"$2/gschemas.compiled\"\n";
-    project.write("tools/glib-compile-schemas", tool);
-    let prefix = project.0.join("prefix");
-    project.setup();
-    project.passes(&["configure", "build", &format!("-Dprefix={}", prefix.display())]);
-    project.passes(&["compile", "-C", "build"]);
-    let ran = || fs::read_to_string(project.0.join("ran")).unwrap();
-    assert_eq!(ran(), "--targetdir . ..\n");
-    let staged = project.0.join("staged");
-    project.passes(&["install", "-C", "build", "--destdir", staged.to_str().unwrap()]);
-    assert_eq!(ran(), "--targetdir . ..\n");
-    project.passes(&["install", "-C", "build"]);
-    assert_eq!(ran(), format!("--targetdir . ..\n{}/share/glib-2.0/schemas\n", prefix.display()));
 }
 
 /// The names that stand for files and directories in a command.
@@ -192,6 +91,23 @@ custom_target('t', input: ['one.a.c', 'two.b'], output: 'here', build_by_default
     }
 }
 
+/// Nothing that the fleet builds needs it. A project can name it where it isn't reached.
+#[test]
+fn the_gnome_module_is_not_supported() {
+    let project = Project::new("gnome", "project('p')\nif get_option('docs')\n  subdir('docs')\nendif\n");
+    project.write("meson.options", "option('docs', type: 'boolean', value: false)\n");
+    project.write("docs/meson.build", "gnome = import('gnome')\ngnome.gtkdoc('p', src_dir: '.', main_xml: 'p.xml')\n");
+    project.setup();
+    let output = project.meson(&["setup", "with-docs", ".", "-Ddocs=true"]);
+    assert!(!output.status.success());
+    assert!(text(&output).contains("Gluon does not support the module 'gnome'"), "{}", text(&output));
+    project.write(
+        "meson.build",
+        "project('p')\nassert(not import('gnome', required: false).found())\nassert(is_disabler(import('gnome', required: false, disabler: true)))\n",
+    );
+    project.setup();
+}
+
 #[test]
 fn keywords_of_methods_are_known_or_refused() {
     let project = Project::new("methods", "");
@@ -199,7 +115,6 @@ fn keywords_of_methods_are_known_or_refused() {
         ("meson.get_compiler('c').has_header('stdio.h', requird: true)", "has_header got unknown keyword arguments \"requird\""),
         ("import('fs').read('main.c', encodin: 'x')", "fs.read got unknown keyword arguments \"encodin\""),
         ("import('fs').copyfile('main.c', build_subdir: 'x')", "Gluon does not support the keyword argument \"build_subdir\" of fs.copyfile() yet"),
-        ("import('gnome').generate_gir(executable('e', 'main.c'), namespace: 'E')", "Gluon does not support gnome.generate_gir() yet"),
     ] {
         project.write("meson.build", &format!("project('p', 'c')\n{call}\n"));
         let said = project.refuses();

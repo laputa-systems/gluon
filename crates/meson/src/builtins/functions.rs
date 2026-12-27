@@ -4232,7 +4232,6 @@ fn builtin_import(_vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
         "java",
         "keyval",
         "i18n",
-        "gnome",
         "pkgconfig",
         "cmake",
         "qt4",
@@ -4251,6 +4250,9 @@ fn builtin_import(_vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
 
     // Known unstable-only modules (must be imported with unstable- prefix)
     const UNSTABLE_ONLY_MODULES: &[&str] = &["icestorm", "simd"];
+
+    // Modules of Meson that Gluon leaves out: nothing that the fleet builds needs them.
+    const UNSUPPORTED_MODULES: &[&str] = &["gnome"];
 
     // Normalize: handle unstable_ (underscore) -> unstable- (dash)
     let normalized = if name.starts_with("unstable_") {
@@ -4291,7 +4293,10 @@ fn builtin_import(_vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
             }
         }
         None => {
-            if required {
+            let base = normalized.strip_prefix("unstable-").unwrap_or(&normalized);
+            if required && UNSUPPORTED_MODULES.contains(&base) {
+                Err(format!("Gluon does not support the module '{base}'"))
+            } else if required {
                 Err(format!("Module '{}' not found", name))
             } else if use_disabler {
                 Ok(Object::Disabler)

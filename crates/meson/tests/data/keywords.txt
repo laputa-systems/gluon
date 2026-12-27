@@ -209,14 +209,6 @@ module fs.replace_suffix:
 module fs.size:
 module fs.stem:
 module fs.suffix:
-module gnome.compile_resources: build_by_default c_name dependencies export extra_args gresource_bundle install install_dir install_header source_dir
-module gnome.compile_schemas: build_by_default depend_files
-module gnome.gdbus_codegen: annotations autocleanup build_by_default docbook extra_args install_dir install_header interface_prefix markdown namespace object_manager rst sources
-module gnome.genmarshal: depend_files depends extra_args install_dir install_header internal nostdinc prefix skip_source sources stdinc valist_marshallers
-module gnome.gtkdoc_html_dir:
-module gnome.mkenums: c_template comments depends eprod fhead fprod ftail h_template identifier_prefix install_dir install_header sources symbol_prefix vhead vprod vtail
-module gnome.mkenums_simple: body_prefix decorator function_prefix header_prefix identifier_prefix install_dir install_header sources symbol_prefix
-module gnome.post_install: gio_querymodules glib_compile_schemas gtk_update_icon_cache update_desktop_database update_mime_database
 module i18n.gettext: args data_dirs install install_dir languages msgfmt_args preset
 module i18n.merge_file: args build_by_default data_dirs input install install_dir install_tag output po_dir type
 module modtest.print_hello:

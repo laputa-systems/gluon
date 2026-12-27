@@ -2,11 +2,10 @@ pub mod cmake;
 pub mod cuda;
 pub mod dlang;
 pub mod external_project;
-/// Meson modules: fs, pkgconfig, python, gnome, cmake, rust,
+/// Meson modules: fs, pkgconfig, python, cmake, rust,
 /// i18n, qt, sourceset, keyval, wayland, cuda, hotdoc, java, dlang,
 /// external_project, icestorm.
 pub mod fs;
-pub mod gnome;
 pub mod hotdoc;
 pub mod i18n;
 pub mod icestorm;
@@ -28,7 +27,6 @@ pub fn register_methods(vm: &mut VM) {
     fs::register(vm);
     pkgconfig::register(vm);
     python::register(vm);
-    gnome::register(vm);
     cmake::register(vm);
     rust_mod::register(vm);
     i18n::register(vm);

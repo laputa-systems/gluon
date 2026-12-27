@@ -221,32 +221,6 @@ fn takes_in_method(object: &str, method: &str, name: &str) -> bool {
 
         ("module", "fs.copyfile") => &["build_subdir", "install", "install_dir", "install_mode", "install_tag"],
         ("module", "fs.read") => &["encoding"],
-        ("module", "gnome.compile_resources") => &[
-            "build_by_default", "c_name", "dependencies", "export", "extra_args", "gresource_bundle", "install",
-            "install_dir", "install_header", "source_dir",
-        ],
-        ("module", "gnome.compile_schemas") => &["build_by_default", "depend_files"],
-        ("module", "gnome.gdbus_codegen") => &[
-            "annotations", "autocleanup", "build_by_default", "docbook", "extra_args", "install_dir",
-            "install_header", "interface_prefix", "markdown", "namespace", "object_manager", "rst", "sources",
-        ],
-        ("module", "gnome.genmarshal") => &[
-            "depend_files", "depends", "extra_args", "install_dir", "install_header", "internal", "nostdinc",
-            "prefix", "skip_source", "sources", "stdinc", "valist_marshallers",
-        ],
-        ("module", "gnome.mkenums") => &[
-            "c_template", "comments", "depends", "eprod", "fhead", "fprod", "ftail", "h_template",
-            "identifier_prefix", "install_dir", "install_header", "sources", "symbol_prefix", "vhead", "vprod",
-            "vtail",
-        ],
-        ("module", "gnome.mkenums_simple") => &[
-            "body_prefix", "decorator", "function_prefix", "header_prefix", "identifier_prefix", "install_dir",
-            "install_header", "sources", "symbol_prefix",
-        ],
-        ("module", "gnome.post_install") => &[
-            "gio_querymodules", "glib_compile_schemas", "gtk_update_icon_cache", "update_desktop_database",
-            "update_mime_database",
-        ],
         ("module", "i18n.gettext") => {
             &["args", "data_dirs", "install", "install_dir", "languages", "msgfmt_args", "preset"]
         }
