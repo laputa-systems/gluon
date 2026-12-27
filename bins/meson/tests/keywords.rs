@@ -241,18 +241,40 @@ fn a_dependency_can_become_a_whole_library() {
         "whole",
         "project('p', 'c')
 part = declare_dependency(link_with: static_library('part', 'part.c'))
-all = shared_library('all', 'all.c', dependencies: part.as_link_whole())
-executable('user', 'user.c', link_with: all)
+whole = shared_library('whole', 'whole.c', dependencies: part.as_link_whole())
+executable('user', 'user.c', link_with: whole)
 ",
     );
     project.write("part.c", "int part(void) { return 0; }\n");
-    project.write("all.c", "int all(void) { return 0; }\n");
+    project.write("whole.c", "int whole(void) { return 0; }\n");
     project.write("user.c", "int part(void);\nint main(void) { return part(); }\n");
     project.setup();
     project.passes(&["compile", "-C", "build"]);
 
     project.write("meson.build", "project('p', 'c')\ndeclare_dependency(link_with: shared_library('s', 'part.c')).as_link_whole()\n");
     assert!(project.refuses().contains("Cannot convert a dependency to link_whole"));
+}
+
+/// They would take the place of targets that every build.ninja has.
+#[test]
+fn names_of_the_targets_of_every_project_are_refused() {
+    let project = Project::new("names", "");
+    for (target, name) in [
+        ("executable('all', 'main.c')", "Target name 'all' is reserved"),
+        ("static_library('test', 'main.c')", "Target name 'test' is reserved"),
+        ("run_target('clean', command: ['true'])", "Target name 'clean' is reserved"),
+        ("alias_target('install', executable('e', 'main.c'))", "Target name 'install' is reserved"),
+        ("custom_target('x', output: 'all', command: ['touch', '@OUTPUT@'])", "Target name 'all' is reserved"),
+        ("executable('meson-e', 'main.c')", "Target names starting with 'meson-' are reserved"),
+    ] {
+        project.write("meson.build", &format!("project('p', 'c')\n{target}\n"));
+        assert!(project.refuses().contains(name), "{target}");
+    }
+    // Below the source directory only the file has the name.
+    project.write("meson.build", "project('p', 'c')\nsubdir('sub')\n");
+    project.write("sub/meson.build", "executable('all', '../main.c')\n");
+    project.setup();
+    project.passes(&["compile", "-C", "build"]);
 }
 
 /// Not in the directory where meson was started, which can be the source directory.
