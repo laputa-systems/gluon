@@ -221,6 +221,7 @@ fn takes_in_method(object: &str, method: &str, name: &str) -> bool {
         ("module", "cmake.write_basic_package_version_file") => {
             &["arch_independent", "compatibility", "install_dir", "name", "version"]
         }
+        ("module", "cuda.nvcc_arch_flags" | "cuda.nvcc_arch_readable") => &["detected"],
         // Each keyword goes into the file.
         ("module", "dlang.generate_dub_file") => return true,
         ("module", "fs.copyfile") => &["build_subdir", "install", "install_dir", "install_mode", "install_tag"],
@@ -323,4 +324,51 @@ fn takes_in_qt(method: &str, name: &str) -> bool {
         _ => return false,
     };
     name == "method" || names.contains(&name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    /// What Meson does not have, or has under another name.
+    const NOT_IN_MESON: &[&str] = &[
+        "compiler runs", "custom_tgt found", "dict add", "dict length", "external_program language_version",
+        "file found", "function install_tag", "module found", "module python.find_python",
+        "module python3.find_installation", "str length",
+    ];
+
+    #[test]
+    fn functions_and_methods_take_the_keywords_of_meson() {
+        let reference: BTreeMap<&str, BTreeSet<&str>> = include_str!("../tests/data/keywords.txt")
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .map(|line| line.split_once(':').unwrap())
+            .map(|(method, names)| (method, names.split_whitespace().collect()))
+            .collect();
+        let all: BTreeSet<&str> = reference.values().flatten().copied().chain(["no_such_keyword"]).collect();
+        let mut vm = crate::vm::VM::new();
+        crate::builtins::methods::register(&mut vm);
+        crate::modules::register_methods(&mut vm);
+        crate::builtins::functions::register(&mut vm);
+        let functions = vm.builtins.keys().map(|name| ("function", name.as_str()));
+        let methods = vm.method_registry.keys().map(|(object, method)| (object.as_str(), method.as_str()));
+        let mut wrong = Vec::new();
+        for (object, name) in functions.chain(methods) {
+            let key = format!("{object} {name}");
+            let Some(wanted) = reference.get(key.as_str()) else {
+                assert!(NOT_IN_MESON.contains(&key.as_str()), "{key} is not in the reference");
+                continue;
+            };
+            for keyword in all.iter().filter(|keyword| **keyword != "*") {
+                let is_wanted = wanted.contains("*") || wanted.contains(keyword);
+                let is_taken = if object == "function" { takes(name, keyword) } else { takes_in_method(object, name, keyword) };
+                if is_taken != is_wanted {
+                    wrong.push(format!("{key}: {keyword} should be {}", if is_wanted { "taken" } else { "refused" }));
+                }
+            }
+        }
+        wrong.sort();
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
 }
