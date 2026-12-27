@@ -192,6 +192,24 @@ custom_target('t', input: ['one.a.c', 'two.b'], output: 'here', build_by_default
     }
 }
 
+/// Code for the graphics cards that a version of the toolkit knows.
+#[test]
+fn cuda_architectures_become_flags() {
+    let project = Project::new(
+        "cuda",
+        "project('p')
+cuda = import('unstable-cuda')
+message(cuda.nvcc_arch_flags('11.0', 'Volta', '8.0+PTX'))
+message(cuda.nvcc_arch_readable('12.0', detected: ['4.0', '8.6 9.5', '10.0']))
+message(cuda.nvcc_arch_readable('10.0', '2.1(2.0)', 'Kepler'))
+message(cuda.min_driver_version('11.2.3'))
+",
+    );
+    let said = project.setup();
+    has(&said, &["'arch=compute_70,code=sm_70', '-gencode', 'arch=compute_80,code=sm_80', '-gencode', 'arch=compute_80,code=compute_80'"]);
+    has(&said, &["['sm_86', 'sm_90', 'sm_95', 'compute_90']", "['sm_30', 'sm_35']", "460.32.03"]);
+}
+
 #[test]
 fn keywords_of_methods_are_known_or_refused() {
     let project = Project::new("methods", "");
@@ -201,12 +219,15 @@ fn keywords_of_methods_are_known_or_refused() {
         ("import('fs').copyfile('main.c', build_subdir: 'x')", "Gluon does not support the keyword argument \"build_subdir\" of fs.copyfile() yet"),
         ("import('gnome').generate_gir(executable('e', 'main.c'), namespace: 'E')", "Gluon does not support gnome.generate_gir() yet"),
         ("import('cmake').subproject('s')", "Gluon does not support cmake.subproject() yet"),
-        ("import('i18n').gettext('p', preset: 'gtk')", "\"preset\" must be one of glib"),
     ] {
         project.write("meson.build", &format!("project('p', 'c')\n{call}\n"));
         let said = project.refuses();
         assert!(said.contains(message), "{said}");
     }
+    // Also where the tools for translations are missing.
+    project.write("meson.build", "project('p')\nimport('i18n').gettext('p', preset: 'gtk')\n");
+    let output = Command::new(env!("CARGO_BIN_EXE_meson")).current_dir(&project.0).args(["setup", "bare"]).env("PATH", "").output().unwrap();
+    assert!(text(&output).contains("\"preset\" must be one of glib"), "{}", text(&output));
 }
 
 /// What other projects read to use a library.

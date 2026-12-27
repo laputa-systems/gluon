@@ -82,14 +82,14 @@ fn i18n_gettext(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, 
     };
 
     let source_dir = Path::new(&vm.source_root).join(&vm.current_subdir);
-    let Some(msgfmt) = gettext_program(vm, "msgfmt") else {
-        eprintln!("WARNING: Gettext not found, all translation (po) targets will be ignored.");
-        return Ok(Object::None);
-    };
     let mut args_list: Vec<String> = match VM::get_arg_str(args, "preset", usize::MAX) {
         None => Vec::new(),
         Some("glib") => GLIB_ARGS.iter().map(|arg| arg.to_string()).collect(),
         Some(other) => return Err(format!("i18n.gettext: \"preset\" must be one of glib, not {other}")),
+    };
+    let Some(msgfmt) = gettext_program(vm, "msgfmt") else {
+        eprintln!("WARNING: Gettext not found, all translation (po) targets will be ignored.");
+        return Ok(Object::None);
     };
     for arg in VM::get_arg_string_array(args, "args") {
         if !args_list.contains(&arg) {
