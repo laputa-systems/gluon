@@ -696,6 +696,27 @@ fn builtin_summary(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
     Ok(Object::None)
 }
 
+/// What build.ninja calls the targets that every project has.
+const RESERVED_TARGETS: &[&str] = &[
+    "PHONY", "all", "benchmark", "build.ninja", "clean", "clean-ctlist", "clean-gcda", "clean-gcno", "coverage",
+    "coverage-html", "coverage-text", "coverage-xml", "dist", "distcheck", "install", "phony", "reconfigure",
+    "scan-build", "test", "uninstall",
+];
+
+/// A second target of one of these names makes a build.ninja that ninja can't use, or runs in place of the first.
+fn check_target_name(vm: &VM, name: &str) -> Result<(), String> {
+    if name.trim().is_empty() {
+        return Err("Target name must not be empty.".to_string());
+    }
+    if name.starts_with("meson-") && !name.contains('.') || name.starts_with("meson-internal__") {
+        return Err(format!("Target names starting with 'meson-' are reserved for Meson's internal use, like '{name}'. Please rename."));
+    }
+    if vm.current_subdir.is_empty() && RESERVED_TARGETS.contains(&name) {
+        return Err(format!("Target name '{name}' is reserved for Meson's internal use. Please rename."));
+    }
+    Ok(())
+}
+
 fn build_target_common(
     vm: &mut VM,
     args: &[CallArg],
@@ -727,6 +748,7 @@ fn build_target_common(
             }
         })
         .ok_or("Target name must be a string")?;
+    check_target_name(vm, &name)?;
 
     let mut sources = Vec::new();
     for arg in positional.iter().skip(1) {
@@ -2528,6 +2550,11 @@ pub(crate) fn builtin_custom_target(vm: &mut VM, args: &[CallArg]) -> Result<Obj
         _ => {}
     }
 
+    let names = output.iter().chain(VM::get_positional_args(args).first().map(|_| &name));
+    for name in names {
+        check_target_name(vm, name)?;
+    }
+
     let capture = VM::get_arg_bool(args, "capture", false);
     let feed = VM::get_arg_bool(args, "feed", false);
     let install = VM::get_arg_bool(args, "install", false);
@@ -2619,6 +2646,7 @@ fn builtin_run_target(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
         push_custom_target_depends(value, &mut depends);
     }
     let env = env_argument(args)?;
+    check_target_name(vm, &name)?;
     Ok(record_run_target(vm, name, command, depends, env))
 }
 
@@ -2634,6 +2662,7 @@ fn builtin_alias_target(vm: &mut VM, args: &[CallArg]) -> Result<Object, String>
     for target in targets {
         push_custom_target_depends(target, &mut depends);
     }
+    check_target_name(vm, name)?;
     Ok(record_run_target(vm, name.clone(), Vec::new(), depends, Vec::new()))
 }
 

@@ -78,20 +78,20 @@ fn sanitizers_coverage_and_profiles_reach_the_compiler_and_the_linker() {
         "base",
         "project('p', 'c')
 message('<' + get_option('b_sanitize') + '>')
-executable('all', 'main.c')
+executable('every', 'main.c')
 executable('own', 'main.c', override_options: ['b_coverage=false', 'b_pgo=off'])
 ",
     );
     let said = project.setup(&["-Db_sanitize=undefined,address", "-Db_coverage=true", "-Db_pgo=generate"]);
     assert!(said.contains("<address,undefined>"), "{said}");
     let sanitize = "-fsanitize=undefined,address";
-    has(&project.compile_args("all.p/main.c.o"), &[sanitize, "-fno-omit-frame-pointer", "--coverage", "-fprofile-generate"], &[]);
-    has(&project.link_args("all"), &[sanitize, "--coverage", "-fprofile-generate"], &[]);
+    has(&project.compile_args("every.p/main.c.o"), &[sanitize, "-fno-omit-frame-pointer", "--coverage", "-fprofile-generate"], &[]);
+    has(&project.link_args("every"), &[sanitize, "--coverage", "-fprofile-generate"], &[]);
     has(&project.compile_args("own.p/main.c.o"), &[sanitize], &["--coverage", "-fprofile-generate"]);
     has(&project.link_args("own"), &[sanitize], &["--coverage", "-fprofile-generate"]);
 
     project.setup(&[]);
-    has(&project.compile_args("all.p/main.c.o"), &[], &[sanitize, "--coverage"]);
+    has(&project.compile_args("every.p/main.c.o"), &[], &[sanitize, "--coverage"]);
 }
 
 #[test]
