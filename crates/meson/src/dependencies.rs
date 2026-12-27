@@ -7,20 +7,23 @@ use std::collections::{HashMap, HashSet};
 use std::process::Command;
 
 /// Resolve the pkg-config command, honoring meson.override_find_program('pkg-config', ...).
-fn pkgconfig_command(vm: &VM) -> String {
+/// None if there is none for the machine that the result runs on.
+pub(crate) fn pkgconfig_command(vm: &VM) -> Option<Vec<String>> {
     if let Some(Object::ExternalProgram(p)) = vm.build_data.find_program_overrides.get("pkg-config")
     {
         if p.found && !p.path.is_empty() {
-            return p.path.clone();
+            return Some(vec![p.path.clone()]);
         }
     }
-    "pkg-config".to_string()
+    vm.machines.tool("pkg-config", "PKG_CONFIG")
 }
 
 /// Run a pkg-config invocation, working around missing shebang interpreters (e.g. in
 /// hermetic build sandboxes where `/usr/bin/env` is absent).
-fn run_pkgconfig(cmd: &str, args: &[&str]) -> Option<std::process::Output> {
-    match Command::new(cmd).args(args).output() {
+pub(crate) fn run_pkgconfig(words: &[String], args: &[&str]) -> Option<std::process::Output> {
+    let (cmd, first_args) = words.split_first()?;
+    let args: Vec<&str> = first_args.iter().map(String::as_str).chain(args.iter().copied()).collect();
+    match Command::new(cmd).args(&args).output() {
         Ok(o) => Some(o),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             // Likely a script with a shebang we cannot resolve. Read the shebang
@@ -56,7 +59,7 @@ fn run_pkgconfig(cmd: &str, args: &[&str]) -> Option<std::process::Output> {
             let interp = argv.remove(0);
             argv.push(cmd.to_string());
             for a in args {
-                argv.push((*a).to_string());
+                argv.push(a.to_string());
             }
             Command::new(&interp).args(&argv).output().ok()
         }
@@ -305,7 +308,7 @@ pub fn find_dependency(vm: &mut VM, name: &str, args: &[CallArg]) -> Option<Obje
 fn find_pkgconfig(vm: &VM, name: &str, version_reqs: &[String]) -> Option<Object> {
     let pkg_name = name.to_string();
 
-    let pkgconfig_cmd = pkgconfig_command(vm);
+    let pkgconfig_cmd = pkgconfig_command(vm)?;
     let output = run_pkgconfig(&pkgconfig_cmd, &["--modversion", &pkg_name])?;
 
     if !output.status.success() {
@@ -424,7 +427,13 @@ fn find_cmake(
         args.push(format!("-DCOMPONENTS={}", components.join(";")));
     }
 
-    let output = Command::new("cmake")
+    let cmake = vm.machines.tool("cmake", "CMAKE")?;
+    let cmake = || {
+        let mut command = Command::new(&cmake[0]);
+        command.args(&cmake[1..]);
+        command
+    };
+    let output = cmake()
         .args(&args)
         .current_dir(&probe_dir)
         .output()
@@ -434,7 +443,7 @@ fn find_cmake(
     }
 
     // Get compile flags
-    let compile_output = Command::new("cmake")
+    let compile_output = cmake()
         .args([
             "--find-package",
             &format!("-DNAME={}", name),
@@ -456,7 +465,7 @@ fn find_cmake(
     };
 
     // Get link flags
-    let link_output = Command::new("cmake")
+    let link_output = cmake()
         .args([
             "--find-package",
             &format!("-DNAME={}", name),

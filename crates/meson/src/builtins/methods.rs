@@ -1158,7 +1158,7 @@ fn dep_version(_vm: &mut VM, obj: &Object, _args: &[CallArg]) -> Result<Object, 
     }
 }
 
-fn dep_get_variable(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, String> {
+fn dep_get_variable(vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, String> {
     if let Object::Dependency(d) = obj {
         let positional = VM::get_positional_args(args);
 
@@ -1181,9 +1181,8 @@ fn dep_get_variable(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Obje
                     return Ok(Object::String(val.clone()));
                 }
                 // Try running pkg-config
-                if let Ok(output) = std::process::Command::new("pkg-config")
-                    .args(["--variable", var, &d.name])
-                    .output()
+                if let Some(output) = crate::dependencies::pkgconfig_command(vm)
+                    .and_then(|command| crate::dependencies::run_pkgconfig(&command, &["--variable", var, &d.name]))
                 {
                     if output.status.success() {
                         let val = String::from_utf8_lossy(&output.stdout).trim().to_string();
@@ -1237,7 +1236,7 @@ fn dep_get_variable(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Obje
 }
 
 pub(crate) fn dep_get_pkgconfig_variable(
-    _vm: &mut VM,
+    vm: &mut VM,
     obj: &Object,
     args: &[CallArg],
 ) -> Result<Object, String> {
@@ -1251,9 +1250,8 @@ pub(crate) fn dep_get_pkgconfig_variable(
                 return Ok(Object::String(val.clone()));
             }
             // Try running pkg-config
-            if let Ok(output) = std::process::Command::new("pkg-config")
-                .args(["--variable", &var, &d.name])
-                .output()
+            if let Some(output) = crate::dependencies::pkgconfig_command(vm)
+                .and_then(|command| crate::dependencies::run_pkgconfig(&command, &["--variable", &var, &d.name]))
             {
                 if output.status.success() {
                     let val = String::from_utf8_lossy(&output.stdout).trim().to_string();
@@ -1976,8 +1974,8 @@ fn meson_current_build_dir(
     }
 }
 
-fn meson_is_cross_build(_vm: &mut VM, _obj: &Object, _args: &[CallArg]) -> Result<Object, String> {
-    Ok(Object::Bool(false))
+fn meson_is_cross_build(vm: &mut VM, _obj: &Object, _args: &[CallArg]) -> Result<Object, String> {
+    Ok(Object::Bool(vm.machines.cross.is_some()))
 }
 
 fn meson_is_subproject(vm: &mut VM, _obj: &Object, _args: &[CallArg]) -> Result<Object, String> {
@@ -2006,11 +2004,16 @@ fn meson_get_compiler(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Ob
 }
 
 fn meson_get_cross_property(
-    _vm: &mut VM,
+    vm: &mut VM,
     _obj: &Object,
     args: &[CallArg],
 ) -> Result<Object, String> {
     let positional = VM::get_positional_args(args);
+    if let (Some(file), Some(Object::String(name))) = (&vm.machines.cross, positional.first())
+        && let Some(value) = file.get("properties", name)
+    {
+        return Ok(value.clone());
+    }
     positional
         .get(1)
         .cloned()
@@ -2037,8 +2040,7 @@ fn meson_get_external_property(
 
     let fallback = positional.get(1).cloned().cloned();
 
-    // Look up in native properties
-    if let Some(val) = vm.native_properties.get(&name) {
+    if let Some(val) = vm.machines.of(VM::get_arg_bool(args, "native", false)).get("properties", &name) {
         return Ok(val.clone());
     }
 
@@ -2066,15 +2068,17 @@ fn meson_has_external_property(
             }
         })
         .unwrap_or_default();
-    Ok(Object::Bool(vm.native_properties.contains_key(&name)))
+    let file = vm.machines.of(VM::get_arg_bool(args, "native", false));
+    Ok(Object::Bool(file.get("properties", &name).is_some()))
 }
 
 fn meson_can_run_host_binaries(
-    _vm: &mut VM,
+    vm: &mut VM,
     _obj: &Object,
     _args: &[CallArg],
 ) -> Result<Object, String> {
-    Ok(Object::Bool(true))
+    let wrapper = vm.machines.exe_wrapper().filter(|_| vm.machines.cross.is_some());
+    Ok(Object::Bool(wrapper.is_none_or(|words| !words.is_empty())))
 }
 
 fn flatten_script_arg(value: &Object, out: &mut Vec<Object>) {
@@ -2373,6 +2377,9 @@ fn machine_endian(_vm: &mut VM, obj: &Object, _args: &[CallArg]) -> Result<Objec
 
 fn machine_kernel(_vm: &mut VM, obj: &Object, _args: &[CallArg]) -> Result<Object, String> {
     if let Object::MachineInfo(m) = obj {
+        if m.kernel.is_empty() {
+            return Err("Kernel not defined or could not be autodetected.".to_string());
+        }
         Ok(Object::String(m.kernel.clone()))
     } else {
         Err("Not machine info".to_string())
@@ -2381,6 +2388,9 @@ fn machine_kernel(_vm: &mut VM, obj: &Object, _args: &[CallArg]) -> Result<Objec
 
 fn machine_subsystem(_vm: &mut VM, obj: &Object, _args: &[CallArg]) -> Result<Object, String> {
     if let Object::MachineInfo(m) = obj {
+        if m.subsystem.is_empty() {
+            return Err("Subsystem not defined or could not be autodetected.".to_string());
+        }
         Ok(Object::String(m.subsystem.clone()))
     } else {
         Err("Not machine info".to_string())
@@ -3350,7 +3360,11 @@ fn compiler_runs(vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, 
                 stderr: String::new(),
             }));
         }
-        let result = crate::compilers::run(c, CheckedCode::new(vm, args).source(), &check_args(vm, c, args)?);
+        let wrapper = vm.machines.exe_wrapper().unwrap_or_default();
+        if vm.machines.exe_wrapper().is_some() && wrapper.is_empty() {
+            return Err("Can not run test applications in this cross environment.".to_string());
+        }
+        let result = crate::compilers::run(c, CheckedCode::new(vm, args).source(), &check_args(vm, c, args)?, &wrapper);
         let required = VM::get_arg_value(args, "required");
         if result.returncode != 0 {
             if matches!(
@@ -3907,7 +3921,11 @@ fn compiler_run(vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, S
                 stderr: String::new(),
             }));
         }
-        let result = crate::compilers::run(c, CheckedCode::new(vm, args).source(), &check_args(vm, c, args)?);
+        let wrapper = vm.machines.exe_wrapper().unwrap_or_default();
+        if vm.machines.exe_wrapper().is_some() && wrapper.is_empty() {
+            return Err("Can not run test applications in this cross environment.".to_string());
+        }
+        let result = crate::compilers::run(c, CheckedCode::new(vm, args).source(), &check_args(vm, c, args)?, &wrapper);
         let required = VM::get_arg_value(args, "required");
         if result.returncode != 0 {
             if matches!(

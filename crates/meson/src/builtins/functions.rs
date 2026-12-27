@@ -286,6 +286,39 @@ pub fn resolve_script_interp(cmd: String, mut args: Vec<String>) -> (String, Vec
     (real_interp, new_args)
 }
 
+fn no_compiler(vm: &VM, language: &str) -> String {
+    match vm.machines.host().program(if language == "c++" { "cpp" } else { language }) {
+        Some(words) => format!("The compiler that the machine file gives for '{language}' does not run: {}", words.join(" ")),
+        None if vm.machines.host_is_foreign() => format!("'{language}' compiler binary not defined in cross file [binaries] section"),
+        None => format!("No compiler for language '{language}'"),
+    }
+}
+
+/// One set of compilers has to do for both machines.
+fn refuse_second_toolchain(vm: &VM, what: &str) -> Result<(), String> {
+    if vm.machines.has_two_toolchains() {
+        return Err(format!("{what} is for the build machine, which a cross build does not support yet"));
+    }
+    Ok(())
+}
+
+/// A program that was built for another machine can't take part in the build.
+fn refuse_foreign_program(vm: &VM, program: &Object) -> Result<(), String> {
+    if let Object::BuildTarget(target) = program
+        && vm.machines.exe_wrapper().is_some()
+    {
+        return Err(format!("Cannot run '{}' in the build: it is made for another machine", target.name));
+    }
+    Ok(())
+}
+
+fn refuse_foreign_command(vm: &VM, command: &Object) -> Result<(), String> {
+    match command {
+        Object::Array(words) => words.first().map_or(Ok(()), |first| refuse_foreign_command(vm, first)),
+        program => refuse_foreign_program(vm, program),
+    }
+}
+
 fn supports_cpp_debugstl(vm: &VM) -> bool {
     vm.build_data.compilers.get("cpp").is_some_and(|compiler| matches!(compiler.id.as_str(), "gcc" | "clang"))
 }
@@ -438,7 +471,9 @@ fn builtin_project(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
 
     // Detect compilers for requested languages
     for lang in &languages {
-        crate::compilers::detect_compiler(vm, lang);
+        if !crate::compilers::detect_compiler(vm, lang) {
+            return Err(no_compiler(vm, lang));
+        }
     }
 
     let defs = load_project_options(vm)?;
@@ -782,6 +817,9 @@ fn build_target_common(
         .unwrap_or("")
         .to_string();
     let native = VM::get_arg_bool(args, "native", false);
+    if native {
+        refuse_second_toolchain(vm, &format!("Target '{name}'"))?;
+    }
     let build_by_default = VM::get_arg_bool(args, "build_by_default", true);
     let win_subsystem = VM::get_arg_str(args, "win_subsystem", usize::MAX)
         .unwrap_or("console")
@@ -2013,7 +2051,7 @@ fn builtin_find_program(vm: &mut VM, args: &[CallArg]) -> Result<Object, String>
         }));
     }
 
-    let _native = VM::get_arg_bool(args, "native", false);
+    let native = VM::get_arg_bool(args, "native", false);
     let version_reqs = VM::get_arg_string_array(args, "version");
     let version_arg = VM::get_arg_str(args, "version_argument", usize::MAX).unwrap_or("--version");
     let dirs = VM::get_arg_string_array(args, "dirs");
@@ -2080,6 +2118,26 @@ fn builtin_find_program(vm: &mut VM, args: &[CallArg]) -> Result<Object, String>
                 return Ok(prog.clone());
             }
             return program_not_found(name, required, args);
+        }
+
+        // A machine file has the last word on the programs it names.
+        if let Some(words) = vm.machines.of(native).program(name) {
+            let [program] = words.as_slice() else {
+                return Err(format!("The machine file gives '{name}' as a command with arguments, which find_program() does not support yet"));
+            };
+            let path = Some(program.clone()).filter(|path| Path::new(path).is_absolute()).or_else(|| {
+                crate::tool_path::find(std::ffi::OsStr::new(program), std::env::var_os("PATH").as_deref()).map(|path| path.to_string_lossy().into_owned())
+            });
+            let Some(path) = path.filter(|path| Path::new(path).is_file()) else {
+                return program_not_found(name, required, args);
+            };
+            let version = run_program_version(&path, version_arg).and_then(|output| extract_version_from_output(&output));
+            let fits = version_reqs.is_empty()
+                || version.as_deref().is_some_and(|version| crate::options::version_compare_many(version, &version_reqs));
+            if !fits {
+                return program_not_found(name, required, args);
+            }
+            return Ok(Object::ExternalProgram(ExternalProgramData { name: name.clone(), path, found: true, version }));
         }
 
         // Collect candidate paths
@@ -2283,6 +2341,7 @@ fn builtin_custom_target(vm: &mut VM, args: &[CallArg]) -> Result<Object, String
     let mut command_deps = Vec::new();
     if let Some(cmd_obj) = VM::get_arg_value(args, "command") {
         let cmd_obj = resolve_command_first(vm, cmd_obj)?;
+        refuse_foreign_command(vm, &cmd_obj)?;
         collect_command_parts(vm, &cmd_obj, &mut command, &mut command_deps);
     }
     wrap_script_command(&mut command);
@@ -2391,6 +2450,7 @@ fn builtin_run_target(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
     let mut command = Vec::new();
     let mut depends = Vec::new();
     let command_value = VM::get_arg_value(args, "command").ok_or("run_target requires 'command'")?;
+    refuse_foreign_command(vm, command_value)?;
     collect_command_parts(vm, &resolve_command_first(vm, command_value)?, &mut command, &mut depends);
     if command.is_empty() {
         return Err("run_target: 'command' cannot be empty".to_string());
@@ -4005,12 +4065,13 @@ fn builtin_environment(_vm: &mut VM, args: &[CallArg]) -> Result<Object, String>
     Ok(Object::Environment(env))
 }
 
-fn builtin_generator(_vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
+fn builtin_generator(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
     let positional = VM::get_positional_args(args);
     let exe = positional
         .first()
         .ok_or("generator() requires executable")?
         .clone();
+    refuse_foreign_program(vm, &exe)?;
     let arguments = VM::get_arg_string_array(args, "arguments");
     let output = VM::get_arg_string_array(args, "output");
     let depfile = VM::get_arg_str(args, "depfile", usize::MAX).map(String::from);
@@ -4650,11 +4711,14 @@ fn builtin_add_languages(vm: &mut VM, args: &[CallArg]) -> Result<Object, String
         Some(Object::Feature(state)) => *state == FeatureState::Enabled,
         _ => true,
     };
-    let _native = VM::get_arg_bool(args, "native", false);
-
     // If disabled via feature, skip detection entirely
     if is_feature_disabled {
         return Ok(Object::Bool(false));
+    }
+    if VM::get_arg_bool(args, "native", false)
+        && let Err(message) = refuse_second_toolchain(vm, "add_languages()")
+    {
+        return if required { Err(message) } else { Ok(Object::Bool(false)) };
     }
 
     let mut all_found = true;
@@ -4663,7 +4727,7 @@ fn builtin_add_languages(vm: &mut VM, args: &[CallArg]) -> Result<Object, String
             let found = crate::compilers::detect_compiler(vm, lang);
             if !found {
                 if required {
-                    return Err(format!("No compiler for language '{}'", lang));
+                    return Err(no_compiler(vm, lang));
                 }
                 all_found = false;
             }

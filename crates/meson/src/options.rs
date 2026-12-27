@@ -252,9 +252,18 @@ pub fn normalize_directories(options: &mut HashMap<String, Object>) -> Result<()
     Ok(())
 }
 
-/// The value of an option in a machine file
-pub fn parse_machine_option_value(key: &str, value: &str) -> Object {
-    if is_language_args_option(key) { parse_language_args(value) } else { parse_option_value(value) }
+/// The value of an option in a machine file, where text is as on the command line.
+pub fn machine_option_value(key: &str, value: &Object) -> Object {
+    match value {
+        Object::String(text) => parse_named_option_value(key, text),
+        other => other.clone(),
+    }
+}
+
+/// Whether a cross build has the option for each of the two machines.
+pub fn is_per_machine_option(key: &str) -> bool {
+    let is_builtin = BUILTIN_OPTION_KEYS.contains(&key) && !matches!(key, "pkg_config_path" | "cmake_prefix_path");
+    !is_builtin && !key.starts_with("b_") && is_meson_option(key)
 }
 
 /// Whether the option holds compiler or linker arguments, like `c_args` and `cpp_link_args`
@@ -1083,42 +1092,6 @@ fn version_parts(version: &str) -> Vec<&str> {
         .map(|part| std::str::from_utf8(part).expect("ASCII"))
         .collect()
 }
-
-/// Parse a cross/native file (INI-like format)
-pub fn parse_machine_file(path: &str) -> HashMap<String, HashMap<String, String>> {
-    let mut sections: HashMap<String, HashMap<String, String>> = HashMap::new();
-    let content = match std::fs::read_to_string(path) {
-        Ok(c) => c,
-        Err(_) => return sections,
-    };
-
-    let mut current_section = String::new();
-
-    for line in content.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
-            continue;
-        }
-        if line.starts_with('[') && line.ends_with(']') {
-            current_section = line[1..line.len() - 1].to_string();
-            sections.entry(current_section.clone()).or_default();
-        } else if let Some(eq_pos) = line.find('=') {
-            let key = line[..eq_pos].trim().to_string();
-            let value = line[eq_pos + 1..]
-                .trim()
-                .trim_matches('\'')
-                .trim_matches('"')
-                .to_string();
-            sections
-                .entry(current_section.clone())
-                .or_default()
-                .insert(key, value);
-        }
-    }
-
-    sections
-}
-
 
 pub(crate) fn builtin_default(name: &str, values: &HashMap<String, Object>) -> Result<Object, String> {
     match name {

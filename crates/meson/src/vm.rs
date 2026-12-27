@@ -143,7 +143,8 @@ pub struct VM {
     /// Option keys explicitly set by the caller of subproject() (to prevent subproject own defaults from overriding them)
     pub caller_option_keys: HashSet<String>,
     /// Native file properties (from the `--native-file` `[properties]` section).
-    pub native_properties: HashMap<String, Object>,
+    /// What the machine files say.
+    pub machines: crate::machine::Machines,
     /// Options set explicitly on the command line, which outrank project defaults.
     pub cmdline_option_keys: HashSet<String>,
     /// The options that this command was given, in their order.
@@ -599,7 +600,7 @@ impl VM {
             subproject_name: String::new(),
             top_subproject_dir: "subprojects".to_string(),
             caller_option_keys: HashSet::new(),
-            native_properties: HashMap::new(),
+            machines: Default::default(),
             cmdline_option_keys: HashSet::new(),
             given_options: Vec::new(),
             env_option_keys: HashSet::new(),

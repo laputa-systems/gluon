@@ -44,8 +44,8 @@ struct SetupArgs {
     source_dir: String,
     build_dir: String,
     options: Vec<(String, String)>,
-    cross_file: Option<String>,
-    native_file: Option<String>,
+    cross_files: Vec<String>,
+    native_files: Vec<String>,
     reconfigure: bool,
     wipe: bool,
     previous_project_options: Option<options::ProjectOptionSnapshot>,
@@ -183,8 +183,8 @@ impl Cli {
     fn parse_setup(args: &[String]) -> CliCommand {
         let mut positionals: Vec<String> = Vec::new();
         let mut cli_options = Vec::new();
-        let mut cross_file = None;
-        let mut native_file = None;
+        let mut cross_files = Vec::new();
+        let mut native_files = Vec::new();
         let mut reconfigure = false;
         let mut wipe = false;
         let mut i = 0;
@@ -200,17 +200,17 @@ impl Cli {
             } else if arg == cli_long_cross_file!() {
                 i += 1;
                 if i < args.len() {
-                    cross_file = Some(args[i].clone());
+                    cross_files.push(args[i].clone());
                 }
             } else if let Some(value) = arg.strip_prefix("--cross-file=") {
-                cross_file = Some(value.to_string());
+                cross_files.push(value.to_string());
             } else if arg == cli_long_native_file!() {
                 i += 1;
                 if i < args.len() {
-                    native_file = Some(args[i].clone());
+                    native_files.push(args[i].clone());
                 }
             } else if let Some(value) = arg.strip_prefix("--native-file=") {
-                native_file = Some(value.to_string());
+                native_files.push(value.to_string());
             } else if arg == cli_long_reconfigure!() {
                 reconfigure = true;
             } else if arg == cli_long_wipe!() {
@@ -254,8 +254,8 @@ impl Cli {
             build_dir,
             given_options: cli_options.clone(),
             options: cli_options,
-            cross_file,
-            native_file,
+            cross_files,
+            native_files,
             reconfigure,
             wipe,
             previous_project_options: None,
@@ -622,7 +622,7 @@ impl Cli {
     fn cmd_setup(&self, args: &SetupArgs) -> i32 {
         let configured = Path::new(&args.build_dir).join("meson-private/cmd_line.txt").exists();
         if args.reconfigure && configured {
-            return self.reconfigure(&args.build_dir, &args.options, args.cross_file.as_deref(), args.native_file.as_deref());
+            return self.reconfigure(&args.build_dir, &args.options, &args.cross_files, &args.native_files);
         }
         let source_dir = std::fs::canonicalize(&args.source_dir)
             .unwrap_or_else(|_| PathBuf::from(&args.source_dir));
@@ -661,7 +661,7 @@ impl Cli {
                 eprintln!("ERROR: {message}");
                 return 1;
             }
-            return self.reconfigure(&args.build_dir, &args.options, args.cross_file.as_deref(), args.native_file.as_deref());
+            return self.reconfigure(&args.build_dir, &args.options, &args.cross_files, &args.native_files);
         }
 
         // Create meson-private dir
@@ -696,95 +696,34 @@ impl Cli {
         // Set up interpreter
         let mut interp = Interpreter::new(&source_dir, &build_dir);
 
-        if args.cross_file.is_none() {
-            for (key, values) in options::env_flag_options(|name| std::env::var(name).ok()) {
-                interp.vm.env_option_keys.insert(key.clone());
-                interp.vm.options.insert(
-                    key,
-                    crate::objects::Object::Array(
-                        values.into_iter().map(crate::objects::Object::String).collect(),
-                    ),
-                );
-            }
+        for (key, values) in options::env_flag_options(|name| std::env::var(name).ok()) {
+            interp.vm.env_option_keys.insert(key.clone());
+            interp.vm.options.insert(
+                key,
+                crate::objects::Object::Array(
+                    values.into_iter().map(crate::objects::Object::String).collect(),
+                ),
+            );
         }
 
-        // Load cross/native files
-        let mut exe_wrapper = None;
-        if let Some(ref cross) = args.cross_file {
-            let machine_config = options::parse_machine_file(cross);
-            record_strip_program(&build_dir, &machine_config);
-            exe_wrapper = host_exe_wrapper(&machine_config);
-            // Apply cross file settings
-            for (section, values) in &machine_config {
-                for (key, value) in values {
-                    // Sections like "project options", "built-in options" hold
-                    // raw option names. "<sub>:project options" prefixes for subprojects.
-                    let opt_key = if section == "project options" || section == "built-in options" {
-                        key.clone()
-                    } else if section.ends_with(":project options")
-                        || section.ends_with(":built-in options")
-                    {
-                        // sub:project options -> sub:<key>
-                        let prefix = section.split(':').next().unwrap_or("");
-                        format!("{}:{}", prefix, key)
-                    } else {
-                        format!("{}_{}", section, key)
-                    };
-                    interp
-                        .vm
-                        .options
-                        .insert(opt_key.clone(), options::parse_machine_option_value(&opt_key, value));
-                    interp.vm.cmdline_option_keys.insert(opt_key);
-                }
+        let machine_files = match self.load_machine_files(&mut interp.vm, args, &source_dir) {
+            Ok(files) => files,
+            Err(e) => {
+                eprintln!("ERROR: {e}");
+                return 1;
             }
-        }
-
-        // Load native file properties
-        if let Some(ref native) = args.native_file {
-            let native_path = if std::path::Path::new(native).is_absolute() {
-                native.clone()
-            } else {
-                format!("{}/{}", source_dir, native)
-            };
-            let machine_config = options::parse_machine_file(&native_path);
-            record_strip_program(&build_dir, &machine_config);
-            if let Some(properties) = machine_config.get("properties") {
-                for (key, value) in properties {
-                    interp
-                        .vm
-                        .native_properties
-                        .insert(key.clone(), options::parse_option_value(value));
-                }
-            }
-            // Apply other sections as options (e.g. [built-in options])
-            for (section, values) in &machine_config {
-                if section == "properties" || section == "binaries" {
-                    continue;
-                }
-                for (key, value) in values {
-                    let opt_key = if section == "project options" || section == "built-in options" {
-                        key.clone()
-                    } else if section.ends_with(":project options")
-                        || section.ends_with(":built-in options")
-                    {
-                        let prefix = section.split(':').next().unwrap_or("");
-                        format!("{}:{}", prefix, key)
-                    } else {
-                        format!("{}_{}", section, key)
-                    };
-                    interp
-                        .vm
-                        .options
-                        .insert(opt_key.clone(), options::parse_machine_option_value(&opt_key, value));
-                    interp.vm.cmdline_option_keys.insert(opt_key);
-                }
-            }
+        };
+        let machine_file_options = std::mem::take(&mut interp.vm.given_options);
+        let exe_wrapper = interp.vm.machines.exe_wrapper();
+        if let Err(e) = record_strip_program(&build_dir, &interp.vm.machines) {
+            eprintln!("ERROR: {e}");
+            return 1;
         }
 
         // Apply CLI options
         interp.set_options(&args.options);
         let given = if args.previous_project_options.is_some() { &args.fresh_project_options } else { &args.options };
-        interp.vm.given_options = given.iter().map(|(key, _)| key.clone()).collect();
+        interp.vm.given_options = given.iter().map(|(key, _)| key.clone()).chain(machine_file_options).collect();
         if let Some(previous) = &args.previous_project_options {
             interp.vm.previous_project_options = previous.clone();
             interp.vm.fresh_project_options = args.fresh_project_options.iter().map(|(key, value)| {
@@ -811,12 +750,8 @@ impl Cli {
         };
 
         interp.vm.add_definition_file(&build_file);
-        let machine_files = [
-            args.cross_file.as_ref().map(PathBuf::from),
-            args.native_file.as_ref().map(|path| Path::new(&source_dir).join(path)),
-        ];
-        for path in machine_files.into_iter().flatten() {
-            interp.vm.add_definition_file(std::fs::canonicalize(&path).unwrap_or(path));
+        for path in machine_files.iter().flatten() {
+            interp.vm.add_definition_file(path);
         }
 
         if let Err(e) = interp.run(&source).and_then(|()| reject_future_files(&interp.vm.build_data.definition_files)) {
@@ -950,12 +885,8 @@ impl Cli {
             "build_dir": build_dir.clone(),
             "options": args.options.iter().map(|(k, v)| format!("{}={}", k, v)).collect::<Vec<_>>(),
             "given_options": last_values(&args.given_options).iter().map(|(k, v)| format!("{}={}", k, v)).collect::<Vec<_>>(),
-            "cross_file": args.cross_file.as_ref().map(|path| std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path)).to_string_lossy().into_owned()).unwrap_or_default(),
-            "native_file": args.native_file.as_ref().map(|path| {
-                let path = Path::new(path);
-                let path = if path.is_absolute() { path.to_path_buf() } else { Path::new(&source_dir).join(path) };
-                std::fs::canonicalize(&path).unwrap_or(path).to_string_lossy().into_owned()
-            }).unwrap_or_default(),
+            "cross_file": saved_file_names(&machine_files[0]),
+            "native_file": saved_file_names(&machine_files[1]),
             "environment": CONFIGURATION_VARIABLES.iter()
                 .filter_map(|name| Some(((*name).to_string(), std::env::var(name).ok()?)))
                 .collect::<deser_value::Map>(),
@@ -1018,10 +949,10 @@ impl Cli {
     }
 
     fn cmd_configure(&self, args: &ConfigureArgs) -> i32 {
-        self.reconfigure(&args.build_dir, &args.options, None, None)
+        self.reconfigure(&args.build_dir, &args.options, &[], &[])
     }
 
-    fn reconfigure(&self, build_dir: &str, options: &[(String, String)], cross_file: Option<&str>, native_file: Option<&str>) -> i32 {
+    fn reconfigure(&self, build_dir: &str, options: &[(String, String)], cross_files: &[String], native_files: &[String]) -> i32 {
         // Re-read the saved command line and re-run setup with new options
         let cmd_file = format!("{}/meson-private/cmd_line.txt", build_dir);
         if !Path::new(&cmd_file).exists() {
@@ -1062,8 +993,8 @@ impl Cli {
             source_dir,
             build_dir: build_dir.to_string(),
             options: all_options,
-            cross_file: cross_file.or_else(|| saved["cross_file"].as_str().filter(|path| !path.is_empty())).map(str::to_owned),
-            native_file: native_file.or_else(|| saved["native_file"].as_str().filter(|path| !path.is_empty())).map(str::to_owned),
+            cross_files: machine_files(cross_files, &saved["cross_file"]),
+            native_files: machine_files(native_files, &saved["native_file"]),
             reconfigure: false,
             wipe: false,
             previous_project_options,
@@ -1073,6 +1004,39 @@ impl Cli {
         })
     }
 
+    /// Read the machine files and put what they set into `vm`. Returns the
+    /// full paths of the cross and the native files.
+    fn load_machine_files(&self, vm: &mut crate::vm::VM, args: &SetupArgs, source_dir: &str) -> Result<[Vec<String>; 2], String> {
+        use crate::machine::{MachineFile, Machines, find_files};
+        let cross = find_files(&args.cross_files, "cross", source_dir)?;
+        let native = find_files(&args.native_files, "native", source_dir)?;
+        vm.machines = Machines {
+            build: MachineFile::read(&native, source_dir)?,
+            cross: if cross.is_empty() { None } else { Some(MachineFile::read(&cross, source_dir)?) },
+        };
+        let (host, target) = (vm.machines.host_info()?, vm.machines.target_info()?);
+        vm.globals.insert("host_machine".to_string(), crate::objects::Object::MachineInfo(host));
+        vm.globals.insert("target_machine".to_string(), crate::objects::Object::MachineInfo(target));
+
+        let machines = vm.machines.clone();
+        for file in [Some(&machines.build), machines.cross.as_ref()].into_iter().flatten() {
+            let for_build_machine = machines.cross.is_some() && std::ptr::eq(file, &machines.build);
+            for (key, value) in file.options()? {
+                let (project, name) = options::project_option_key(&key);
+                if name.starts_with("build.") || (for_build_machine && options::is_per_machine_option(name)) {
+                    continue;
+                }
+                let value = options::machine_option_value(name, value);
+                let key = if project.is_empty() { name.to_string() } else { key.clone() };
+                vm.env_option_keys.remove(&key);
+                vm.cmdline_option_keys.insert(key.clone());
+                vm.given_options.push(key.clone());
+                vm.options.insert(key, value);
+            }
+        }
+        Ok([cross, native])
+    }
+
     /// Set the project up from scratch with the options that it was given
     /// before. Only a build directory is emptied, and the saved command line
     /// stays, so that a setup that fails can be repeated.
@@ -1080,11 +1044,15 @@ impl Cli {
         let private_dir = Path::new(build_dir).join("meson-private");
         let command_line = private_dir.join("cmd_line.txt");
         let content = std::fs::read_to_string(&command_line).ok();
-        if let Err(e) = empty_build_directory(Path::new(build_dir), &private_dir) {
+        let saved: deser_value::Value = content.as_deref().and_then(|content| deser_json::from_str(content).ok()).unwrap_or_default();
+        let cross_files = machine_files(&args.cross_files, &saved["cross_file"]);
+        let native_files = machine_files(&args.native_files, &saved["native_file"]);
+        let emptied = check_machine_files(&cross_files, &native_files, &args.source_dir, Path::new(build_dir))
+            .and_then(|()| empty_build_directory(Path::new(build_dir), &private_dir));
+        if let Err(e) = emptied {
             eprintln!("ERROR: {e}");
             return 1;
         }
-        let saved: deser_value::Value = content.as_deref().and_then(|content| deser_json::from_str(content).ok()).unwrap_or_default();
         if let Some(content) = &content {
             let restored = std::fs::create_dir_all(&private_dir).and_then(|()| publish_command_line(&command_line, content));
             if let Err(e) = restored {
@@ -1094,16 +1062,13 @@ impl Cli {
         }
         let mut options = saved_given_options(&saved);
         options.extend_from_slice(&args.options);
-        let machine_file = |given: &Option<String>, name: &str| {
-            given.clone().or_else(|| saved[name].as_str().filter(|path| !path.is_empty()).map(str::to_owned))
-        };
         self.cmd_setup(&SetupArgs {
             source_dir: args.source_dir.clone(),
             build_dir: build_dir.to_string(),
             given_options: options.clone(),
             options,
-            cross_file: machine_file(&args.cross_file, "cross_file"),
-            native_file: machine_file(&args.native_file, "native_file"),
+            cross_files,
+            native_files,
             reconfigure: false,
             wipe: false,
             previous_project_options: None,
@@ -1177,7 +1142,7 @@ impl Cli {
             }
         };
         let strip_program =
-            (options.strip || configured_strip(&build_dir)).then(|| configured_strip_program(&build_dir));
+            (options.strip || configured_strip(&build_dir)).then(|| configured_strip_program(&build_dir)).flatten();
         match crate::install::execute(&plan, options, &build_dir, strip_program.as_deref()) {
             Ok(()) => 0,
             Err(crate::install::Failure(status, message)) => {
@@ -1700,63 +1665,57 @@ fn reject_future_files(paths: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn record_strip_program(build_dir: &str, machine: &HashMap<String, HashMap<String, String>>) {
-    let Some(value) = machine.get("binaries").and_then(|binaries| binaries.get("strip")) else {
-        return;
+fn record_strip_program(build_dir: &str, machines: &crate::machine::Machines) -> Result<(), String> {
+    let path = format!("{build_dir}/meson-private/strip_bin.txt");
+    let program = match machines.host().program("strip").as_deref() {
+        Some([program]) => program.clone(),
+        Some(_) => return Err("The machine file gives 'strip' as a command with arguments, which is not supported yet".to_string()),
+        None if machines.host_is_foreign() => String::new(),
+        None => "strip".to_string(),
     };
-    let program = first_program(value);
-    let _ = std::fs::write(
-        format!("{}/meson-private/strip_bin.txt", build_dir),
-        program,
-    );
+    std::fs::write(&path, program).map_err(|e| format!("Cannot write {path}: {e}"))
 }
 
-/// The command that runs host programs, if the cross file or its host machine
-/// says that this machine can't. It is empty when the file gives none.
-fn host_exe_wrapper(machine: &HashMap<String, HashMap<String, String>>) -> Option<Vec<String>> {
-    let entry = |section: &str, key: &str| machine.get(section).and_then(|entries| entries.get(key));
-    let needed = match entry("properties", "needs_exe_wrapper") {
-        Some(needed) => needed == "true",
-        None => {
-            let system = match std::env::consts::OS {
-                "macos" => "darwin",
-                system => system,
-            };
-            let runs = |family: &str| {
-                family == std::env::consts::ARCH || (family == "x86" && std::env::consts::ARCH == "x86_64")
-            };
-            entry("host_machine", "system").is_some_and(|host| host != system)
-                || entry("host_machine", "cpu_family").is_some_and(|family| !runs(family))
-        }
-    };
-    needed.then(|| match entry("binaries", "exe_wrapper").map(|value| options::parse_option_value(value)) {
-        Some(crate::objects::Object::Array(words)) => words.iter().map(|word| word.to_string_value()).collect(),
-        Some(word) => vec![word.to_string_value()],
-        None => Vec::new(),
-    })
-}
-
-fn first_program(value: &str) -> String {
-    let trimmed = value.trim();
-    let inner = trimmed
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-        .unwrap_or(trimmed);
-    let first = inner.split(',').next().unwrap_or(inner).trim();
-    let program = first.trim_matches(|c| c == '\'' || c == '"' || c == ' ');
-    if program.is_empty() {
-        "strip".to_string()
-    } else {
-        program.to_string()
+/// The machine files that are given now, or else those of the saved command
+/// line: one path, or a list of them.
+fn machine_files(given: &[String], saved: &deser_value::Value) -> Vec<String> {
+    if !given.is_empty() {
+        return given.to_vec();
+    }
+    match saved.as_str() {
+        Some("") => Vec::new(),
+        Some(path) => vec![path.to_string()],
+        None => saved.as_seq().into_iter().flatten().filter_map(|path| path.as_str().map(str::to_string)).collect(),
     }
 }
 
-fn configured_strip_program(build_dir: &str) -> String {
+fn saved_file_names(paths: &[String]) -> deser_value::Value {
+    match paths {
+        [] => deser_value::value!(""),
+        [path] => deser_value::value!(path.clone()),
+        paths => deser_value::value!(paths.to_vec()),
+    }
+}
+
+/// Before a wipe: the machine files must be there, and still be there after it.
+fn check_machine_files(cross: &[String], native: &[String], source_dir: &str, build_dir: &Path) -> Result<(), String> {
+    let build_dir = std::fs::canonicalize(build_dir).unwrap_or(build_dir.to_path_buf());
+    for (names, kind) in [(cross, "cross"), (native, "native")] {
+        for path in crate::machine::find_files(names, kind, source_dir)? {
+            if std::fs::canonicalize(&path).is_ok_and(|path| path.starts_with(&build_dir)) {
+                return Err(format!("The {kind} file {path} is in the build directory, so a wipe would delete it"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// None if there is none for the machine that the build is for.
+fn configured_strip_program(build_dir: &str) -> Option<String> {
     std::fs::read_to_string(format!("{}/meson-private/strip_bin.txt", build_dir))
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "strip".to_string())
 }
 
 fn configured_strip(build_dir: &str) -> bool {
@@ -1786,11 +1745,7 @@ fn toolchain(vm: &crate::vm::VM) -> crate::backend::Toolchain {
     if let Some(crate::objects::Object::Compiler(c)) = vm.globals.get("compiler_cpp") {
         toolchain.cpp = c.cmd.clone();
     }
-    if let Some(archiver) = std::env::var("AR")
-        .ok()
-        .map(|value| split_command(&value))
-        .filter(|words| !words.is_empty())
-    {
+    if let Some(archiver) = vm.machines.tool("ar", "AR") {
         toolchain.archiver = archiver;
     }
     toolchain.archiver_args = archiver_args(&toolchain.archiver);
@@ -1963,17 +1918,19 @@ mod tests {
         let wrapper = |text: &str| {
             let path = temp_build("cross").join("cross.txt");
             std::fs::write(&path, text).unwrap();
-            let machine = options::parse_machine_file(path.to_str().unwrap());
+            let file = crate::machine::MachineFile::read(&[path.to_str().unwrap().to_string()], "/src").unwrap();
             std::fs::remove_dir_all(path.parent().unwrap()).ok();
-            host_exe_wrapper(&machine)
+            crate::machine::Machines { build: Default::default(), cross: Some(file) }.exe_wrapper()
         };
-        let native = format!("[host_machine]\ncpu_family = '{}'\n", std::env::consts::ARCH);
+        let own = crate::objects::MachineInfoData::detect();
+        let host = |family: &str| format!("[host_machine]\nsystem = '{}'\ncpu_family = '{family}'\ncpu = 'x'\nendian = 'little'\n", own.system);
+        let (native, foreign) = (host(&own.cpu_family), host("s390x"));
         assert_eq!(wrapper(&native), None);
-        assert_eq!(wrapper("[host_machine]\ncpu_family = 's390x'\n"), Some(vec![]));
-        assert_eq!(wrapper("[host_machine]\nsystem = 'windows'\n[binaries]\nexe_wrapper = 'wine'\n"), Some(vec!["wine".into()]));
+        assert_eq!(wrapper(&foreign), Some(vec![]));
+        assert_eq!(wrapper(&format!("{foreign}[binaries]\nexe_wrapper = 'qemu'\n")), Some(vec!["qemu".into()]));
         let forced = format!("{native}[properties]\nneeds_exe_wrapper = true\n[binaries]\nexe_wrapper = ['env', 'A=1']\n");
         assert_eq!(wrapper(&forced), Some(vec!["env".into(), "A=1".into()]));
-        assert_eq!(wrapper("[host_machine]\ncpu_family = 's390x'\n[properties]\nneeds_exe_wrapper = false\n"), None);
+        assert_eq!(wrapper(&format!("{foreign}[properties]\nneeds_exe_wrapper = false\n")), None);
     }
 }
 
@@ -1987,7 +1944,7 @@ mod help_value_tests {
 
     #[test]
     fn help_tokens_consumed_as_values_remain_values() {
-        assert!(matches!(parse(&["meson", "setup", "--cross-file", "--help"]), CliCommand::Setup(a) if a.cross_file.as_deref() == Some("--help")));
+        assert!(matches!(parse(&["meson", "setup", "--cross-file", "--help"]), CliCommand::Setup(a) if a.cross_files == ["--help"]));
         assert!(matches!(parse(&["meson", "configure", "--prefix", "-h"]), CliCommand::Configure(a) if a.options == [("prefix".into(), "-h".into())]));
         assert!(matches!(parse(&["meson", "compile", "-C", "--help"]), CliCommand::Compile(a) if a.build_dir == "--help"));
         assert!(matches!(parse(&["meson", "test", "--suite", "-h"]), CliCommand::Test(a) if a.suites == ["-h"]));
