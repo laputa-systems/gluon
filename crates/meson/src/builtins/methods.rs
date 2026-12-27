@@ -231,13 +231,6 @@ pub fn register(vm: &mut VM) {
         ),
         program_version,
     );
-    vm.method_registry.insert(
-        (
-            "external_program".to_string(),
-            "install_sources".to_string(),
-        ),
-        program_install_sources,
-    );
 
     // Configuration data methods
     vm.method_registry
@@ -424,10 +417,6 @@ pub fn register(vm: &mut VM) {
     vm.method_registry.insert(
         ("subproject".to_string(), "get_variable".to_string()),
         subproject_get_variable,
-    );
-    vm.method_registry.insert(
-        ("subproject".to_string(), "dependency".to_string()),
-        subproject_dependency,
     );
 
     // Run result methods
@@ -1585,15 +1574,6 @@ fn program_version(_vm: &mut VM, obj: &Object, _args: &[CallArg]) -> Result<Obje
     }
 }
 
-fn program_install_sources(
-    _vm: &mut VM,
-    _obj: &Object,
-    _args: &[CallArg],
-) -> Result<Object, String> {
-    // This is a Python module method; we accept and ignore it
-    Ok(Object::None)
-}
-
 // ---- Configuration data methods ----
 
 fn cfg_set(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, String> {
@@ -2434,77 +2414,6 @@ fn subproject_get_variable(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Resu
                 "Variable '{}' not found in subproject '{}'",
                 name, sp.name
             )),
-        }
-    } else {
-        Err("Not a subproject".to_string())
-    }
-}
-
-fn subproject_dependency(vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, String> {
-    if let Object::Subproject(sp) = obj {
-        let positional = VM::get_positional_args(args);
-        let dep_name = positional
-            .first()
-            .map(|v| v.to_string_value())
-            .unwrap_or_default();
-
-        // Check if the dependency was cached in build_data
-        if let Some(dep) = vm.build_data.dependencies.get(&dep_name) {
-            if matches!(dep, Object::Dependency(d) if d.found) {
-                return Ok(dep.clone());
-            }
-        }
-
-        // Try to get it from subproject variables
-        let var_name = format!("{}_dep", dep_name);
-        if let Some(dep) = sp.variables.get(&var_name) {
-            return Ok(dep.clone());
-        }
-        if let Some(dep) = sp.variables.get(&dep_name) {
-            return Ok(dep.clone());
-        }
-
-        let required = match VM::get_arg_value(args, "required") {
-            Some(Object::Bool(b)) => *b,
-            Some(Object::Feature(state)) => *state == FeatureState::Enabled,
-            _ => true,
-        };
-
-        // External-project subprojects (registered by the
-        // unstable-external_project module) don't expose meson-side variables
-        // for their products. Synthesise a placeholder dep so configure-time
-        // wiring (declare_dependency, executable links, etc.) succeeds.
-        if sp.name.starts_with("external_") {
-            let lib_flag = format!("-l{}", dep_name);
-            return Ok(Object::Dependency(DependencyData {
-                name: dep_name.clone(),
-                found: true,
-                version: String::new(),
-                compile_args: Vec::new(),
-                link_args: vec![lib_flag],
-                link_with: Vec::new(),
-                link_whole: Vec::new(),
-                sources: Vec::new(),
-                include_dirs: Vec::new(),
-                include_dir_system: None,
-                pkgconfig_include_dirs: None,
-                dependencies: Vec::new(),
-                variables: std::collections::HashMap::new(),
-                version_reqs: Vec::new(),
-                is_internal: false,
-                kind: "external_project".to_string(),
-                include_type: IncludeType::Preserve,
-                config_tool: None,
-            }));
-        }
-
-        if required {
-            Err(format!(
-                "Dependency '{}' not found in subproject '{}'",
-                dep_name, sp.name
-            ))
-        } else {
-            Ok(Object::Dependency(DependencyData::not_found(&dep_name)))
         }
     } else {
         Err("Not a subproject".to_string())

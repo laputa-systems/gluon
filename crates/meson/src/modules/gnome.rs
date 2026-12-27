@@ -1,512 +1,473 @@
-/// GNOME/GLib helpers: compile_resources, generate_gir, compile_schemas, etc.
-use crate::builtins::functions::resolved_file_path;
+/// GNOME module: the tools of GLib that write C code, and what an installation
+/// has to bring up to date.
+///
+/// The commands are those of Meson 1.12 for GLib 2.56 and later.
+use crate::builtins::functions::{builtin_custom_target, flatten_objects, resolve_command_program};
+use crate::dependencies::PkgConfig;
+use crate::modules::fs::relative_path;
 use crate::objects::*;
 use crate::vm::*;
+use std::path::Path;
 
 pub fn register(vm: &mut VM) {
-    vm.method_registry.insert(
-        ("module".to_string(), "gnome.compile_resources".to_string()),
-        gnome_compile_resources,
-    );
-    vm.method_registry.insert(
-        ("module".to_string(), "gnome.generate_gir".to_string()),
-        gnome_generate_gir,
-    );
-    vm.method_registry.insert(
-        ("module".to_string(), "gnome.compile_schemas".to_string()),
-        gnome_compile_schemas,
-    );
-    vm.method_registry.insert(
-        ("module".to_string(), "gnome.gdbus_codegen".to_string()),
-        gnome_gdbus_codegen,
-    );
-    vm.method_registry.insert(
-        ("module".to_string(), "gnome.mkenums".to_string()),
-        gnome_mkenums,
-    );
-    vm.method_registry.insert(
-        ("module".to_string(), "gnome.mkenums_simple".to_string()),
-        gnome_mkenums_simple,
-    );
-    vm.method_registry.insert(
-        ("module".to_string(), "gnome.generate_vapi".to_string()),
-        gnome_generate_vapi,
-    );
-    vm.method_registry.insert(
-        ("module".to_string(), "gnome.post_install".to_string()),
-        gnome_post_install,
-    );
-    vm.method_registry
-        .insert(("module".to_string(), "gnome.yelp".to_string()), gnome_yelp);
-}
-
-fn gnome_compile_resources(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, String> {
-    let positional = VM::get_positional_args(args);
-    let name = match positional.first() {
-        Some(Object::String(s)) => s.clone(),
-        _ => return Err("gnome.compile_resources: first arg must be resource name".to_string()),
-    };
-    let input = match positional.get(1) {
-        Some(Object::String(s)) => s.clone(),
-        Some(Object::File(f)) => resolved_file_path(vm, f),
-        _ => return Err("gnome.compile_resources: second arg must be gresource xml".to_string()),
-    };
-
-    let c_name = VM::get_arg_str(args, "c_name", 99)
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| name.replace('-', "_"));
-    let source_dir = VM::get_arg_string_array(args, "source_dir");
-    let export = VM::get_arg_bool(args, "export", false);
-    let install = VM::get_arg_bool(args, "install", false);
-    let _install_header = VM::get_arg_bool(args, "install_header", false);
-    let install_dir = VM::get_arg_str(args, "install_dir", 99).map(|s| s.to_string());
-    let extra_args = VM::get_arg_string_array(args, "extra_args");
-    let dependencies = match VM::get_arg_value(args, "dependencies") {
-        Some(Object::Array(arr)) => arr.clone(),
-        _ => Vec::new(),
-    };
-
-    let c_file = format!("{}.c", name);
-    let h_file = format!("{}.h", name);
-
-    let mut command = vec![
-        "glib-compile-resources".to_string(),
-        "--generate".to_string(),
-        "--target".to_string(),
-        "@OUTPUT@".to_string(),
-        "--sourcedir".to_string(),
+    let methods: [(&str, MethodFn); 8] = [
+        ("compile_resources", compile_resources),
+        ("compile_schemas", compile_schemas),
+        ("gdbus_codegen", gdbus_codegen),
+        ("genmarshal", genmarshal),
+        ("gtkdoc_html_dir", gtkdoc_html_dir),
+        ("mkenums", mkenums),
+        ("mkenums_simple", mkenums_simple),
+        ("post_install", post_install),
     ];
-    if let Some(sd) = source_dir.first() {
-        command.push(sd.clone());
+    for (name, method) in methods {
+        vm.method_registry.insert(("module".to_string(), format!("gnome.{name}")), method);
+    }
+}
+
+/// One of the tools of GLib. Its package says where it is, if nothing overrides it.
+fn find_tool(vm: &VM, name: &str) -> Result<Object, String> {
+    if !vm.build_data.find_program_overrides.contains_key(name) {
+        let package = if name.contains("genmarshal") || name.contains("mkenums") { "glib-2.0" } else { "gio-2.0" };
+        let path = PkgConfig::find(vm, true).and_then(|tool| tool.variable(package, &name.replace('-', "_"), &[]));
+        if let Some(path) = path.filter(|path| Path::new(path).is_file()) {
+            return Ok(Object::ExternalProgram(ExternalProgramData { name: name.to_string(), path, found: true, version: None }));
+        }
+    }
+    resolve_command_program(vm, name)
+}
+
+fn first_name(args: &[CallArg], method: &str) -> Result<String, String> {
+    match VM::get_positional_args(args).first() {
+        Some(Object::String(name)) => Ok(name.clone()),
+        _ => Err(format!("gnome.{method}: the first argument must be a name")),
+    }
+}
+
+fn text(value: &str) -> Object {
+    Object::String(value.to_string())
+}
+
+fn texts(values: &[&str]) -> Vec<Object> {
+    values.iter().map(|value| text(value)).collect()
+}
+
+/// An argument that is a list or stands for one.
+fn list(args: &[CallArg], name: &str) -> Vec<Object> {
+    let mut items = Vec::new();
+    if let Some(value) = VM::get_arg_value(args, name) {
+        flatten_objects(value, &mut items);
+    }
+    items
+}
+
+fn string<'a>(args: &'a [CallArg], name: &str) -> Option<&'a str> {
+    VM::get_arg_str(args, name, usize::MAX)
+}
+
+/// `--name value` for each of the arguments that is given.
+fn options(args: &[CallArg], names: &[&str]) -> Vec<Object> {
+    names
+        .iter()
+        .filter_map(|name| Some([text(&format!("--{}", name.replace('_', "-"))), text(string(args, name).filter(|value| !value.is_empty())?)]))
+        .flatten()
+        .collect()
+}
+
+/// A call of custom_target() under construction.
+struct Target(Vec<CallArg>);
+
+impl Target {
+    fn new(name: &str, outputs: &[String], inputs: Vec<Object>, command: Vec<Object>) -> Self {
+        let outputs = outputs.iter().cloned().map(Object::String).collect();
+        Self(vec![CallArg { name: None, value: text(name) }])
+            .with("output", Object::Array(outputs))
+            .with("input", Object::Array(inputs))
+            .with("command", Object::Array(command))
+    }
+
+    fn with(mut self, name: &str, value: Object) -> Self {
+        self.0.push(CallArg { name: Some(name.to_string()), value });
+        self
+    }
+
+    /// Install it if `install` is set, by default with the headers.
+    fn installed(self, vm: &VM, args: &[CallArg], install: &str, tag: &str) -> Self {
+        let default = crate::options::builtin_string(&vm.options, "includedir");
+        let directory = string(args, "install_dir").filter(|directory| !directory.is_empty()).unwrap_or(&default);
+        self.with("install", Object::Bool(VM::get_arg_bool(args, install, false)))
+            .with("install_dir", text(directory))
+            .with("install_tag", text(tag))
+    }
+
+    fn add(self, vm: &mut VM) -> Result<Object, String> {
+        builtin_custom_target(vm, &self.0)
+    }
+}
+
+/// The way from the build directory to a directory below the current source directory.
+fn source_directory(vm: &VM, directory: &str) -> String {
+    let directory = join_paths(&[&vm.source_root, &vm.current_subdir, directory]);
+    relative_path(Path::new(&directory), Path::new(&vm.build_root))
+}
+
+fn compile_resources(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, String> {
+    let name = first_name(args, "compile_resources")?;
+    let input = match VM::get_positional_args(args).get(1) {
+        Some(input) => vec![(*input).clone()],
+        None => return Err("gnome.compile_resources: the second argument must be the resource file".to_string()),
+    };
+    let build_by_default = Object::Bool(VM::get_arg_bool(args, "build_by_default", true));
+    let is_bundle = VM::get_arg_bool(args, "gresource_bundle", false);
+    let is_exported = VM::get_arg_bool(args, "export", false);
+    if VM::get_arg_bool(args, "install", false) {
+        if !is_bundle {
+            return Err("The install kwarg only applies to gresource bundles, see install_header".to_string());
+        }
+        if string(args, "install_dir").is_none() {
+            return Err("gnome.compile_resources: \"install_dir\" keyword argument must be set when \"install\" is true.".to_string());
+        }
+    }
+    if VM::get_arg_bool(args, "install_header", false) {
+        if is_bundle {
+            return Err("The install_header kwarg does not apply to gresource bundles".to_string());
+        }
+        if !is_exported {
+            return Err("GResource header is installed yet export is not enabled".to_string());
+        }
+    }
+
+    let mut directories: Vec<String> =
+        VM::get_arg_string_array(args, "source_dir").iter().map(|directory| source_directory(vm, directory)).collect();
+    let mut depends = Vec::new();
+    for dependency in list(args, "dependencies") {
+        match &dependency {
+            Object::File(file) => directories.push(file.subdir.clone()),
+            Object::CustomTarget(target) | Object::CustomTargetIndex(target, _) => {
+                directories.push(target.subdir.clone());
+                depends.push(dependency);
+            }
+            other => return Err(format!("gnome.compile_resources: \"dependencies\" cannot hold {}", other.type_name())),
+        }
+    }
+    directories.push(source_directory(vm, ""));
+
+    let mut command = vec![find_tool(vm, "glib-compile-resources")?, text("@INPUT@")];
+    let mut seen = Vec::new();
+    for directory in directories {
+        let directory = if directory.is_empty() { ".".to_string() } else { directory };
+        if !seen.contains(&directory) {
+            command.extend([text("--sourcedir"), text(&directory)]);
+            seen.push(directory);
+        }
+    }
+    command.extend(options(args, &["c_name"]));
+    if !is_exported {
+        command.push(text("--internal"));
+    }
+    command.extend(texts(&["--generate", "--target", "@OUTPUT@"]));
+    command.extend(list(args, "extra_args"));
+
+    let (target_name, output) = if is_bundle {
+        (format!("{name}_gresource"), format!("{name}.gresource"))
     } else {
-        command.push(".".to_string());
-    }
-    if !c_name.is_empty() {
-        command.push(format!("--c-name={}", c_name));
-    }
-    command.extend(extra_args);
-    command.push("@INPUT@".to_string());
-
-    let id = format!("gnome_compile_resources_{}", name);
-    let ct = CustomTargetRef {
-        name: name.clone(),
-        id: id.clone(),
-        outputs: vec![c_file.clone(), h_file.clone()],
-        subdir: vm.current_subdir.clone(),
+        let language = ["c", "cpp"]
+            .into_iter()
+            .find(|language| vm.build_data.compilers.contains_key(*language))
+            .ok_or("Compiling GResources into code is only supported in C and C++ projects")?;
+        (format!("{name}_{language}"), format!("{name}.{language}"))
     };
-
-    vm.build_data.custom_targets.push(CustomTarget {
-        name: name.clone(),
-        id,
-        command,
-        input: vec![input],
-        output: vec![c_file, h_file],
-        depends: dependencies,
-        depend_files: Vec::new(),
-        depfile: None,
-        capture: false,
-        feed: false,
-        install,
-        install_dir: install_dir.into_iter().collect(),
-        install_mode: None,
-        install_tag: vec![Some("runtime".to_string())],
-        subproject: vm.subproject_name.clone(),
-        build_by_default: true,
-        build_always_stale: false,
-        env: Vec::new(),
-        subdir: vm.current_subdir.clone(),
-    });
-
-    Ok(Object::CustomTarget(ct))
+    let with_depfile = [command.clone(), texts(&["--dependency-file", "@DEPFILE@"])].concat();
+    let code = Target::new(&target_name, &[output.clone()], input.clone(), with_depfile)
+        .with("depfile", text(&format!("{output}.d")))
+        .with("depends", Object::Array(depends.clone()))
+        .with("build_by_default", build_by_default.clone())
+        .installed(vm, args, "install", "runtime")
+        .add(vm)?;
+    if is_bundle {
+        return Ok(code);
+    }
+    let header = Target::new(&format!("{name}_h"), &[format!("{name}.h")], input, command)
+        .with("depends", Object::Array(depends))
+        .with("build_by_default", build_by_default)
+        .installed(vm, args, "install_header", "devel")
+        .add(vm)?;
+    Ok(Object::Array(vec![code, header]))
 }
 
-fn gnome_generate_gir(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, String> {
-    let positional = VM::get_positional_args(args);
-    let lib = match positional.first() {
-        Some(obj) => obj,
-        _ => return Err("gnome.generate_gir: requires a library target".to_string()),
+fn compile_schemas(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, String> {
+    let tool = find_tool(vm, "glib-compile-schemas")?;
+    let output = if vm.current_subdir.is_empty() { ".".to_string() } else { vm.current_subdir.clone() };
+    let name = match vm.current_subdir.as_str() {
+        "" => "gsettings-compile".to_string(),
+        subdir => format!("gsettings-compile-{}", subdir.replace('/', "_")),
     };
-
-    let lib_name = match lib {
-        Object::BuildTarget(t) => t.name.clone(),
-        _ => "unknown".to_string(),
-    };
-
-    let namespace = VM::get_arg_str(args, "namespace", 99)
-        .unwrap_or(&lib_name)
-        .to_string();
-    let nsversion = VM::get_arg_str(args, "nsversion", 99)
-        .unwrap_or("1.0")
-        .to_string();
-    let sources = VM::get_arg_string_array(args, "sources");
-    let dependencies = match VM::get_arg_value(args, "dependencies") {
-        Some(Object::Array(arr)) => arr.clone(),
-        _ => Vec::new(),
-    };
-    let install = VM::get_arg_bool(args, "install", false);
-    let install_dir_gir = VM::get_arg_str(args, "install_dir_gir", 99).map(|s| s.to_string());
-    let _install_dir_typelib =
-        VM::get_arg_str(args, "install_dir_typelib", 99).map(|s| s.to_string());
-
-    let gir_file = format!("{}-{}.gir", namespace, nsversion);
-    let typelib_file = format!("{}-{}.typelib", namespace, nsversion);
-
-    let id = format!("gnome_gir_{}", namespace);
-    let ct = CustomTargetRef {
-        name: format!("{}-gir", namespace),
-        id: id.clone(),
-        outputs: vec![gir_file.clone(), typelib_file.clone()],
-        subdir: vm.current_subdir.clone(),
-    };
-
-    vm.build_data.custom_targets.push(CustomTarget {
-        name: format!("{}-gir", namespace),
-        id,
-        command: vec!["g-ir-scanner".to_string()],
-        input: sources,
-        output: vec![gir_file, typelib_file],
-        depends: dependencies,
-        depend_files: Vec::new(),
-        depfile: None,
-        capture: false,
-        feed: false,
-        install,
-        install_dir: install_dir_gir.into_iter().collect(),
-        install_mode: None,
-        install_tag: vec![Some("devel".to_string()), Some("typelib".to_string())],
-        subproject: vm.subproject_name.clone(),
-        build_by_default: true,
-        build_always_stale: false,
-        env: Vec::new(),
-        subdir: vm.current_subdir.clone(),
-    });
-
-    Ok(Object::CustomTarget(ct))
+    let command = vec![tool, text("--targetdir"), text(&output), text(&source_directory(vm, ""))];
+    Target::new(&name, &["gschemas.compiled".to_string()], Vec::new(), command)
+        .with("depend_files", Object::Array(list(args, "depend_files")))
+        .with("build_by_default", Object::Bool(VM::get_arg_bool(args, "build_by_default", true)))
+        .add(vm)
 }
 
-fn gnome_compile_schemas(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, String> {
-    let depend_files = VM::get_arg_string_array(args, "depend_files");
-    let build_by_default = VM::get_arg_bool(args, "build_by_default", true);
-
-    let id = "gnome_compile_schemas".to_string();
-    let ct = CustomTargetRef {
-        name: "gschemas.compiled".to_string(),
-        id: id.clone(),
-        outputs: vec!["gschemas.compiled".to_string()],
-        subdir: vm.current_subdir.clone(),
+fn gdbus_codegen(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, String> {
+    let name = first_name(args, "gdbus_codegen")?;
+    let mut inputs: Vec<Object> = VM::get_positional_args(args).iter().skip(1).map(|input| (*input).clone()).collect();
+    inputs.extend(list(args, "sources"));
+    let autocleanup = match string(args, "autocleanup").unwrap_or("default") {
+        "default" => "all",
+        kind @ ("all" | "none" | "objects") => kind,
+        other => return Err(format!("gnome.gdbus_codegen: \"autocleanup\" must be one of all, none, objects, not {other}")),
     };
 
-    vm.build_data.custom_targets.push(CustomTarget {
-        name: "gschemas.compiled".to_string(),
-        id,
-        command: vec!["glib-compile-schemas".to_string(), ".".to_string()],
-        input: Vec::new(),
-        output: vec!["gschemas.compiled".to_string()],
-        depends: Vec::new(),
-        depend_files,
-        depfile: None,
-        capture: false,
-        feed: false,
-        install: false,
-        install_dir: Vec::new(),
-        install_mode: None,
-        install_tag: Vec::new(),
-        subproject: vm.subproject_name.clone(),
-        build_by_default,
-        build_always_stale: false,
-        env: Vec::new(),
-        subdir: vm.current_subdir.clone(),
-    });
-
-    Ok(Object::CustomTarget(ct))
-}
-
-fn gnome_gdbus_codegen(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, String> {
-    let positional = VM::get_positional_args(args);
-    let name = match positional.first() {
-        Some(Object::String(s)) => s.clone(),
-        _ => return Err("gnome.gdbus_codegen: first arg must be output name".to_string()),
-    };
-
-    let sources = match positional.get(1) {
-        Some(Object::String(s)) => vec![s.clone()],
-        Some(Object::File(f)) => vec![resolved_file_path(vm, f)],
-        _ => VM::get_arg_string_array(args, "sources"),
-    };
-
-    let interface_prefix = VM::get_arg_str(args, "interface_prefix", 99).map(|s| s.to_string());
-    let namespace = VM::get_arg_str(args, "namespace", 99).map(|s| s.to_string());
-    let object_manager = VM::get_arg_bool(args, "object_manager", false);
-    let _annotations = VM::get_arg_string_array(args, "annotations");
-
-    let c_file = format!("{}.c", name);
-    let h_file = format!("{}.h", name);
-
-    let mut command = vec!["gdbus-codegen".to_string()];
-    if let Some(ref prefix) = interface_prefix {
-        command.push("--interface-prefix".to_string());
-        command.push(prefix.clone());
+    let mut command = vec![find_tool(vm, "gdbus-codegen")?];
+    command.extend(list(args, "extra_args"));
+    command.extend(texts(&["--c-generate-autocleanup", autocleanup]));
+    command.extend(options(args, &["interface_prefix"]));
+    if let Some(namespace) = string(args, "namespace") {
+        command.extend(texts(&["--c-namespace", namespace]));
     }
-    if let Some(ref ns) = namespace {
-        command.push("--c-namespace".to_string());
-        command.push(ns.clone());
+    if VM::get_arg_bool(args, "object_manager", false) {
+        command.push(text("--c-generate-object-manager"));
     }
-    if object_manager {
-        command.push("--c-generate-object-manager".to_string());
+    // One annotation, or a list of them, each with three words.
+    let annotations = list(args, "annotations");
+    if annotations.len() % 3 != 0 {
+        return Err("gnome.gdbus_codegen: \"annotations\" must be made up of 3 strings for ELEMENT, KEY, and VALUE".to_string());
     }
-    command.push("--output-directory".to_string());
-    command.push("@OUTDIR@".to_string());
-    command.push("--generate-c-code".to_string());
-    command.push(name.clone());
-    command.push("@INPUT@".to_string());
+    for annotation in annotations.chunks(3) {
+        command.push(text("--annotate"));
+        command.extend(annotation.iter().cloned());
+    }
 
-    let id = format!("gnome_gdbus_{}", name);
-    let ct = CustomTargetRef {
-        name: name.clone(),
-        id: id.clone(),
-        outputs: vec![c_file.clone(), h_file.clone()],
-        subdir: vm.current_subdir.clone(),
+    let build_by_default = Object::Bool(VM::get_arg_bool(args, "build_by_default", true));
+    let target = |name: &str, outputs: &[String], words: &[&str]| {
+        Target::new(name, outputs, inputs.clone(), [command.clone(), texts(words)].concat())
+            .with("build_by_default", build_by_default.clone())
     };
-
-    vm.build_data.custom_targets.push(CustomTarget {
-        name: name.clone(),
-        id,
-        command,
-        input: sources,
-        output: vec![c_file, h_file],
-        depends: Vec::new(),
-        depend_files: Vec::new(),
-        depfile: None,
-        capture: false,
-        feed: false,
-        install: false,
-        install_dir: Vec::new(),
-        install_mode: None,
-        install_tag: Vec::new(),
-        subproject: vm.subproject_name.clone(),
-        build_by_default: true,
-        build_always_stale: false,
-        env: Vec::new(),
-        subdir: vm.current_subdir.clone(),
-    });
-
-    Ok(Object::CustomTarget(ct))
+    let code_name = format!("{name}.c");
+    let header_name = format!("{name}.h");
+    let code = target(&code_name, &[code_name.clone()], &["--body", "--output", "@OUTPUT@", "@INPUT@"]);
+    let header = target(&header_name, &[header_name.clone()], &["--header", "--output", "@OUTPUT@", "@INPUT@"])
+        .installed(vm, args, "install_header", "devel");
+    let mut targets = vec![code, header];
+    for (kind, option) in [("docbook", "--generate-docbook"), ("rst", "--generate-rst"), ("markdown", "--generate-md")] {
+        let Some(prefix) = string(args, kind) else {
+            continue;
+        };
+        // One file for each input.
+        let outputs = inputs.iter().map(|input| Ok(format!("{prefix}-{}", file_name(input)?))).collect::<Result<Vec<_>, String>>()?;
+        targets.push(target(
+            &format!("{name}-{kind}"),
+            &outputs,
+            &["--output-directory", "@OUTDIR@", option, prefix, "@INPUT@"],
+        ));
+    }
+    Ok(Object::Array(targets.into_iter().map(|target| target.add(vm)).collect::<Result<_, _>>()?))
 }
 
-fn gnome_mkenums(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, String> {
-    let positional = VM::get_positional_args(args);
-    let name = match positional.first() {
-        Some(Object::String(s)) => s.clone(),
-        _ => return Err("gnome.mkenums: first arg must be output name".to_string()),
+/// The last part of the path of an input.
+fn file_name(input: &Object) -> Result<String, String> {
+    let path = match input {
+        Object::String(path) => path,
+        Object::File(file) => &file.path,
+        Object::CustomTarget(target) => target.outputs.first().ok_or("A target without outputs cannot be an input")?,
+        Object::CustomTargetIndex(target, index) => target.outputs.get(*index).ok_or("No such output")?,
+        other => return Err(format!("{} cannot be an input here", other.type_name())),
     };
+    Ok(path.rsplit('/').next().unwrap_or(path).to_string())
+}
 
-    let sources = VM::get_arg_string_array(args, "sources");
-    let c_template = VM::get_arg_str(args, "c_template", 99).map(|s| s.to_string());
-    let h_template = VM::get_arg_str(args, "h_template", 99).map(|s| s.to_string());
-    let install_header = VM::get_arg_bool(args, "install_header", false);
-    let install_dir = VM::get_arg_str(args, "install_dir", 99).map(|s| s.to_string());
+/// glib-mkenums writes to its standard output.
+fn enums(vm: &VM, output: &str, inputs: Vec<Object>, command: Vec<Object>) -> Result<Target, String> {
+    let command = [vec![find_tool(vm, "glib-mkenums")?], command].concat();
+    Ok(Target::new(output, &[output.to_string()], inputs, command).with("capture", Object::Bool(true)))
+}
 
-    let mut command = vec!["glib-mkenums".to_string()];
-    if let Some(ref ct) = c_template {
-        command.push("--template".to_string());
-        command.push(ct.clone());
+fn mkenums(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, String> {
+    let name = first_name(args, "mkenums")?;
+    let sources = list(args, "sources");
+    let command = options(args, &[
+        "comments", "eprod", "fhead", "fprod", "ftail", "identifier_prefix", "symbol_prefix", "vhead", "vprod", "vtail",
+    ]);
+    // The template comes first in the inputs, right after its option.
+    let from_template = |vm: &VM, template: &Object| {
+        let output = file_name(template)?;
+        let output = Path::new(&output).file_stem().map_or(output.clone(), |stem| stem.to_string_lossy().into_owned());
+        let inputs = [vec![template.clone()], sources.clone()].concat();
+        enums(vm, &output, inputs, [command.clone(), texts(&["--template", "@INPUT@"])].concat())
+    };
+    let header = match VM::get_arg_value(args, "h_template") {
+        Some(template) => Some(from_template(vm, template)?.installed(vm, args, "install_header", "devel").add(vm)?),
+        None => None,
+    };
+    let Some(template) = VM::get_arg_value(args, "c_template") else {
+        return match header {
+            Some(header) => Ok(Object::Array(vec![header])),
+            None => enums(vm, &name, sources, [command, texts(&["@INPUT@"])].concat())?
+                .installed(vm, args, "install_header", "devel")
+                .add(vm),
+        };
+    };
+    let depends = list(args, "depends").into_iter().chain(header.clone()).collect();
+    let code = from_template(vm, template)?.with("depends", Object::Array(depends)).add(vm)?;
+    Ok(Object::Array([Some(code), header].into_iter().flatten().collect()))
+}
+
+fn mkenums_simple(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, String> {
+    let name = first_name(args, "mkenums_simple")?;
+    let header_name = format!("{name}.h");
+    let sources = list(args, "sources");
+    let common = options(args, &["identifier_prefix", "symbol_prefix"]);
+    let given = |name: &str| string(args, name).unwrap_or("");
+    let function = given("function_prefix");
+    let on_own_line = |text: &str| if text.is_empty() || text.ends_with('\n') { text.to_string() } else { format!("{text}\n") };
+
+    let mut head = match given("body_prefix") {
+        "" => String::new(),
+        prefix => format!("{prefix}\n"),
+    };
+    head.push_str(&format!("#include \"{header_name}\"\n"));
+    for source in &sources {
+        let path = match source {
+            Object::File(file) => {
+                let absolute = |path: &str| Path::new("/").join(path);
+                relative_path(&absolute(&join_paths(&[&file.subdir, &file.path])), &absolute(&vm.current_subdir))
+            }
+            Object::String(path) => path.clone(),
+            other => return Err(format!("gnome.mkenums_simple: \"sources\" cannot hold {}", other.type_name())),
+        };
+        head.push_str(&format!("#include \"{path}\"\n"));
     }
-    if let Some(ref ht) = h_template {
-        command.push("--template".to_string());
-        command.push(ht.clone());
+    head.push_str("\n#define C_ENUM(v) ((gint) v)\n#define C_FLAGS(v) ((guint) v)\n");
+    let file_comment = "\n/* enumerations from \"@basename@\" */\n";
+    let code = [
+        common.clone(),
+        texts(&[
+            "--fhead",
+            &head,
+            "--fprod",
+            file_comment,
+            "--vhead",
+            &format!(
+                "\nGType\n{function}@enum_name@_get_type (void)\n{{\n    static gsize gtype_id = 0;\n    static const G@Type@Value values[] = {{"
+            ),
+            "--vprod",
+            "        { C_@TYPE@ (@VALUENAME@), \"@VALUENAME@\", \"@valuenick@\" },",
+            "--vtail",
+            "        { 0, NULL, NULL }\n    };\n    if (g_once_init_enter (&gtype_id)) {\n        GType new_type = g_@type@_register_static (g_intern_static_string (\"@EnumName@\"), values);\n        g_once_init_leave (&gtype_id, new_type);\n    }\n    return (GType) gtype_id;\n}",
+            "@INPUT@",
+        ]),
+    ]
+    .concat();
+    let decorator = given("decorator");
+    let header = [
+        common,
+        texts(&[
+            "--fhead",
+            &format!("#pragma once\n\n#include <glib-object.h>\n{}\nG_BEGIN_DECLS\n", on_own_line(given("header_prefix"))),
+            "--fprod",
+            file_comment,
+            "--vhead",
+            &format!(
+                "{}{decorator}\nGType {function}@enum_name@_get_type (void);\n#define @ENUMPREFIX@_TYPE_@ENUMSHORT@ ({function}@enum_name@_get_type())",
+                if decorator.is_empty() { "" } else { "\n" }
+            ),
+            "--ftail",
+            "\nG_END_DECLS",
+            "@INPUT@",
+        ]),
+    ]
+    .concat();
+    let code = enums(vm, &format!("{name}.c"), sources.clone(), code)?.add(vm)?;
+    let header = enums(vm, &header_name, sources, header)?.installed(vm, args, "install_header", "devel").add(vm)?;
+    Ok(Object::Array(vec![code, header]))
+}
+
+fn genmarshal(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, String> {
+    let name = first_name(args, "genmarshal")?;
+    let sources = list(args, "sources");
+    if sources.is_empty() {
+        return Err("gnome.genmarshal: \"sources\" must name a file".to_string());
     }
-    command.push("@INPUT@".to_string());
-
-    let id = format!("gnome_mkenums_{}", name);
-    let ct = CustomTargetRef {
-        name: name.clone(),
-        id: id.clone(),
-        outputs: vec![name.clone()],
-        subdir: vm.current_subdir.clone(),
+    if VM::get_arg_bool(args, "install_header", false) && string(args, "install_dir").is_none() {
+        return Err("gnome.genmarshal: \"install_dir\" keyword argument must be set when \"install_header\" is true.".to_string());
+    }
+    let mut command = vec![find_tool(vm, "glib-genmarshal")?, text("--quiet")];
+    command.extend(options(args, &["prefix"]));
+    command.extend(list(args, "extra_args"));
+    for option in ["internal", "nostdinc", "skip_source", "stdinc", "valist_marshallers"] {
+        if VM::get_arg_bool(args, option, false) {
+            command.push(text(&format!("--{}", option.replace('_', "-"))));
+        }
+    }
+    command.extend(texts(&["--output", "@OUTPUT@"]));
+    let target = |name: &str, output: &str, words: &[&str]| {
+        Target::new(name, &[output.to_string()], sources.clone(), [command.clone(), texts(words)].concat())
+            .with("depend_files", Object::Array(list(args, "depend_files")))
     };
-
-    vm.build_data.custom_targets.push(CustomTarget {
-        name: name.clone(),
-        id,
-        command,
-        input: sources,
-        output: vec![name.clone()],
-        depends: Vec::new(),
-        depend_files: Vec::new(),
-        depfile: None,
-        capture: true,
-        feed: false,
-        install: install_header,
-        install_dir: install_dir.into_iter().collect(),
-        install_mode: None,
-        install_tag: vec![Some("devel".to_string())],
-        subproject: vm.subproject_name.clone(),
-        build_by_default: true,
-        build_always_stale: false,
-        env: Vec::new(),
-        subdir: vm.current_subdir.clone(),
-    });
-
-    Ok(Object::CustomTarget(ct))
+    let header_name = format!("{name}.h");
+    let header = target(&format!("{name}_h"), &header_name, &["--header", "@INPUT@", "--pragma-once"])
+        .with("depends", Object::Array(list(args, "depends")))
+        .installed(vm, args, "install_header", "devel")
+        .add(vm)?;
+    let code = target(&format!("{name}_c"), &format!("{name}.c"), &["--body", "@INPUT@", "--include-header", &header_name])
+        .with("depends", Object::Array(list(args, "depends").into_iter().chain([header.clone()]).collect()))
+        .add(vm)?;
+    Ok(Object::Array(vec![code, header]))
 }
 
-fn gnome_mkenums_simple(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, String> {
-    let positional = VM::get_positional_args(args);
-    let name = match positional.first() {
-        Some(Object::String(s)) => s.clone(),
-        _ => return Err("gnome.mkenums_simple: first arg must be output name".to_string()),
-    };
-
-    let sources = VM::get_arg_string_array(args, "sources");
-    let install_header = VM::get_arg_bool(args, "install_header", false);
-    let install_dir = VM::get_arg_str(args, "install_dir", 99).map(|s| s.to_string());
-    let _identifier_prefix = VM::get_arg_str(args, "identifier_prefix", 99).map(|s| s.to_string());
-    let _symbol_prefix = VM::get_arg_str(args, "symbol_prefix", 99).map(|s| s.to_string());
-    let _header_prefix = VM::get_arg_str(args, "header_prefix", 99).map(|s| s.to_string());
-    let _function_prefix = VM::get_arg_str(args, "function_prefix", 99).map(|s| s.to_string());
-    let _body_prefix = VM::get_arg_str(args, "body_prefix", 99).map(|s| s.to_string());
-    let _decorator = VM::get_arg_str(args, "decorator", 99).map(|s| s.to_string());
-
-    let c_file = format!("{}.c", name);
-    let h_file = format!("{}.h", name);
-
-    let id = format!("gnome_mkenums_simple_{}", name);
-    let ct = CustomTargetRef {
-        name: name.clone(),
-        id: id.clone(),
-        outputs: vec![c_file.clone(), h_file.clone()],
-        subdir: vm.current_subdir.clone(),
-    };
-
-    vm.build_data.custom_targets.push(CustomTarget {
-        name: name.clone(),
-        id,
-        command: vec!["glib-mkenums".to_string()],
-        input: sources,
-        output: vec![c_file, h_file],
-        depends: Vec::new(),
-        depend_files: Vec::new(),
-        depfile: None,
-        capture: false,
-        feed: false,
-        install: install_header,
-        install_dir: install_dir.into_iter().collect(),
-        install_mode: None,
-        install_tag: vec![Some("devel".to_string())],
-        subproject: vm.subproject_name.clone(),
-        build_by_default: true,
-        build_always_stale: false,
-        env: Vec::new(),
-        subdir: vm.current_subdir.clone(),
-    });
-
-    Ok(Object::CustomTarget(ct))
+fn gtkdoc_html_dir(_vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, String> {
+    Ok(Object::String(format!("share/gtk-doc/html/{}", first_name(args, "gtkdoc_html_dir")?)))
 }
 
-fn gnome_generate_vapi(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, String> {
-    let positional = VM::get_positional_args(args);
-    let name = match positional.first() {
-        Some(Object::String(s)) => s.clone(),
-        _ => return Err("gnome.generate_vapi: first arg must be library name".to_string()),
+/// What to run after an installation that isn't a staged one.
+fn post_install(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, String> {
+    let prefix = crate::options::builtin_string(&vm.options, "prefix");
+    let shared = join_paths(&[&prefix, &crate::options::builtin_string(&vm.options, "datadir")]);
+    let mut scripts: Vec<(&[&str], Vec<String>)> = Vec::new();
+    let is_wanted = |name: &str| VM::get_arg_bool(args, name, false);
+    if is_wanted("glib_compile_schemas") {
+        scripts.push((&["glib-compile-schemas"], vec![format!("{shared}/glib-2.0/schemas")]));
+    }
+    for directory in VM::get_arg_string_array(args, "gio_querymodules") {
+        scripts.push((&["gio-querymodules"], vec![join_paths(&[&prefix, &directory])]));
+    }
+    let quiet = |options: &[&str], directory: &str| {
+        options.iter().map(|option| option.to_string()).chain([format!("{shared}/{directory}")]).collect()
     };
-
-    let sources = VM::get_arg_string_array(args, "sources");
-    let packages = VM::get_arg_string_array(args, "packages");
-    let _metadata_dirs = VM::get_arg_string_array(args, "metadata_dirs");
-    let _gir_dirs = VM::get_arg_string_array(args, "gir_dirs");
-    let _vapi_dirs = VM::get_arg_string_array(args, "vapi_dirs");
-    let install = VM::get_arg_bool(args, "install", false);
-    let install_dir = VM::get_arg_str(args, "install_dir", 99).map(|s| s.to_string());
-
-    let vapi_file = format!("{}.vapi", name);
-    let deps_file = format!("{}.deps", name);
-
-    let id = format!("gnome_vapi_{}", name);
-    let ct = CustomTargetRef {
-        name: name.clone(),
-        id: id.clone(),
-        outputs: vec![vapi_file.clone()],
-        subdir: vm.current_subdir.clone(),
-    };
-
-    vm.build_data.custom_targets.push(CustomTarget {
-        name: name.clone(),
-        id,
-        command: vec!["vapigen".to_string()],
-        input: sources,
-        output: vec![vapi_file, deps_file],
-        depends: Vec::new(),
-        depend_files: Vec::new(),
-        depfile: None,
-        capture: false,
-        feed: false,
-        install,
-        install_dir: install_dir.into_iter().collect(),
-        install_mode: None,
-        install_tag: vec![Some("devel".to_string())],
-        subproject: vm.subproject_name.clone(),
-        build_by_default: true,
-        build_always_stale: false,
-        env: Vec::new(),
-        subdir: vm.current_subdir.clone(),
-    });
-
-    Ok(Object::CustomTarget(ct))
-}
-
-fn gnome_post_install(_vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, String> {
-    // post_install registers scripts to run after meson install
-    let _glib_compile_schemas = VM::get_arg_bool(args, "glib_compile_schemas", false);
-    let _gtk_update_icon_cache = VM::get_arg_bool(args, "gtk_update_icon_cache", false);
-    let _update_desktop_database = VM::get_arg_bool(args, "update_desktop_database", false);
-    let _update_mime_database = VM::get_arg_bool(args, "update_mime_database", false);
-
-    // In a real implementation, these would register post-install scripts.
-    // For now, just acknowledge the call.
+    if is_wanted("gtk_update_icon_cache") {
+        scripts.push((&["gtk4-update-icon-cache", "gtk-update-icon-cache"], quiet(&["-q", "-t", "-f"], "icons/hicolor")));
+    }
+    if is_wanted("update_desktop_database") {
+        scripts.push((&["update-desktop-database"], quiet(&["-q"], "applications")));
+    }
+    if is_wanted("update_mime_database") {
+        scripts.push((&["update-mime-database"], quiet(&[], "mime")));
+    }
+    for (names, arguments) in scripts {
+        let found = names.iter().find_map(|name| match find_tool(vm, name) {
+            Ok(Object::ExternalProgram(program)) if program.found => Some(program.path),
+            _ => None,
+        });
+        let mut command = match found {
+            Some(path) => vec![path],
+            None => {
+                eprintln!("WARNING: Program {} was not found, installation without DESTDIR will fail", names[0]);
+                let message = format!("echo '{}: Executable was not found' >&2; exit 1", names[0]);
+                vec!["/bin/sh".to_string(), "-c".to_string(), message]
+            }
+        };
+        command.extend(arguments);
+        let is_known = |script: &InstallScriptData| script.command == command && script.subproject == vm.subproject_name;
+        if !vm.build_data.install_scripts.iter().any(is_known) {
+            vm.build_data.install_scripts.push(InstallScriptData {
+                command,
+                skip_if_destdir: true,
+                dry_run: false,
+                install_tag: None,
+                subproject: vm.subproject_name.clone(),
+            });
+        }
+    }
     Ok(Object::None)
-}
-
-fn gnome_yelp(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, String> {
-    let positional = VM::get_positional_args(args);
-    let project_id = match positional.first() {
-        Some(Object::String(s)) => s.clone(),
-        _ => return Err("gnome.yelp: first arg must be project id".to_string()),
-    };
-
-    let sources = VM::get_arg_string_array(args, "sources");
-    let _media = VM::get_arg_string_array(args, "media");
-    let _languages = VM::get_arg_string_array(args, "languages");
-    let _symlink_media = VM::get_arg_bool(args, "symlink_media", true);
-
-    let id = format!("gnome_yelp_{}", project_id);
-    let ct = CustomTargetRef {
-        name: format!("{}-help", project_id),
-        id: id.clone(),
-        outputs: vec![format!("{}-help", project_id)],
-        subdir: vm.current_subdir.clone(),
-    };
-
-    vm.build_data.custom_targets.push(CustomTarget {
-        name: format!("{}-help", project_id),
-        id,
-        command: vec!["itstool".to_string()],
-        input: sources,
-        output: vec![format!("{}-help", project_id)],
-        depends: Vec::new(),
-        depend_files: Vec::new(),
-        depfile: None,
-        capture: false,
-        feed: false,
-        install: true,
-        install_dir: vec![format!("share/help/C/{}", project_id)],
-        install_mode: None,
-        install_tag: vec![Some("doc".to_string())],
-        subproject: vm.subproject_name.clone(),
-        build_by_default: true,
-        build_always_stale: false,
-        env: Vec::new(),
-        subdir: vm.current_subdir.clone(),
-    });
-
-    Ok(Object::CustomTarget(ct))
 }

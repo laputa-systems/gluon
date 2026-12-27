@@ -30,6 +30,7 @@ pub mod objects;
 pub mod options;
 pub mod parser;
 mod target_options;
+mod templates;
 pub mod vm;
 pub mod wrap;
 
