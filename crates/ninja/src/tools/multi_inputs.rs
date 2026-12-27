@@ -6,6 +6,7 @@
 //! terminator to NUL.
 
 use crate::graph::State;
+use crate::manifest::canonical;
 
 #[derive(Default)]
 struct Args {
@@ -56,7 +57,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             }
             s2 if s2.starts_with(cli_short_d!()) => a.delim = Some(s2[2..].to_string()),
             s2 if s2.starts_with('-') => return Err(format!("multi-inputs: unknown flag {s2}")),
-            _ => a.targets.push(args[i].clone()),
+            _ => a.targets.push(canonical(args[i].clone())),
         }
         i += 1;
     }

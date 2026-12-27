@@ -20,7 +20,7 @@ use crate::graph::{Edge, State};
 
 pub fn run(name: &str, state: &State, opts: &Options) -> Result<u8, String> {
     match name {
-        cli_command_recompact!() | cli_command_restat!() => recompact::run(),
+        cli_command_recompact!() | cli_command_restat!() => recompact::run(state),
         cli_command_inputs!() => inputs::run(state, &opts.tool_args),
         cli_command_multi_inputs!() => multi_inputs::run(state, &opts.tool_args),
         cli_command_compdb!() => compdb::run(state, &opts.tool_args),

@@ -7,6 +7,8 @@
 //! The parser is intentionally tolerant: unknown statements at the top
 //! level are reported as errors with a line number.
 
+use state::depfile::canonical_path;
+use std::borrow::Cow;
 use crate::graph::{Edge, Rule, State, Subninja};
 use std::collections::HashMap;
 
@@ -53,34 +55,29 @@ impl Scope {
 pub fn parse(src: &str) -> Result<State, String> {
     let mut state = State::default();
     let mut scope = Scope::top_level();
-    parse_into(&mut state, &mut scope, src, std::path::Path::new("."))?;
+    parse_into(&mut state, &mut scope, src)?;
     state.bindings = scope.bindings;
     Ok(state)
 }
 
-/// Read and parse a manifest from disk. Recursively follows
-/// `include` / `subninja` directives relative to the file’s parent
-/// directory — enough for CMake-generated trees that split rules
-/// across `CMakeFiles/rules.ninja`.
+/// Read and parse a manifest from disk, with the files that `include` and
+/// `subninja` name. As in Ninja, those paths are relative to the directory the
+/// build runs in, wherever the file that names them is.
 pub fn parse_file(path: &str) -> Result<State, String> {
     let mut state = State::default();
-    let p = std::path::Path::new(path);
-    let base = p.parent().unwrap_or_else(|| std::path::Path::new("."));
     let src = std::fs::read_to_string(path).map_err(|e| format!("loading '{path}': {e}"))?;
     let mut scope = Scope::top_level();
-    parse_into(&mut state, &mut scope, &src, base)?;
+    parse_into(&mut state, &mut scope, &src)?;
     state.bindings = scope.bindings;
     Ok(state)
 }
 
-/// Parse `src` (the contents of a manifest file located in `base_dir`)
-/// into the existing `state` and `scope`. Splits out from `parse` so that
-/// `include` / `subninja` can recurse with a new `base_dir`.
+/// Parse `src` into the existing `state` and `scope`. Splits out from `parse`
+/// so that `include` / `subninja` can recurse.
 fn parse_into(
     state: &mut State,
     scope: &mut Scope,
     src: &str,
-    base_dir: &std::path::Path,
 ) -> Result<(), String> {
     let builds = count_build_stmts(src);
     state.edges.reserve(builds);
@@ -96,9 +93,7 @@ fn parse_into(
             .try_simple_build(scope)
             .map_err(|e| with_line(line_no, &e))?
         {
-            let idx = state.edges.len();
-            state.producers.insert(edge.outputs[0].clone(), idx);
-            state.edges.push(edge);
+            add_edge(state, edge).map_err(|e| with_line(line_no, &e))?;
             continue;
         }
         let word = p.word();
@@ -106,6 +101,10 @@ fn parse_into(
             "rule" => {
                 let r = p.parse_rule().map_err(|e| with_line(line_no, &e))?;
                 let key = scope.rule_key(&r.name);
+                // A subninja may define a rule of its own with a known name.
+                if r.name == "phony" || scope.rules.get(&r.name) == Some(&key) {
+                    return Err(with_line(line_no, &format!("duplicate rule '{}'", r.name)));
+                }
                 scope.rules.insert(r.name.clone(), key.clone());
                 state.rules.insert(key, r);
             }
@@ -113,19 +112,12 @@ fn parse_into(
                 let edge = p
                     .parse_build(&*state, scope)
                     .map_err(|e| with_line(line_no, &e))?;
-                let idx = state.edges.len();
-                for o in &edge.outputs {
-                    state.producers.insert(o.clone(), idx);
-                }
-                for o in &edge.implicit_outputs {
-                    state.producers.insert(o.clone(), idx);
-                }
-                state.edges.push(edge);
+                add_edge(state, edge).map_err(|e| with_line(line_no, &e))?;
             }
             "default" => {
                 let mut targets = Vec::new();
                 while let Some(t) = p.next_path()? {
-                    targets.push(expand_simple(&t, &scope.bindings, None, None));
+                    targets.push(canonical(expand_simple(&t, &scope.bindings, None, None)));
                 }
                 p.expect_newline()?;
                 state.defaults.extend(targets);
@@ -155,39 +147,27 @@ fn parse_into(
                         depth = value.parse().ok();
                     }
                 }
-                if !pool_name.is_empty()
-                    && let Some(d) = depth
-                {
-                    state.pools.insert(pool_name, d);
+                let depth = depth.ok_or_else(|| with_line(line_no, &format!("pool '{pool_name}' needs a depth")))?;
+                if pool_name == "console" || state.pools.insert(pool_name.clone(), depth).is_some() {
+                    return Err(with_line(line_no, &format!("duplicate pool '{pool_name}'")));
                 }
             }
             kw @ ("include" | "subninja") => {
-                // Resolve the include target against the *current*
-                // file’s directory (gcc/CMake-generated trees rely on
-                // this — `include CMakeFiles/rules.ninja` from a
-                // `build.ninja` in `build/` must read
-                // `build/CMakeFiles/rules.ninja`).
                 let raw = p.read_value();
-                let path_str = expand_simple(raw.trim(), &scope.bindings, None, None);
-                let nested_path = base_dir.join(&path_str);
-                let nested_base = nested_path
-                    .parent()
-                    .unwrap_or_else(|| std::path::Path::new("."))
-                    .to_path_buf();
-                let nested_src = std::fs::read_to_string(&nested_path).map_err(|e| {
-                    with_line(line_no, &format!("{kw} '{}' - {e}", nested_path.display()))
-                })?;
+                let path = expand_simple(raw.trim(), &scope.bindings, None, None);
+                let nested = std::fs::read_to_string(&path)
+                    .map_err(|e| with_line(line_no, &format!("{kw} '{path}' - {e}")))?;
                 if kw == "include" {
                     // `include` extends the current scope in place: rules
                     // and variables it declares stay visible here.
-                    parse_into(state, scope, &nested_src, &nested_base)?;
+                    parse_into(state, scope, &nested)?;
                 } else {
                     // `subninja` opens a child scope that inherits the
                     // current one. Definitions made inside stay in the
                     // child; the parent scope is left untouched.
                     let mut child = scope.child(state.subninjas.len());
                     state.subninjas.push(Subninja { parent: scope.subninja, bindings: HashMap::new() });
-                    parse_into(state, &mut child, &nested_src, &nested_base)?;
+                    parse_into(state, &mut child, &nested)?;
                 }
             }
             "" => {
@@ -217,6 +197,20 @@ fn parse_into(
     Ok(())
 }
 
+/// Add an edge, unless one of its outputs is made already.
+fn add_edge(state: &mut State, edge: Edge) -> Result<(), String> {
+    let index = state.edges.len();
+    for output in edge.outputs.iter().chain(&edge.implicit_outputs) {
+        match state.producers.insert(output.clone(), index) {
+            None => {}
+            Some(other) if other == index => return Err(format!("{output} is defined as an output multiple times")),
+            Some(_) => return Err(format!("multiple rules generate {output}")),
+        }
+    }
+    state.edges.push(edge);
+    Ok(())
+}
+
 fn with_line(line: usize, msg: &str) -> String {
     format!("line {line}: {msg}")
 }
@@ -237,7 +231,7 @@ fn count_build_stmts(src: &str) -> usize {
     n
 }
 
-struct Parser<'a> {
+pub(crate) struct Parser<'a> {
     text: &'a str,
     bytes: &'a [u8],
     pos: usize,
@@ -245,7 +239,7 @@ struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
-    fn new(s: &'a str) -> Self {
+    pub(crate) fn new(s: &'a str) -> Self {
         Self {
             text: s,
             bytes: s.as_bytes(),
@@ -254,7 +248,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn eof(&self) -> bool {
+    pub(crate) fn eof(&self) -> bool {
         self.pos >= self.bytes.len()
     }
 
@@ -264,6 +258,16 @@ impl<'a> Parser<'a> {
 
     fn peek_at(&self, off: usize) -> Option<char> {
         self.bytes.get(self.pos + off).map(|&b| b as char)
+    }
+
+    /// Consumes `expected` if it comes next, after any spaces.
+    pub(crate) fn accept(&mut self, expected: char) -> bool {
+        self.skip_spaces();
+        let found = self.peek() == Some(expected);
+        if found {
+            self.bump();
+        }
+        found
     }
 
     fn bump(&mut self) -> Option<char> {
@@ -289,7 +293,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn skip_line(&mut self) {
+    pub(crate) fn skip_line(&mut self) {
         while let Some(c) = self.peek() {
             self.bump();
             if c == '\n' {
@@ -298,7 +302,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn skip_blank_and_comments(&mut self) {
+    pub(crate) fn skip_blank_and_comments(&mut self) {
         loop {
             self.skip_spaces();
             match self.peek() {
@@ -313,7 +317,7 @@ impl<'a> Parser<'a> {
 
     /// Reads the next bareword (identifier-ish). Stops at whitespace, `=`,
     /// `:`, `|`, or newline.
-    fn word(&mut self) -> String {
+    pub(crate) fn word(&mut self) -> String {
         self.skip_spaces();
         let start = self.pos;
         while let Some(c) = self.peek() {
@@ -332,7 +336,7 @@ impl<'a> Parser<'a> {
     /// the terminating newline. Handles `$\n` line continuations. Trailing
     /// whitespace is part of the value (upstream ninja concatenates a
     /// trailing space into expansions; CMake's launcher idiom relies on it).
-    fn read_value(&mut self) -> String {
+    pub(crate) fn read_value(&mut self) -> String {
         self.skip_spaces();
         let mut out = String::new();
         let mut start = self.pos;
@@ -356,7 +360,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn expect_newline(&mut self) -> Result<(), String> {
+    pub(crate) fn expect_newline(&mut self) -> Result<(), String> {
         self.skip_spaces();
         match self.peek() {
             Some('\n') => {
@@ -370,7 +374,7 @@ impl<'a> Parser<'a> {
 
     /// Returns true if the current line begins with a leading space/tab,
     /// indicating an indented continuation of the previous block.
-    fn peek_indent(&self) -> bool {
+    pub(crate) fn peek_indent(&self) -> bool {
         matches!(self.bytes.get(self.pos), Some(b' ' | b'\t'))
     }
 
@@ -435,9 +439,9 @@ impl<'a> Parser<'a> {
         };
         Ok(Some(Edge {
             rule: rule_key,
-            outputs: vec![out],
+            outputs: vec![canonical(out)],
             implicit_outputs: vec![],
-            inputs: vec![inp],
+            inputs: vec![canonical(inp)],
             implicit_inputs: vec![],
             order_only_inputs: vec![],
             validations: vec![],
@@ -487,7 +491,7 @@ impl<'a> Parser<'a> {
 
     /// Reads the next path-ish token on a build line, leaving `$` escapes for
     /// [`expand`]. Returns None when it hits `:`, `|`, `||`, or end of line.
-    fn next_path(&mut self) -> Result<Option<String>, String> {
+    pub(crate) fn next_path(&mut self) -> Result<Option<String>, String> {
         self.skip_spaces();
         match self.peek() {
             None | Some('\n' | ':' | '|') => return Ok(None),
@@ -545,6 +549,12 @@ impl<'a> Parser<'a> {
             }
             self.bump();
             bindings.insert(key, self.read_value());
+        }
+        if !bindings.contains_key("command") {
+            return Err(format!("rule '{name}' has no command"));
+        }
+        if bindings.contains_key("rspfile") != bindings.contains_key("rspfile_content") {
+            return Err("rspfile and rspfile_content need to be both specified".into());
         }
         Ok(Rule { name, bindings })
     }
@@ -641,11 +651,11 @@ impl<'a> Parser<'a> {
         let expand_all = |v: Vec<String>| {
             v.into_iter()
                 .map(|s| {
-                    if s.as_bytes().contains(&b'$') {
+                    canonical(if s.as_bytes().contains(&b'$') {
                         expand_simple(&s, &scope.bindings, Some(&bindings), None)
                     } else {
                         s
-                    }
+                    })
                 })
                 .collect()
         };
@@ -659,13 +669,25 @@ impl<'a> Parser<'a> {
             .cloned()
             .or_else(|| rule_obj.and_then(|r| r.bindings.get("dyndep").cloned()));
         let dyndep = dyndep_raw.map(|s| {
-            expand_simple(
+            canonical(expand_simple(
                 &s,
                 &scope.bindings,
                 Some(&bindings),
                 rule_obj.map(|r| &r.bindings),
-            )
+            ))
         });
+        let pool = bindings
+            .get("pool")
+            .cloned()
+            .or_else(|| rule_obj.and_then(|rule| rule.bindings.get("pool").cloned()))
+            .map(|pool| expand_simple(&pool, &scope.bindings, Some(&bindings), rule_obj.map(|rule| &rule.bindings)));
+        if let Some(pool) = pool
+            && !pool.is_empty()
+            && pool != "console"
+            && !state.pools.contains_key(&pool)
+        {
+            return Err(format!("unknown pool name '{pool}'"));
+        }
         Ok(Edge {
             rule: rule_key,
             outputs: expand_all(outputs),
@@ -679,6 +701,15 @@ impl<'a> Parser<'a> {
             subninja: scope.subninja,
         })
     }
+}
+
+/// The one spelling Ninja uses for a path: `./a`, `b/../a` and `a` are one file.
+pub(crate) fn canonical(path: String) -> String {
+    let resolved = match canonical_path(path.as_bytes().into()) {
+        Cow::Borrowed(_) => None,
+        Cow::Owned(resolved) => String::from_utf8(resolved).ok(),
+    };
+    resolved.unwrap_or(path)
 }
 
 /// Variable expansion. Supports `$var`, `${var}`, escapes `$$`, `$ `, `$:`,
