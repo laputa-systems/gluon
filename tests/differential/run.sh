@@ -267,10 +267,6 @@ run_compare_meson() {
     printf 'PASS %s expected setup failure (exit %s)\n' "$id" "$ref_setup" >>"$TMPBASE/results.log"
     return 0
   fi
-  skip_edges=0
-  if [ -f "$src/skip-edge-count" ]; then
-    skip_edges=1
-  fi
   "$ref_ninja" -C "$ref_build" >"$work/build.log" 2>&1
   ref_build_exit=$?
   "$GLUON_NINJA" -C "$cand_build" >"$work/cand_build.log" 2>&1
@@ -298,13 +294,11 @@ run_compare_meson() {
   # compare executed edges (counts) and final artifacts (symbols); rule
   # definitions differ by design (P-6), so defined-command sets are not compared.
   # Final outputs: executables, shared libs, static libs (exclude intermediates).
-  if [ "$skip_edges" -eq 0 ]; then
-    ref_edges=$(grep -c '^\[[0-9]*\/' "$work/build.log" || true)
-    cand_edges=$(grep -c '^\[[0-9]*\/' "$work/cand_build.log" || true)
-    if [ "$ref_edges" != "$cand_edges" ]; then
-      printf 'FAIL %s edge count ref=%s cand=%s\n' "$id" "$ref_edges" "$cand_edges" >>"$TMPBASE/results.log"
-      return 1
-    fi
+  ref_edges=$(grep -c '^\[[0-9]*\/' "$work/build.log" || true)
+  cand_edges=$(grep -c '^\[[0-9]*\/' "$work/cand_build.log" || true)
+  if [ "$ref_edges" != "$cand_edges" ]; then
+    printf 'FAIL %s edge count ref=%s cand=%s\n' "$id" "$ref_edges" "$cand_edges" >>"$TMPBASE/results.log"
+    return 1
   fi
   # find final outputs (exclude .o, .d, build.ninja, meson-info/logs/private,
   # compile_commands.json, ninja logs)

@@ -302,6 +302,18 @@ impl NinjaBackend {
         writeln!(out, "  description = Linking static target $out").unwrap();
         writeln!(out).unwrap();
 
+        // Symbols of a shared library
+        writeln!(out, "rule SHSYM").unwrap();
+        writeln!(
+            out,
+            "  command = {} --internal symbolextractor . $in $out",
+            ninja_command(&self.meson_command)
+        )
+        .unwrap();
+        writeln!(out, "  description = Generating symbol file $out").unwrap();
+        writeln!(out, "  restat = 1").unwrap();
+        writeln!(out).unwrap();
+
         // Custom command
         writeln!(out, "rule CUSTOM_COMMAND").unwrap();
         writeln!(out, "  command = $COMMAND").unwrap();
@@ -530,7 +542,7 @@ impl NinjaBackend {
                 );
                 let mut implicit: Vec<String> = link_targets
                     .iter()
-                    .map(|lt| Self::link_target_path(lt))
+                    .map(|lt| Self::link_dependency_path(lt))
                     .collect();
                 implicit.extend(custom_link_inputs.iter().cloned());
                 implicit.extend(absolute_library_inputs(&link_args));
@@ -579,7 +591,7 @@ impl NinjaBackend {
                 );
                 let mut implicit: Vec<String> = link_targets
                     .iter()
-                    .map(|lt| Self::link_target_path(lt))
+                    .map(|lt| Self::link_dependency_path(lt))
                     .collect();
                 implicit.extend(custom_link_inputs.iter().cloned());
                 implicit.extend(absolute_library_inputs(&link_args));
@@ -600,6 +612,8 @@ impl NinjaBackend {
                 if !link_args.is_empty() {
                     writeln!(out, "  LINK_ARGS = {}", ninja_command(&link_args)).unwrap();
                 }
+                writeln!(out).unwrap();
+                writeln!(out, "build {}: SHSYM {}", Self::link_dependency_path(target), output_path).unwrap();
                 writeln!(out).unwrap();
             }
             _ => {}
@@ -1297,6 +1311,16 @@ impl NinjaBackend {
             "c".to_string()
         }
     }
+    /// The file that the link of whatever uses `target` depends on. For a shared library that is
+    /// the list of its symbols, so a change that leaves its interface alone links nothing again.
+    fn link_dependency_path(target: &BuildTarget) -> String {
+        let path = Self::link_target_path(target);
+        match target.target_type {
+            TargetType::SharedLibrary | TargetType::SharedModule => format!("{path}.p/{}.symbols", target.output_name),
+            _ => path,
+        }
+    }
+
     fn link_target_path(target: &BuildTarget) -> String {
         let dir = if target.subdir.is_empty() {
             String::new()
@@ -1532,7 +1556,8 @@ impl NinjaBackend {
             if linked.target_type == TargetType::StaticLibrary {
                 continue;
             }
-            let entry = format!("$ORIGIN/{}", relative_subdir(&target.subdir, &linked.subdir));
+            let origin = if cfg!(target_os = "macos") { "@loader_path" } else { "$ORIGIN" };
+            let entry = format!("{origin}/{}", relative_subdir(&target.subdir, &linked.subdir));
             if !paths.contains(&entry) {
                 paths.push(entry);
             }
@@ -1546,7 +1571,19 @@ impl NinjaBackend {
         if paths.is_empty() {
             return Vec::new();
         }
-        vec![format!("-Wl,-rpath,{}", paths.join(":"))]
+        let paths = paths.join(":");
+        if !cfg!(target_os = "macos") {
+            return vec![format!("-Wl,-rpath,{paths}")];
+        }
+        // The linker of macOS takes one path at a time, and warns about a second copy.
+        let mut args: Vec<String> = Vec::new();
+        for path in paths.split(':') {
+            let arg = format!("-Wl,-rpath,{path}");
+            if !args.contains(&arg) {
+                args.push(arg);
+            }
+        }
+        args
     }
 
     fn dependency_link_arguments<'a>(

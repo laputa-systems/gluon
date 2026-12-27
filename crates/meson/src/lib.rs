@@ -26,6 +26,7 @@ pub mod mtest;
 pub mod objects;
 pub mod options;
 pub mod parser;
+mod symbol_extractor;
 pub mod vm;
 pub mod wrap;
 
