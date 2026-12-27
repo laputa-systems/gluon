@@ -9,6 +9,7 @@ pub mod backend;
 pub mod builtins;
 mod check_args;
 pub mod cli;
+mod configure;
 pub mod help;
 pub mod compiler;
 pub mod compilers;

@@ -60,7 +60,7 @@ pub enum OpCode {
     IterSetup,
     /// Advance iterator, jump to end if exhausted
     IterNext(Vec<String>, usize),
-    /// Break out of loop
+    /// Forget the innermost loop. A jump past its end follows.
     Break,
     /// Continue loop
     Continue,
@@ -175,15 +175,17 @@ impl Compiler {
             Statement::If(if_stmt) => self.compile_if(if_stmt)?,
             Statement::Foreach(foreach) => self.compile_foreach(foreach)?,
             Statement::Break(loc) => {
-                let idx = self.chunk.emit(OpCode::Jump(0), loc.line);
-                if let Some(breaks) = self.loop_breaks.last_mut() {
-                    breaks.push(idx);
-                }
+                let Some(breaks) = self.loop_breaks.last_mut() else {
+                    return Err(format!("{}:{}: break is not inside a foreach loop", loc.line, loc.col));
+                };
+                self.chunk.emit(OpCode::Break, loc.line);
+                breaks.push(self.chunk.emit(OpCode::Jump(0), loc.line));
             }
             Statement::Continue(loc) => {
-                if let Some(&continue_target) = self.loop_continues.last() {
-                    self.chunk.emit(OpCode::Jump(continue_target), loc.line);
-                }
+                let Some(&continue_target) = self.loop_continues.last() else {
+                    return Err(format!("{}:{}: continue is not inside a foreach loop", loc.line, loc.col));
+                };
+                self.chunk.emit(OpCode::Jump(continue_target), loc.line);
             }
             Statement::Testcase(tc) => self.compile_testcase(tc)?,
         }

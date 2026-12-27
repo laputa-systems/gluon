@@ -88,7 +88,9 @@ impl PartialEq for Object {
             (Object::Int(a), Object::Int(b)) => a == b,
             (Object::String(a), Object::String(b)) => a == b,
             (Object::Array(a), Object::Array(b)) => a == b,
-            (Object::Dict(a), Object::Dict(b)) => a == b,
+            (Object::Dict(a), Object::Dict(b)) => {
+                a.len() == b.len() && a.iter().all(|entry| b.contains(entry))
+            }
             (Object::Disabler, Object::Disabler) => true,
             (Object::Feature(a), Object::Feature(b)) => a == b,
             (Object::BuildTarget(a), Object::BuildTarget(b)) => a.id == b.id,
@@ -99,7 +101,9 @@ impl PartialEq for Object {
             (Object::Dependency(a), Object::Dependency(b)) => {
                 a.name == b.name && a.found == b.found
             }
-            (Object::File(a), Object::File(b)) => a.path == b.path,
+            (Object::File(a), Object::File(b)) => {
+                a.path == b.path && a.subdir == b.subdir && a.is_built == b.is_built
+            }
             _ => false,
         }
     }
@@ -182,19 +186,13 @@ impl Object {
             Object::Int(n) => n.to_string(),
             Object::String(s) => s.clone(),
             Object::Array(a) => {
-                let items: Vec<String> = a
-                    .iter()
-                    .map(|v| match v {
-                        Object::String(s) => format!("'{}'", s),
-                        other => other.to_display_string(),
-                    })
-                    .collect();
+                let items: Vec<String> = a.iter().map(Object::to_quoted_string).collect();
                 format!("[{}]", items.join(", "))
             }
             Object::Dict(d) => {
                 let items: Vec<String> = d
                     .iter()
-                    .map(|(k, v)| format!("'{}': {}", k, v.to_display_string()))
+                    .map(|(k, v)| format!("'{}' : {}", k, v.to_quoted_string()))
                     .collect();
                 format!("{{{}}}", items.join(", "))
             }
@@ -213,12 +211,35 @@ impl Object {
         }
     }
 
+    /// As in a list or a dictionary, where a string has quotes.
+    fn to_quoted_string(&self) -> String {
+        match self {
+            Object::String(s) => format!("'{s}'"),
+            other => other.to_display_string(),
+        }
+    }
+
     pub fn to_string_value(&self) -> String {
         match self {
             Object::String(s) => s.clone(),
             other => other.to_display_string(),
         }
     }
+}
+
+/// Join paths as Meson does: an absolute path drops what stands before it, and
+/// nothing is put after an empty one.
+pub fn join_paths<S: AsRef<str>>(parts: &[S]) -> String {
+    let mut path = String::new();
+    for part in parts.iter().map(AsRef::as_ref) {
+        if part.starts_with('/') {
+            path.clear();
+        } else if !path.is_empty() && !path.ends_with('/') {
+            path.push('/');
+        }
+        path.push_str(part);
+    }
+    path.replace('\\', "/")
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -291,6 +312,13 @@ impl DependencyData {
             kind: String::new(),
             config_tool: None,
         }
+    }
+
+    /// Whether the version meets every requirement. An unknown one meets none.
+    pub fn satisfies(&self, version_reqs: &[String]) -> bool {
+        version_reqs.is_empty()
+            || !matches!(self.version.as_str(), "" | "undefined")
+                && crate::options::version_compare_many(&self.version, version_reqs)
     }
 }
 

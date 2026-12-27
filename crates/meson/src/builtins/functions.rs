@@ -5,6 +5,7 @@ use std::path::Path;
 use std::process::Command;
 
 use crate::mtest::plan::{EnvChanges, Protocol, TestSetup};
+use crate::configure::{self, Template};
 use crate::objects::*;
 use crate::vm::*;
 
@@ -440,13 +441,10 @@ fn builtin_project(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
         crate::compilers::detect_compiler(vm, lang);
     }
 
-    // Load project options FIRST. They set defaults without overriding CLI values.
     let defs = load_project_options(vm)?;
-    for def in &defs {
-        vm.options.entry(def.name.clone()).or_insert_with(|| def.default_value.clone());
-    }
+    refuse_unknown_options(vm, &defs)?;
 
-    // Apply default_options AFTER loading option files.
+    // The option file's own defaults come last, for the options that nothing sets.
     // Priority: CLI > caller subproject() default_options > project() default_options > option file defaults.
     // - For keys set on the command line or by the caller subproject(): use or_insert to preserve.
     // - For all other keys: use insert to override option file defaults and inherited parent values.
@@ -464,18 +462,24 @@ fn builtin_project(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
                 key
             };
             let obj = crate::options::parse_named_option_value(&key, val);
-            if vm.caller_option_keys.contains(&key) || vm.cmdline_option_keys.contains(&key) {
+            // In a subproject the command line's plain names are those of Meson's own options.
+            let on_command_line = vm.cmdline_option_keys.contains(&key)
+                && (!vm.is_subproject || crate::options::is_meson_option(&key));
+            if vm.caller_option_keys.contains(&key) || on_command_line {
                 // Command line and caller subproject() default_options take priority
                 vm.options.entry(key).or_insert(obj);
             } else {
                 // Override option file defaults and inherited parent values
                 vm.env_option_keys.remove(&key);
+                vm.yielded_project_options.remove(&key);
                 vm.options.insert(key, obj);
             }
         }
     }
 
+    crate::options::check_meson_options(&mut vm.options)?;
     if !vm.is_subproject {
+        crate::options::normalize_directories(&mut vm.options)?;
         crate::compilers::link_with_env_compile_args(vm);
         crate::compilers::update_external_args(vm);
     }
@@ -483,128 +487,28 @@ fn builtin_project(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
     // Validate the effective compiler option, after caller/CLI precedence.
     normalize_cpp_debugstl(vm)?;
 
-    // Apply type coercion and deprecated option value remapping
-    {
-        // Pass 0: Coerce option values based on declared types from the options file
-        for def in &defs {
-            if let Some(val) = vm.options.get(&def.name).cloned() {
-                let coerced = match def.opt_type.as_str() {
-                    "array" => match &val {
-                        Object::Array(_) => val,
-                        Object::String(s) => {
-                            if s.is_empty() {
-                                Object::Array(Vec::new())
-                            } else {
-                                Object::Array(
-                                    s.split(',')
-                                        .map(|v| Object::String(v.trim().to_string()))
-                                        .collect(),
-                                )
-                            }
-                        }
-                        _ => val,
-                    },
-                    "feature" => match &val {
-                        Object::Feature(_) => val,
-                        Object::String(s) => match s.as_str() {
-                            "enabled" => Object::Feature(FeatureState::Enabled),
-                            "disabled" => Object::Feature(FeatureState::Disabled),
-                            "auto" => Object::Feature(FeatureState::Auto),
-                            _ => val,
-                        },
-                        Object::Bool(b) => {
-                            if *b {
-                                Object::Feature(FeatureState::Enabled)
-                            } else {
-                                Object::Feature(FeatureState::Disabled)
-                            }
-                        }
-                        _ => val,
-                    },
-                    "boolean" => match &val {
-                        Object::Bool(_) => val,
-                        Object::String(s) => match s.as_str() {
-                            "true" => Object::Bool(true),
-                            "false" => Object::Bool(false),
-                            _ => val,
-                        },
-                        _ => val,
-                    },
-                    "combo" | "string" => match &val {
-                        Object::String(_) => val,
-                        Object::Feature(FeatureState::Enabled) => {
-                            Object::String("enabled".to_string())
-                        }
-                        Object::Feature(FeatureState::Disabled) => {
-                            Object::String("disabled".to_string())
-                        }
-                        Object::Feature(FeatureState::Auto) => Object::String("auto".to_string()),
-                        Object::Bool(b) => Object::String(b.to_string()),
-                        Object::Int(n) => Object::String(n.to_string()),
-                        _ => val,
-                    },
-                    "integer" => match &val {
-                        Object::Int(_) => val,
-                        Object::String(s) => s.parse::<i64>().map(Object::Int).unwrap_or(val),
-                        _ => val,
-                    },
-                    _ => val,
-                };
-                vm.options.insert(def.name.clone(), coerced);
+    // An option with a new name gives it the value that was set for the old one.
+    // Of the two on one command line, the later wins.
+    for def in &defs {
+        if let Some(crate::options::DeprecatedInfo::Renamed(new_name)) = &def.deprecated
+            && let Some(value) = vm.options.get(&def.name).cloned()
+        {
+            let given = |name: &str| {
+                vm.given_options.iter().rposition(|key| crate::options::project_option_key(key) == (vm.subproject_name.as_str(), name))
+            };
+            if given(&def.name) > given(new_name) {
+                vm.options.insert(new_name.clone(), value);
+            } else {
+                vm.options.entry(new_name.clone()).or_insert(value);
             }
         }
-
-        // Pass 1: Handle Renamed options (forward values to new option names)
-        for def in &defs {
-            if let Some(crate::options::DeprecatedInfo::Renamed(new_name)) = &def.deprecated {
-                if let Some(val) = vm.options.get(&def.name).cloned() {
-                    vm.options.insert(new_name.clone(), val);
-                }
-            }
-        }
-
-        // Pass 2: Handle ValueMap options (remap values)
-        for def in &defs {
-            if let Some(crate::options::DeprecatedInfo::ValueMap(map)) = &def.deprecated {
-                if let Some(val) = vm.options.get(&def.name).cloned() {
-                    match &val {
-                        Object::Array(arr) => {
-                            // For arrays, remap individual elements
-                            let new_arr: Vec<Object> = arr
-                                .iter()
-                                .map(|item| {
-                                    if let Object::String(s) = item {
-                                        if let Some(replacement) = map.get(s) {
-                                            Object::String(replacement.clone())
-                                        } else {
-                                            item.clone()
-                                        }
-                                    } else {
-                                        item.clone()
-                                    }
-                                })
-                                .collect();
-                            vm.options.insert(def.name.clone(), Object::Array(new_arr));
-                        }
-                        _ => {
-                            let val_str = match &val {
-                                Object::String(s) => s.clone(),
-                                Object::Bool(b) => b.to_string(),
-                                Object::Int(n) => n.to_string(),
-                                Object::Feature(FeatureState::Enabled) => "enabled".to_string(),
-                                Object::Feature(FeatureState::Disabled) => "disabled".to_string(),
-                                Object::Feature(FeatureState::Auto) => "auto".to_string(),
-                                other => other.to_display_string(),
-                            };
-                            if let Some(replacement) = map.get(&val_str) {
-                                let new_val = crate::options::parse_option_value(replacement);
-                                vm.options.insert(def.name.clone(), new_val);
-                            }
-                        }
-                    }
-                }
-            }
-        }
+    }
+    for def in &defs {
+        let value = match vm.options.get(&def.name) {
+            Some(value) => def.admit(value)?,
+            None => def.default_value.clone(),
+        };
+        vm.options.insert(def.name.clone(), value);
     }
 
     // Reuse only validated same-type project options from the prior successful
@@ -1404,7 +1308,7 @@ fn builtin_dependency(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
     let has_fallback = fallback_info.is_some() || allow_fallback == Some(true);
 
     // Parse version requirement for cache check
-    let version_req = VM::get_arg_str(args, "version", usize::MAX).unwrap_or("");
+    let version_reqs = VM::get_arg_string_array(args, "version");
 
     // Determine the requested static-ness for this lookup, honoring both the
     // explicit `static:` kwarg and the global `default_library` option.
@@ -1474,14 +1378,11 @@ fn builtin_dependency(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
                             return Err(format!("Dependency '{}' not found", name));
                         }
                     }
-                    if !version_req.is_empty()
-                        && !d.version.is_empty()
-                        && !crate::options::version_compare(&d.version, version_req)
-                    {
+                    if !d.satisfies(&version_reqs) {
                         if !required {
                             return Ok(Object::Dependency(DependencyData::not_found(&name)));
                         }
-                        continue;
+                        return Err(version_mismatch(&name, &d.version, &version_reqs));
                     }
                 }
                 return Ok(dep.clone());
@@ -1501,16 +1402,9 @@ fn builtin_dependency(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
         if let Some(dep) = vm.build_data.dependencies.get(&ck) {
             match dep {
                 Object::Dependency(d) if d.found => {
-                    // If a version requirement is specified, check it
-                    if !version_req.is_empty() && !d.version.is_empty() {
-                        if !crate::options::version_compare(&d.version, version_req) {
-                            // Version doesn't match - return not-found
-                            if !required {
-                                return Ok(Object::Dependency(DependencyData::not_found(&name)));
-                            }
-                            // With required=true, continue to try other methods
-                            continue;
-                        }
+                    // Another version may still come from the search below.
+                    if !d.satisfies(&version_reqs) {
+                        continue;
                     }
                     return Ok(dep.clone());
                 }
@@ -1902,6 +1796,17 @@ fn builtin_dependency(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
         }
     }
 
+    // A subproject can offer another version than the one asked for.
+    if let Some(Object::Dependency(d)) = &dep
+        && d.found
+        && !d.satisfies(&version_reqs)
+    {
+        if required {
+            return Err(version_mismatch(&name, &d.version, &version_reqs));
+        }
+        dep = None;
+    }
+
     // Final check
     let dep_found_after = match &dep {
         Some(Object::Dependency(d)) => d.found,
@@ -1943,6 +1848,11 @@ fn builtin_dependency(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
     }
 
     Ok(obj)
+}
+
+fn version_mismatch(name: &str, found: &str, wanted: &[String]) -> String {
+    let found = if found.is_empty() { "unknown" } else { found };
+    format!("Dependency '{name}' has version {found}, but needs {}", wanted.join(", "))
 }
 
 fn builtin_declare_dependency(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
@@ -2046,31 +1956,37 @@ fn run_program_version(path: &str, version_arg: &str) -> Option<std::process::Ou
     }
 }
 
+/// The first number with a dot in the output, or on standard error when there
+/// is none, as Meson reads it.
 fn extract_version_from_output(output: &std::process::Output) -> Option<String> {
     let stdout = String::from_utf8_lossy(&output.stdout);
-    for line in stdout.lines() {
-        for word in line.split_whitespace() {
-            let clean = word.trim_matches(|c: char| !c.is_ascii_digit() && c != '.');
-            if !clean.is_empty() && clean.contains('.') {
-                return Some(clean.to_string());
-            }
-        }
-    }
-    None
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let text = if stdout.trim().is_empty() { stderr } else { stdout };
+    let numbers = || text.split(|c: char| !c.is_ascii_digit() && c != '.');
+    numbers()
+        .find_map(dotted_number)
+        .or_else(|| numbers().map(|run| run.trim_start_matches('.')).find(|run| run.len() > 1))
+        .map(str::to_string)
 }
 
-fn check_program_version(path: &str, version_req: &str, version_arg: &str) -> Option<String> {
-    if version_req.is_empty() {
-        return Some(String::new());
+/// The first `1.2.3` in a run of digits and dots.
+fn dotted_number(run: &str) -> Option<&str> {
+    let mut start = 0;
+    loop {
+        start += run[start..].find(|c: char| c != '.')?;
+        let end = run[start..].find("..").map_or(run.len(), |at| start + at);
+        let number = run[start..end].trim_end_matches('.');
+        if number.contains('.') {
+            return Some(number);
+        }
+        start = end;
     }
+}
 
+fn check_program_version(path: &str, version_reqs: &[String], version_arg: &str) -> Option<String> {
     let output = run_program_version(path, version_arg)?;
-    let detected = extract_version_from_output(&output);
-
-    match detected {
-        Some(ver) if crate::options::version_compare(&ver, version_req) => Some(ver),
-        _ => None,
-    }
+    let version = extract_version_from_output(&output)?;
+    crate::options::version_compare_many(&version, version_reqs).then_some(version)
 }
 
 fn builtin_find_program(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
@@ -2098,7 +2014,7 @@ fn builtin_find_program(vm: &mut VM, args: &[CallArg]) -> Result<Object, String>
     }
 
     let _native = VM::get_arg_bool(args, "native", false);
-    let version_req = VM::get_arg_str(args, "version", usize::MAX).unwrap_or("");
+    let version_reqs = VM::get_arg_string_array(args, "version");
     let version_arg = VM::get_arg_str(args, "version_argument", usize::MAX).unwrap_or("--version");
     let dirs = VM::get_arg_string_array(args, "dirs");
 
@@ -2160,7 +2076,10 @@ fn builtin_find_program(vm: &mut VM, args: &[CallArg]) -> Result<Object, String>
     for name in &names_to_try {
         // Check overrides first
         if let Some(prog) = vm.build_data.find_program_overrides.get(name) {
-            return Ok(prog.clone());
+            if override_satisfies(vm, name, prog, &version_reqs, version_arg) {
+                return Ok(prog.clone());
+            }
+            return program_not_found(name, required, args);
         }
 
         // Collect candidate paths
@@ -2201,9 +2120,9 @@ fn builtin_find_program(vm: &mut VM, args: &[CallArg]) -> Result<Object, String>
 
         // Try each candidate, checking version if required
         for candidate_path in candidates {
-            if !version_req.is_empty() {
+            if !version_reqs.is_empty() {
                 if let Some(detected_ver) =
-                    check_program_version(&candidate_path, version_req, version_arg)
+                    check_program_version(&candidate_path, &version_reqs, version_arg)
                 {
                     return Ok(Object::ExternalProgram(ExternalProgramData {
                         name: name.clone(),
@@ -2280,6 +2199,7 @@ fn builtin_find_program(vm: &mut VM, args: &[CallArg]) -> Result<Object, String>
                                                     .build_data
                                                     .find_program_overrides
                                                     .get(try_name)
+                                                    && override_satisfies(vm, try_name, prog, &version_reqs, version_arg)
                                                 {
                                                     return Ok(prog.clone());
                                                 }
@@ -2295,11 +2215,26 @@ fn builtin_find_program(vm: &mut VM, args: &[CallArg]) -> Result<Object, String>
         }
     }
 
-    let name = names_to_try
-        .first()
-        .cloned()
-        .unwrap_or_else(|| "unknown".to_string());
+    let name = names_to_try.first().map_or("unknown", String::as_str);
+    program_not_found(name, required, args)
+}
 
+/// Whether an overridden program has the wanted version. A program that a
+/// project builds or ships has the version of that project.
+fn override_satisfies(vm: &VM, name: &str, program: &Object, version_reqs: &[String], version_arg: &str) -> bool {
+    if version_reqs.is_empty() {
+        return true;
+    }
+    let version = match program {
+        Object::ExternalProgram(ExternalProgramData { version: Some(version), .. }) => Some(version.clone()),
+        Object::ExternalProgram(program) => run_program_version(&program.path, version_arg)
+            .and_then(|output| extract_version_from_output(&output)),
+        _ => vm.build_data.find_program_override_versions.get(name).cloned(),
+    };
+    version.is_some_and(|version| crate::options::version_compare_many(&version, version_reqs))
+}
+
+fn program_not_found(name: &str, required: bool, args: &[CallArg]) -> Result<Object, String> {
     if required {
         return Err(format!("Program '{}' not found", name));
     }
@@ -2310,7 +2245,7 @@ fn builtin_find_program(vm: &mut VM, args: &[CallArg]) -> Result<Object, String>
     }
 
     Ok(Object::ExternalProgram(ExternalProgramData {
-        name,
+        name: name.to_string(),
         path: String::new(),
         found: false,
         version: None,
@@ -2509,76 +2444,11 @@ pub(crate) fn record_run_target(
     })
 }
 
-fn render_meson_defines(content: &str, values: &[(String, Object)]) -> Result<String, String> {
-    let mut rendered = String::new();
-    for line in content.split_inclusive('\n') {
-        if !line.trim_start().starts_with("#mesondefine") {
-            rendered.push_str(line);
-            continue;
-        }
-        let tokens: Vec<&str> = line.split_whitespace().collect();
-        if tokens.len() != 2 {
-            return Err(format!("#mesondefine does not contain exactly two tokens: {}", line.trim()));
-        }
-        let name = tokens[1];
-        match values.iter().find(|(key, _)| key == name).map(|(_, value)| value) {
-            None => rendered.push_str(&format!("/* #undef {name} */\n")),
-            Some(Object::Bool(true)) => rendered.push_str(&format!("#define {name}\n")),
-            Some(Object::Bool(false)) => rendered.push_str(&format!("#undef {name}\n")),
-            Some(Object::Int(value)) => rendered.push_str(&format!("#define {name} {value}\n")),
-            Some(Object::String(value)) => {
-                rendered.push_str(format!("#define {name} {value}").trim_end());
-                rendered.push('\n');
-            }
-            Some(_) => return Err(format!("#mesondefine argument \"{name}\" is of unknown type")),
-        }
-    }
-    Ok(rendered)
-}
-
-// A setup-time output whose bytes have not changed must not dirty its readers.
-fn write_configured_file(path: &str, contents: &[u8]) -> std::io::Result<()> {
-    if std::fs::read(path).is_ok_and(|existing| existing == contents) {
-        return Ok(());
-    }
-    std::fs::write(path, contents)
+fn split_parent(path: &str) -> &str {
+    path.rsplit_once('/').map_or(".", |(parent, _)| parent)
 }
 
 fn builtin_configure_file(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
-    // Resolve `input` to an absolute path. Accepts string, files() result, or
-    // array thereof (using the first element).
-    let input_resolved: Option<(String, bool)> = {
-        let val = VM::get_arg_value(args, "input");
-        let raw = match val {
-            Some(Object::Array(arr)) => arr.first(),
-            other => other,
-        };
-        match raw {
-            Some(Object::String(s)) => Some((s.clone(), false)),
-            Some(Object::File(f)) => {
-                let p = if f.is_built {
-                    if f.subdir.is_empty() {
-                        format!("{}/{}", vm.build_root, f.path)
-                    } else {
-                        format!("{}/{}/{}", vm.build_root, f.subdir, f.path)
-                    }
-                } else if f.subdir.is_empty() {
-                    format!("{}/{}", vm.source_root, f.path)
-                } else {
-                    format!("{}/{}/{}", vm.source_root, f.subdir, f.path)
-                };
-                Some((p, true))
-            }
-            _ => None,
-        }
-    };
-    let input = input_resolved
-        .as_ref()
-        .map(|(p, abs)| if *abs { p.clone() } else { p.clone() });
-    let input_is_absolute = input_resolved
-        .as_ref()
-        .map(|(_, abs)| *abs)
-        .unwrap_or(false);
     let output = VM::get_arg_str(args, "output", 0)
         .ok_or("configure_file() requires 'output'")?
         .to_string();
@@ -2609,36 +2479,20 @@ fn builtin_configure_file(vm: &mut VM, args: &[CallArg]) -> Result<Object, Strin
     let depfile = VM::get_arg_str(args, "depfile", usize::MAX).map(String::from);
     let copy = VM::get_arg_bool(args, "copy", false);
 
-    let input_paths: Vec<String> = {
-        let value = VM::get_arg_value(args, "input");
-        let items: Vec<&Object> = match value {
-            Some(Object::Array(arr)) => arr.iter().collect(),
-            Some(item) => vec![item],
-            None => Vec::new(),
-        };
-        items
-            .into_iter()
-            .filter_map(|item| match item {
-                Object::String(s) => Some(if vm.current_subdir.is_empty() {
-                    format!("{}/{}", vm.source_root, s)
-                } else {
-                    format!("{}/{}/{}", vm.source_root, vm.current_subdir, s)
-                }),
-                Object::File(f) => Some(if f.is_built {
-                    if f.subdir.is_empty() {
-                        format!("{}/{}", vm.build_root, f.path)
-                    } else {
-                        format!("{}/{}/{}", vm.build_root, f.subdir, f.path)
-                    }
-                } else if f.subdir.is_empty() {
-                    format!("{}/{}", vm.source_root, f.path)
-                } else {
-                    format!("{}/{}/{}", vm.source_root, f.subdir, f.path)
-                }),
-                _ => None,
-            })
-            .collect()
-    };
+    let mut inputs = Vec::new();
+    if let Some(value) = VM::get_arg_value(args, "input") {
+        flatten_objects(value, &mut inputs);
+    }
+    // A string may be an absolute path.
+    let input_paths: Vec<String> = inputs
+        .iter()
+        .map(|item| match item {
+            Object::String(name) => Ok(join_paths(&[&vm.source_root, &vm.current_subdir, name])),
+            Object::File(file) => Ok(resolved_file_path(vm, file)),
+            other => Err(format!("configure_file: input must be strings or files, not {}", other.type_name())),
+        })
+        .collect::<Result<_, _>>()?;
+    let input = input_paths.first().cloned();
     for path in &input_paths {
         vm.add_definition_file(path);
     }
@@ -2725,145 +2579,44 @@ fn builtin_configure_file(vm: &mut VM, args: &[CallArg]) -> Result<Object, Strin
     let output_path = format!("{}/{}", build_subdir, output);
 
     if copy {
-        // Copy mode: just copy the input file (preserving mtime)
-        if let Some(ref inp) = input {
-            let input_path = if input_is_absolute || std::path::Path::new(inp).is_absolute() {
-                inp.clone()
-            } else if vm.current_subdir.is_empty() {
-                format!("{}/{}", vm.source_root, inp)
-            } else {
-                format!("{}/{}/{}", vm.source_root, vm.current_subdir, inp)
-            };
-            std::fs::copy(&input_path, &output_path).map_err(|e| {
-                format!("configure_file: cannot copy {input_path} to {output_path}: {e}")
-            })?;
-            if let Ok(meta) = std::fs::metadata(&input_path) {
-                if let Ok(mtime) = meta.modified() {
-                    if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&output_path) {
-                        let _ = f.set_modified(mtime);
-                    }
-                }
-            }
-        }
-    } else if configuration.is_some() && command.is_empty() {
-        // Configuration mode: read input, substitute @VAR@ patterns, write output
-        if let Some(ref inp) = input {
-            let input_path = if input_is_absolute || std::path::Path::new(inp).is_absolute() {
-                inp.clone()
-            } else if vm.current_subdir.is_empty() {
-                format!("{}/{}", vm.source_root, inp)
-            } else {
-                format!("{}/{}/{}", vm.source_root, vm.current_subdir, inp)
-            };
-            let mut content = std::fs::read_to_string(&input_path)
+        let [input_path] = input_paths.as_slice() else {
+            return Err("configure_file: exactly one input file must be given in copy mode".to_string());
+        };
+        configure::copy(input_path, &output_path)
+            .map_err(|e| format!("configure_file: cannot copy {input_path} to {output_path}: {e}"))?;
+    } else if let Some(configuration) = configuration.as_ref().filter(|_| command.is_empty()) {
+        let values = configure::values(configuration)?;
+        if let Some(input_path) = &input {
+            let content = std::fs::read_to_string(input_path)
                 .map_err(|e| format!("configure_file: cannot read {input_path}: {e}"))?;
-            let values: Vec<(String, Object)> = match &configuration {
-                Some(Object::ConfigurationData(cfg)) => cfg.values.borrow().iter()
-                    .map(|(key, (value, _))| (key.clone(), value.clone())).collect(),
-                Some(Object::Dict(dict)) => dict.clone(),
-                _ => Vec::new(),
-            };
-            if format == "meson" {
-                content = render_meson_defines(&content, &values)?;
-            }
-            for (key, value) in &values {
-                let pattern = format!("@{}@", key);
-                content = content.replace(&pattern, &value.to_string_value());
-            }
-            write_configured_file(&output_path, content.as_bytes())
+            let mut template = Template::new(configure::Format::parse(&format)?, &values);
+            let content = template.render(&content).map_err(|e| format!("configure_file: {input_path}: {e}"))?;
+            configure::warn_missing(Path::new(input_path), &mut template.missing);
+            configure::write(&output_path, content.as_bytes(), Some(input_path))
                 .map_err(|e| format!("configure_file: cannot write {output_path}: {e}"))?;
         } else {
-            // No input: emit #define/#undef per configuration value in the
-            // C preprocessor (output_format: 'c') or NASM ('nasm') syntax.
-            let (mut lines, prefix): (Vec<String>, char) = match output_format.as_str() {
-                "nasm" => (
-                    vec![
-                        "; Autogenerated by the Meson build system.".to_string(),
-                        "; Do not edit, your changes will be lost.".to_string(),
-                        String::new(),
-                    ],
-                    '%',
-                ),
-                _ => (
-                    vec![
-                        "/*".to_string(),
-                        " * Autogenerated by the Meson build system.".to_string(),
-                        " * Do not edit, your changes will be lost.".to_string(),
-                        " */".to_string(),
-                        String::new(),
-                        "#pragma once".to_string(),
-                        String::new(),
-                    ],
-                    '#',
-                ),
-            };
-            let mut entries: Vec<(String, Object, Option<String>)> = Vec::new();
-            match configuration {
-                Some(Object::ConfigurationData(ref cfg)) => {
-                    for (k, (v, description)) in cfg.values.borrow().iter() {
-                        entries.push((k.clone(), v.clone(), description.clone()));
-                    }
-                }
-                Some(Object::Dict(ref dict)) => {
-                    for (k, v) in dict {
-                        entries.push((k.clone(), v.clone(), None));
-                    }
-                }
-                _ => {}
-            }
-            entries.sort_by(|a, b| a.0.cmp(&b.0));
-            for (k, v, description) in entries {
-                if let Some(description) = description.filter(|text| !text.is_empty()) {
-                    if prefix == '%' {
-                        lines.push(format!("; {}", description.lines().collect::<Vec<_>>().join("\n; ")));
-                    } else {
-                        lines.push(format!("/* {description} */"));
-                    }
-                }
-                match v {
-                    Object::Bool(true) => lines.push(format!("{prefix}define {k}")),
-                    Object::Bool(false) => lines.push(format!("{prefix}undef {k}")),
-                    Object::Int(n) => lines.push(format!("{prefix}define {k} {n}")),
-                    Object::String(s) => lines.push(format!("{prefix}define {k} {s}")),
-                    _ => lines.push(format!("{prefix}define {k} {}", v.to_string_value())),
-                }
-                lines.push(String::new());
-            }
-            // Joining the final empty line preserves the trailing blank line.
-            lines.push(String::new());
-            write_configured_file(&output_path, lines.join("\n").as_bytes())
+            let macro_name = VM::get_arg_str(args, "macro_name", usize::MAX);
+            let content = configure::dump(&values, &output_format, macro_name)?;
+            configure::write(&output_path, content.as_bytes(), None)
                 .map_err(|e| format!("configure_file: cannot write {output_path}: {e}"))?;
         }
     } else if !command.is_empty() {
         // Command mode: execute command with substitutions
         let mut resolved_command: Vec<String> = Vec::new();
-        let input_path = input.as_ref().map(|inp| {
-            if input_is_absolute || std::path::Path::new(inp).is_absolute() {
-                inp.clone()
-            } else if vm.current_subdir.is_empty() {
-                format!("{}/{}", vm.source_root, inp)
-            } else {
-                format!("{}/{}/{}", vm.source_root, vm.current_subdir, inp)
-            }
-        });
         for arg in &command {
+            if arg == "@INPUT@" && !input_paths.is_empty() {
+                resolved_command.extend(input_paths.iter().cloned());
+                continue;
+            }
             let mut s = arg.clone();
-            if let Some(ref ip) = input_path {
-                s = s.replace("@INPUT@", ip);
+            for output in ["@OUTPUT@", "@OUTPUT0@"] {
+                s = s.replace(output, &output_path);
             }
-            s = s.replace("@OUTPUT@", &output_path);
-            if let Some(ref inp) = input {
-                let name = inp.rsplit('/').next().unwrap_or(inp);
-                let basename = Path::new(name)
-                    .file_stem()
-                    .and_then(|stem| stem.to_str())
-                    .unwrap_or(name);
-                s = s.replace("@BASENAME@", basename);
-                s = s.replace("@PLAINNAME@", name);
-            }
+            s = s.replace("@OUTDIR@", split_parent(&output_path));
             if let Some(ref dep) = depfile {
                 s = s.replace("@DEPFILE@", &format!("{}/{}", build_subdir, dep));
             }
+            s = substitute_filename_templates(&s, &input_paths)?;
             s = s.replace("@SOURCE_ROOT@", &vm.source_root);
             s = s.replace("@BUILD_ROOT@", &vm.build_root);
             s = s.replace(
@@ -2898,7 +2651,7 @@ fn builtin_configure_file(vm: &mut VM, args: &[CallArg]) -> Result<Object, Strin
                 return Err(format!("configure_file: command {command_line} failed with {}: {}", result.status, stderr.trim()));
             }
             if capture {
-                write_configured_file(&output_path, &result.stdout)
+                configure::write(&output_path, &result.stdout, input_paths.first().map(String::as_str))
                     .map_err(|e| format!("configure_file: cannot write {output_path}: {e}"))?;
             }
             if let Some(dep) = &depfile {
@@ -3744,7 +3497,25 @@ fn run_subproject_file(vm: &mut VM, build_file: &str) -> Result<(), String> {
     let program = parser.parse()?;
     let mut compiler_obj = crate::compiler::Compiler::new();
     compiler_obj.compile(&program)?;
-    vm.execute(&compiler_obj.chunk).map(|_| ())
+    match vm.execute(&compiler_obj.chunk) {
+        Err(e) if e != "SUBDIR_DONE" => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// An option that was given for this project, but that nothing defines, is most
+/// often a misspelt name.
+fn refuse_unknown_options(vm: &VM, defs: &[crate::options::OptionDef]) -> Result<(), String> {
+    for key in &vm.given_options {
+        let (project, name) = crate::options::project_option_key(key);
+        if project == vm.subproject_name
+            && !crate::options::is_meson_option(name)
+            && !defs.iter().any(|def| def.name == name)
+        {
+            return Err(format!("Unknown option: \"{key}\"."));
+        }
+    }
+    Ok(())
 }
 
 fn load_project_options(vm: &mut VM) -> Result<Vec<crate::options::OptionDef>, String> {
@@ -4044,18 +3815,9 @@ fn builtin_subproject(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
                         }
                         continue;
                     }
-                    // Types don't match — fall through to use subproject's own default
+                    // Another type: the subproject uses its own default.
                 }
             }
-            // Handle deprecated option renaming
-            if let Some(crate::options::DeprecatedInfo::Renamed(ref new_name)) = def.deprecated {
-                // This option was renamed — if the old option was set, apply to new name
-                if let Some(val) = vm.options.get(&def.name).cloned() {
-                    vm.options.entry(new_name.clone()).or_insert(val);
-                }
-            }
-            // Use subproject's own default for non-yielding options
-            vm.options.entry(def.name.clone()).or_insert_with(|| def.default_value.clone());
         }
     }
 
@@ -4072,7 +3834,8 @@ fn builtin_subproject(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
                         if key.starts_with(&prefix) {
                             let sub_key = key[prefix.len()..].to_string();
                             let val = opt_str[eq_pos + 1..].trim();
-                            Some((sub_key, crate::options::parse_option_value(val)))
+                            let val = crate::options::parse_named_option_value(&sub_key, val);
+                            Some((sub_key, val))
                         } else {
                             None
                         }
@@ -4118,7 +3881,7 @@ fn builtin_subproject(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
         if let Some(eq_pos) = opt_str.find('=') {
             let key = opt_str[..eq_pos].trim().to_string();
             let val = opt_str[eq_pos + 1..].trim();
-            let obj = crate::options::parse_option_value(val);
+            let obj = crate::options::parse_named_option_value(&key, val);
             vm.yielded_project_options.remove(&key);
             vm.options.insert(key, obj);
         }
@@ -4135,8 +3898,17 @@ fn builtin_subproject(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
                 };
                 vm.yielded_project_options.remove(k);
                 vm.options
-                    .insert(k.clone(), crate::options::parse_option_value(&val_str));
+                    .insert(k.clone(), crate::options::parse_named_option_value(k, &val_str));
             }
+        }
+    }
+
+    // What the command line says about this subproject wins over all of these.
+    for (key, value) in &old_options {
+        if let Some(name) = key.strip_prefix(&prefix)
+            && vm.cmdline_option_keys.contains(key)
+        {
+            vm.options.insert(name.to_string(), value.clone());
         }
     }
 
@@ -4551,7 +4323,7 @@ fn builtin_join_paths(_vm: &mut VM, args: &[CallArg]) -> Result<Object, String> 
     let parts: Vec<String> = if positional.len() == 1 {
         match &positional[0] {
             Object::Array(arr) => arr.iter().map(|v| v.to_string_value()).collect(),
-            other => return Ok(Object::String(other.to_string_value())),
+            other => vec![other.to_string_value()],
         }
     } else {
         positional.iter().map(|v| v.to_string_value()).collect()
@@ -4561,25 +4333,7 @@ fn builtin_join_paths(_vm: &mut VM, args: &[CallArg]) -> Result<Object, String> 
         return Err("join_paths requires at least one argument".to_string());
     }
 
-    // Implement os.path.join semantics:
-    // - Absolute components discard everything before them
-    // - Otherwise join with '/'
-    // - Empty last component adds trailing '/'
-    let mut result = String::new();
-    for (i, part) in parts.iter().enumerate() {
-        if part.starts_with('/') {
-            result = part.clone();
-        } else if i == 0 {
-            result = part.clone();
-        } else {
-            if !result.ends_with('/') {
-                result.push('/');
-            }
-            result.push_str(part);
-        }
-    }
-
-    Ok(Object::String(result))
+    Ok(Object::String(join_paths(&parts)))
 }
 
 fn builtin_get_option(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
