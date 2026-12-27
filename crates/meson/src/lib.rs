@@ -21,6 +21,7 @@ pub mod install;
 pub mod install_options;
 pub mod internal;
 pub mod interpreter;
+mod keywords;
 pub mod lexer;
 pub mod machine;
 pub mod modules;

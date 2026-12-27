@@ -806,34 +806,7 @@ fn build_target_common(
         if let Some(value) = VM::get_arg_value(args, "link_depends") {
             let mut items = Vec::new();
             flatten_objects(&value, &mut items);
-            for item in items {
-                match item {
-                    Object::File(f) => {
-                        let base = if f.is_built {
-                            &vm.build_root
-                        } else {
-                            &vm.source_root
-                        };
-                        let path = if f.subdir.is_empty() {
-                            format!("{}/{}", base, f.path)
-                        } else {
-                            format!("{}/{}/{}", base, f.subdir, f.path)
-                        };
-                        depends.push(path);
-                    }
-                    Object::String(s) => {
-                        if s.starts_with('/') {
-                            depends.push(s);
-                        } else {
-                            depends.push(format!(
-                                "{}/{}/{}",
-                                vm.source_root, vm.current_subdir, s
-                            ));
-                        }
-                    }
-                    _ => {}
-                }
-            }
+            depends.extend(items.iter().filter_map(|item| file_argument(vm, item)));
         }
         depends
     };
@@ -945,6 +918,33 @@ fn build_target_common(
         TargetType::Jar => "jar",
     };
 
+    refuse_unsupported(args, type_str, "build_subdir")?;
+    let mut precompiled_headers = Vec::new();
+    for language in ["c", "cpp"] {
+        if let Some(value) = VM::get_arg_value(args, &format!("{language}_pch")) {
+            let mut files = Vec::new();
+            flatten_objects(value, &mut files);
+            // The second file, if any, is the source that MSVC needs.
+            if let Some(header) = files.first() {
+                let header = file_argument(vm, header).ok_or_else(|| format!("{language}_pch must name a header"))?;
+                precompiled_headers.push((language.to_string(), header));
+            }
+        }
+    }
+    let link_language = VM::get_arg_str(args, "link_language", usize::MAX).map(String::from);
+    if let Some(language) = &link_language
+        && !vm.build_data.compilers.contains_key(language)
+    {
+        return Err(format!("Target {name} requires {language} compiler not part of the project"));
+    }
+    let extra = TargetExtra {
+        export_dynamic: VM::get_arg_bool(args, "export_dynamic", false) || VM::get_arg_bool(args, "implib", false),
+        link_early_args: VM::get_arg_string_array(args, "link_early_args"),
+        link_language,
+        prelink: VM::get_arg_bool(args, "prelink", false),
+        precompiled_headers,
+    };
+
     let id = format!("{}@{}", name, vm.current_subdir);
     let subdir = vm.current_subdir.clone();
 
@@ -1024,10 +1024,12 @@ fn build_target_common(
         soversion,
         darwin_versions,
         shared_library_only,
+        extra,
         subproject: vm.subproject_name.clone(),
     };
 
     refuse_fixed_position_code(vm, &target)?;
+    refuse_programs(vm, &target)?;
     vm.build_data.targets.push(target);
 
     Ok(Object::BuildTarget(BuildTargetRef {
@@ -1037,6 +1039,40 @@ fn build_target_common(
         subdir,
         outputs: vec![output_name],
     }))
+}
+
+/// Only a program that exports its symbols can be linked with.
+fn refuse_programs(vm: &VM, target: &BuildTarget) -> Result<(), String> {
+    for library in target.link_with.iter().chain(&target.link_whole) {
+        if let Object::BuildTarget(reference) = library
+            && reference.target_type == "executable"
+            && !vm.build_data.targets.iter().any(|program| program.id == reference.id && program.extra.export_dynamic)
+        {
+            return Err(format!("Link target '{}' is not linkable.", reference.name));
+        }
+    }
+    Ok(())
+}
+
+/// Stop at a keyword that would change the result, but that Gluon doesn't know what to do with.
+fn refuse_unsupported(args: &[CallArg], function: &str, name: &str) -> Result<(), String> {
+    match VM::get_arg_value(args, name) {
+        Some(Object::String(value)) if value.is_empty() => Ok(()),
+        Some(_) => Err(format!("Gluon does not support the keyword argument \"{name}\" of {function}() yet")),
+        None => Ok(()),
+    }
+}
+
+/// The path of a file in the arguments of a function.
+fn file_argument(vm: &VM, value: &Object) -> Option<String> {
+    match value {
+        Object::File(file) => {
+            let base = if file.is_built { &vm.build_root } else { &vm.source_root };
+            Some(crate::objects::join_paths(&[base, &file.subdir, &file.path]))
+        }
+        Object::String(path) => Some(crate::objects::join_paths(&[&vm.source_root, &vm.current_subdir, path])),
+        _ => None,
+    }
 }
 
 /// A shared library takes in a static one only if that is made for any address.
@@ -1386,6 +1422,19 @@ fn dependency_identity(args: &[CallArg]) -> String {
 }
 
 fn builtin_dependency(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
+    let name = VM::get_arg_str(args, "include_type", usize::MAX).unwrap_or("preserve");
+    let include_type = IncludeType::from_name(name).ok_or_else(|| {
+        format!("dependency keyword argument \"include_type\" must be one of preserve, system, non-system, not {name}")
+    })?;
+    Ok(match find_dependency(vm, args)? {
+        Object::Dependency(dependency) if include_type != IncludeType::Preserve => {
+            Object::Dependency(dependency.with_include_type(include_type))
+        }
+        found => found,
+    })
+}
+
+fn find_dependency(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
     let positional = VM::get_positional_args(args);
 
     // Check for disabler in positional args
@@ -2077,6 +2126,7 @@ fn builtin_declare_dependency(vm: &mut VM, args: &[CallArg]) -> Result<Object, S
         version_reqs: Vec::new(),
         is_internal: true,
         kind: String::new(),
+        include_type: IncludeType::Preserve,
         config_tool: None,
     }))
 }
@@ -2483,8 +2533,10 @@ fn builtin_custom_target(vm: &mut VM, args: &[CallArg]) -> Result<Object, String
     let install_dir: Vec<String> = strings_or_false(args, "install_dir").into_iter().map(Option::unwrap_or_default).collect();
     let install_mode = get_install_mode(args, install && install_dir.iter().any(|dir| !dir.is_empty()))?;
     let install_tag = strings_or_false(args, "install_tag");
-    let build_by_default = VM::get_arg_bool(args, "build_by_default", install);
-    let build_always_stale = VM::get_arg_bool(args, "build_always_stale", false);
+    let build_always = VM::get_arg_bool(args, "build_always", false);
+    let build_by_default = VM::get_arg_bool(args, "build_by_default", install || build_always);
+    refuse_unsupported(args, "custom_target", "build_subdir")?;
+    let build_always_stale = VM::get_arg_bool(args, "build_always_stale", build_always);
     let depfile = VM::get_arg_str(args, "depfile", usize::MAX).map(String::from);
     let mut ct_depends: Vec<Object> = Vec::new();
     if let Some(depends) = VM::get_arg_value(args, "depends") {
@@ -2615,6 +2667,7 @@ fn split_parent(path: &str) -> &str {
 }
 
 fn builtin_configure_file(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
+    refuse_unsupported(args, "configure_file", "build_subdir")?;
     let output = VM::get_arg_str(args, "output", 0)
         .ok_or("configure_file() requires 'output'")?
         .to_string();

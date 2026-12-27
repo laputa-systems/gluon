@@ -24,7 +24,16 @@ pub fn call_args(names: Vec<Option<String>>, values: Vec<Object>) -> Result<Vec<
             (Some("kwargs"), other) => {
                 return Err(format!("kwargs must be a dict, not {}", other.type_name()));
             }
-            (_, value) => args.push(CallArg { name, value }),
+            (Some(key), value) => {
+                match args.iter_mut().find(|arg: &&mut CallArg| arg.name.as_deref() == Some(key)) {
+                    Some(arg) => {
+                        eprintln!("WARNING: Keyword argument \"{key}\" defined multiple times.");
+                        arg.value = value;
+                    }
+                    None => args.push(CallArg { name, value }),
+                }
+            }
+            (None, value) => args.push(CallArg { name, value }),
         }
     }
     for (key, value) in expanded {
@@ -289,6 +298,7 @@ pub struct BuildTarget {
     pub soversion: Option<String>,
     pub darwin_versions: Option<(String, String)>,
     pub shared_library_only: bool,
+    pub extra: TargetExtra,
     pub subproject: String,
 }
 
@@ -366,6 +376,19 @@ impl BuildTarget {
         aliases.push((basic, self.output_name.clone()));
         aliases
     }
+}
+
+/// What only few targets ask for.
+#[derive(Debug, Clone, Default)]
+pub struct TargetExtra {
+    /// A program whose symbols the modules that it loads can use
+    pub export_dynamic: bool,
+    pub link_early_args: Vec<String>,
+    pub link_language: Option<String>,
+    /// Join the objects of a static library into one
+    pub prelink: bool,
+    /// A language and the header that comes first in each of its sources
+    pub precompiled_headers: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1021,6 +1044,7 @@ impl VM {
                 }
                 let result = match func {
                     Object::BuiltinFunction(name) => {
+                        crate::keywords::check(&name, args.iter().filter_map(|arg| arg.name.as_deref()))?;
                         if let Some(f) = self.builtins.get(&name) {
                             let f = *f;
                             f(self, &args)?

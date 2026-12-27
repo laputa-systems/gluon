@@ -1232,7 +1232,7 @@ pub fn run_postconf_scripts(
             .first()
             .ok_or("Postconf script has an empty command")?;
         let mut command = Command::new(program);
-        command.args(&script[1..]);
+        command.args(&script[1..]).current_dir(build_root);
         for (key, value) in script_environment(source_root, build_root) {
             command.env(key, value);
         }

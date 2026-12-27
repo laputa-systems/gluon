@@ -289,9 +289,49 @@ pub struct DependencyData {
     /// "internal", "system", etc. Used by type_name().
     pub kind: String,
     pub config_tool: Option<String>,
+    pub include_type: IncludeType,
+}
+
+/// Whether the compiler warns about the headers of a dependency.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IncludeType {
+    /// As the dependency itself has it
+    Preserve,
+    System,
+    NonSystem,
+}
+
+impl IncludeType {
+    pub fn from_name(name: &str) -> Option<Self> {
+        [Self::Preserve, Self::System, Self::NonSystem].into_iter().find(|kind| kind.name() == name)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Preserve => "preserve",
+            Self::System => "system",
+            Self::NonSystem => "non-system",
+        }
+    }
 }
 
 impl DependencyData {
+    pub fn with_include_type(mut self, include_type: IncludeType) -> Self {
+        self.include_type = include_type;
+        let (from, to) = match include_type {
+            IncludeType::Preserve => return self,
+            IncludeType::System => ("-I", "-isystem"),
+            IncludeType::NonSystem => ("-isystem", "-I"),
+        };
+        for arg in &mut self.compile_args {
+            if let Some(directory) = arg.strip_prefix(from) {
+                *arg = format!("{to}{directory}");
+            }
+        }
+        self.include_dir_system = Some(vec![include_type == IncludeType::System; self.include_dirs.len()]);
+        self
+    }
+
     pub fn not_found(name: &str) -> Self {
         Self {
             name: name.to_string(),
@@ -310,6 +350,7 @@ impl DependencyData {
             version_reqs: Vec::new(),
             is_internal: false,
             kind: String::new(),
+            include_type: IncludeType::Preserve,
             config_tool: None,
         }
     }

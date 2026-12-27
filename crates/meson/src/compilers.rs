@@ -759,11 +759,11 @@ fn concatenate_string_literals(input: &str) -> String {
 
 /// Find a library, preferring a shared library unless explicitly specified.
 pub fn find_library(compiler: &CompilerData, name: &str, dirs: &[String]) -> Option<Object> {
-    find_library_with_mode(compiler, name, dirs, None)
+    find_library_with_mode(compiler, name, dirs, None, false)
 }
 
 pub(crate) fn find_library_with_mode(
-    compiler: &CompilerData, name: &str, dirs: &[String], static_only: Option<bool>,
+    compiler: &CompilerData, name: &str, dirs: &[String], static_only: Option<bool>, prefer_static: bool,
 ) -> Option<Object> {
     // The compiler driver owns lookup of its runtime libraries. For ordinary
     // libraries with no explicit search path, preserve the driver's usual
@@ -775,7 +775,7 @@ pub(crate) fn find_library_with_mode(
         && matches!(compiler.id.as_str(), "gcc" | "clang");
     let driver_library = can_probe && matches!(name, "c" | "m" | "dl" | "pthread" | "rt" | "execinfo");
     let code = "int main(void) { return 0; }";
-    if driver_library || (dirs.is_empty() && static_only.is_none()) {
+    if driver_library || (dirs.is_empty() && static_only.is_none() && !prefer_static) {
         let link_args = vec![format!("-l{name}")];
         if links(compiler, code, &CheckArgs::with_args(link_args.iter().cloned())) {
             return Some(library_dependency(name, link_args));
@@ -794,7 +794,8 @@ pub(crate) fn find_library_with_mode(
         }
     }
     if static_only != Some(false) {
-        patterns.extend(["lib{}.a", "{}.a"]);
+        let place = if prefer_static { 0 } else { patterns.len() };
+        patterns.splice(place..place, ["lib{}.a", "{}.a"]);
     }
     let system_dirs = std::iter::once_with(|| {
         if can_probe { compiler_library_dirs(compiler) } else { Vec::new() }
@@ -897,6 +898,7 @@ fn library_dependency(name: &str, link_args: Vec<String>) -> Object {
         version_reqs: Vec::new(),
         is_internal: false,
         kind: "library".to_string(),
+        include_type: IncludeType::Preserve,
         link_with: Vec::new(),
         link_whole: Vec::new(),
         config_tool: None,
