@@ -1,0 +1,4 @@
+Name: glu70-system
+Description: synthetic include provider
+Version: 1.0
+Cflags: -I${pcfiledir}/../ordinary -isystem${pcfiledir}/../native -DPROBE=1

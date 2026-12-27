@@ -1,0 +1,4 @@
+Name: glu70-split
+Description: synthetic include provider
+Version: 1.0
+Cflags: -I${pcfiledir}/../ordinary -isystem ${pcfiledir}/../native -isystem${pcfiledir}/../native2 -DPROBE=1

@@ -1341,6 +1341,7 @@ fn partial_dependency(dependency: &DependencyData, keep: &PartialDependency) -> 
     let mut partial = dependency.clone();
     if !keep.compile_args {
         partial.compile_args.clear();
+        partial.pkgconfig_compile_args = None;
     }
     if !keep.link_args {
         partial.link_args.clear();
@@ -1367,16 +1368,21 @@ fn partial_dependency(dependency: &DependencyData, keep: &PartialDependency) -> 
 }
 
 fn dep_include_type(_vm: &mut VM, obj: &Object, _args: &[CallArg]) -> Result<Object, String> {
-    let Object::Dependency(dependency) = obj else { return Err("Not a dependency".to_string()) };
+    let Object::Dependency(dependency) = obj else { return Err("Not a dependency".to_string()); };
     Ok(Object::String(dependency.include_type.name().to_string()))
 }
 
 fn dep_as_system(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, String> {
-    let Object::Dependency(dependency) = obj else { return Err("Not a dependency".to_string()) };
-    let name = VM::get_arg_str(args, "include_type", 0).unwrap_or("system");
-    let include_type = IncludeType::from_name(name)
-        .ok_or_else(|| format!("dependency.as_system: \"{name}\" is not one of \"preserve\", \"system\", \"non-system\""))?;
-    Ok(Object::Dependency(dependency.clone().with_include_type(include_type)))
+    let Object::Dependency(dependency) = obj else { return Err("Not a dependency".to_string()); };
+    let include_type = match args {
+        [] => DependencyIncludeType::System,
+        [CallArg { name: None, value: Object::String(value) }] => DependencyIncludeType::parse(value)
+            .ok_or_else(|| format!("Dependency.as_system must be preserve, system, or non-system, not {value}"))?,
+        _ => return Err("Dependency.as_system takes at most one string argument".to_string()),
+    };
+    let mut view = dependency.clone();
+    view.include_type = include_type;
+    Ok(Object::Dependency(view))
 }
 
 fn dep_as_link_whole(_vm: &mut VM, obj: &Object, _args: &[CallArg]) -> Result<Object, String> {
@@ -2973,8 +2979,14 @@ fn check_args(vm: &VM, compiler: &CompilerData, args: &[CallArg]) -> Result<Chec
     let dependencies = checked_dependencies(args);
     let mut dependency_args = Vec::new();
     for dependency in &dependencies {
-        dependency_args.push(dependency.compile_args.clone());
-        dependency_args.extend(dependency_include_args(vm, dependency).into_iter().map(|arg| vec![arg]));
+        let c_family = matches!(compiler.language.as_str(), "c" | "cpp" | "c++" | "objc" | "objcpp")
+            && matches!(compiler.id.as_str(), "gcc" | "clang");
+        if let Some(converted) = c_family.then(|| dependency.converted_pkgconfig_args()).flatten() {
+            dependency_args.push(converted);
+        } else {
+            dependency_args.push(dependency.compile_args.clone());
+            dependency_args.extend(dependency_include_args(vm, dependency).into_iter().map(|arg| vec![arg]));
+        }
     }
     Ok(CheckArgs {
         prefix: strings_argument(args, "prefix").join("\n"),

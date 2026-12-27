@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+"""Real pkg-config, restricted to the fixture's synthetic providers."""
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+
+root = Path(__file__).resolve().parents[1]
+env = dict(os.environ)
+env['PATH'] = env['PATH'].partition(os.pathsep)[2]
+env['PKG_CONFIG_PATH'] = ''
+env['PKG_CONFIG_LIBDIR'] = str(root / 'pc')
+args = sys.argv[1:]
+providers = {'glu70-preserve', 'glu70-system', 'glu70-non-system', 'glu70-split'}
+if len(args) != 2 or args[0] != '--cflags' or args[1] not in providers:
+    os.execvpe('pkg-config', ['pkg-config', *args], env)
+
+# pkgconf versions disagree about attached versus split -isystem spelling.
+# Reference Meson 1.12.1 can orphan a split -I when converting to non-system.
+# Give the paired semantic oracle the unambiguous attached spelling, and
+# exercise the real split spelling separately against Gluon in a native test.
+result = subprocess.run(['pkg-config', *args], env=env, stdout=subprocess.PIPE,
+                        text=True)
+if result.returncode:
+    sys.stdout.write(result.stdout)
+    sys.exit(result.returncode)
+raw_split = env.get('GLUON_TEST_PKGCONFIG_SPLIT') == '1'
+words = shlex.split(result.stdout)
+flags = []
+i = 0
+while i < len(words):
+    word = words[i]
+    if word == '-isystem' and i + 1 < len(words) and not words[i + 1].startswith('-'):
+        i += 1
+        path = words[i]
+    elif word.startswith('-isystem') and word != '-isystem':
+        path = word[len('-isystem'):]
+    else:
+        flags.append(word)
+        i += 1
+        continue
+    if raw_split:
+        flags.extend(['-isystem', path])
+    else:
+        flags.append('-isystem' + path)
+    i += 1
+print(shlex.join(flags))
