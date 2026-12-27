@@ -129,7 +129,7 @@ pub fn generate(
             } else {
                 Some(target.install_rpath.clone())
             },
-            build_rpaths: rpath_dirs_to_remove(target),
+            build_rpaths: rpath_dirs_to_remove(build_data, target, source_root, build_root),
             ..InstallFile::default()
         });
         let unversioned = target.unversioned_output_name();
@@ -1342,8 +1342,9 @@ fn split_paths(value: &str) -> Vec<String> {
         .collect()
 }
 
-fn rpath_dirs_to_remove(target: &BuildTarget) -> Vec<String> {
+fn rpath_dirs_to_remove(build_data: &BuildData, target: &BuildTarget, source_root: &str, build_root: &str) -> Vec<String> {
     let mut paths = split_paths(&target.build_rpath);
+    paths.extend(crate::backend::external_library_dirs(build_data, target, source_root, build_root));
     let mut directories = Vec::new();
     let mut linked: Vec<&Object> = Vec::new();
     linked.extend(target.link_with.iter());

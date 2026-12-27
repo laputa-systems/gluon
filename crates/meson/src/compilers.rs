@@ -3,6 +3,7 @@ use crate::objects::*;
 use crate::vm::*;
 use std::io::Write;
 /// Compiler detection and compiler check functions.
+use std::path::Path;
 use std::process::Command;
 
 /// Detect a compiler for the given language and register it in the VM.
@@ -821,6 +822,40 @@ pub(crate) fn find_library_with_mode(
         }
     }
     None
+}
+
+/// The file that `-l` stands for, or `-l` itself where the compiler knows best.
+/// None if there is no such library. It is not tried out.
+pub(crate) fn locate_library(compiler: &CompilerData, name: &str, dirs: &[String], prefer_static: bool) -> Option<String> {
+    let flag = format!("-l{name}");
+    let is_internal = matches!(name, "m" | "c" | "pthread" | "dl" | "rt" | "execinfo");
+    if is_internal || (dirs.is_empty() && !prefer_static) {
+        let links = links(compiler, "int main(void) { return 0; }", &CheckArgs::with_args([flag.clone()]));
+        if links || is_internal {
+            return links.then_some(flag);
+        }
+    }
+    let shared: &[&str] = if cfg!(target_os = "macos") { &["dylib", "so"] } else { &["so"] };
+    let suffixes = if prefer_static { [&["a"], shared].concat() } else { [shared, &["a"]].concat() };
+    let files: Vec<String> = suffixes
+        .iter()
+        .flat_map(|suffix| [format!("lib{name}.{suffix}"), format!("{name}.{suffix}")])
+        .collect();
+    let find = |dir: &String| {
+        files.iter().map(|file| Path::new(dir).join(file)).find(|path| path.is_file()).map(|path| path.to_string_lossy().into_owned())
+    };
+    dirs.iter().find_map(find).or_else(|| compiler_library_dirs(compiler).iter().find_map(find))
+}
+
+/// Where the C family's compilers look for libraries.
+pub fn system_library_dirs(build_data: &BuildData) -> Vec<String> {
+    let mut dirs = Vec::new();
+    for language in ["c", "cpp", "objc", "objcpp"] {
+        if let Some(compiler) = build_data.compilers.get(language).filter(|compiler| matches!(compiler.id.as_str(), "gcc" | "clang")) {
+            dirs.extend(compiler_library_dirs(compiler));
+        }
+    }
+    dirs
 }
 
 fn compiler_library_dirs(compiler: &CompilerData) -> Vec<String> {

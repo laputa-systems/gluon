@@ -142,7 +142,6 @@ pub struct VM {
     pub top_subproject_dir: String,
     /// Option keys explicitly set by the caller of subproject() (to prevent subproject own defaults from overriding them)
     pub caller_option_keys: HashSet<String>,
-    /// Native file properties (from the `--native-file` `[properties]` section).
     /// What the machine files say.
     pub machines: crate::machine::Machines,
     /// Options set explicitly on the command line, which outrank project defaults.
@@ -174,6 +173,8 @@ pub struct ProjectInfo {
 
 #[derive(Debug, Clone, Default)]
 pub struct BuildData {
+    /// Where the compilers and the running system look for libraries.
+    pub system_library_dirs: Vec<String>,
     pub targets: Vec<BuildTarget>,
     pub custom_targets: Vec<CustomTarget>,
     /// The indexes in `custom_targets` of explicit custom_target declarations.

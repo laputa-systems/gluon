@@ -154,7 +154,7 @@ impl NinjaBackend {
             )
             .unwrap();
             writeln!(out, "  deps = gcc").unwrap();
-            writeln!(out, "  depfile = $DEPFILE").unwrap();
+            writeln!(out, "  depfile = $DEPFILE_UNQUOTED").unwrap();
             writeln!(out, "  description = Compiling C object $out").unwrap();
             writeln!(out).unwrap();
         }
@@ -171,7 +171,7 @@ impl NinjaBackend {
             )
             .unwrap();
             writeln!(out, "  deps = gcc").unwrap();
-            writeln!(out, "  depfile = $DEPFILE").unwrap();
+            writeln!(out, "  depfile = $DEPFILE_UNQUOTED").unwrap();
             writeln!(out, "  description = Compiling Objective-C object $out").unwrap();
             writeln!(out).unwrap();
 
@@ -182,7 +182,7 @@ impl NinjaBackend {
             )
             .unwrap();
             writeln!(out, "  deps = gcc").unwrap();
-            writeln!(out, "  depfile = $DEPFILE").unwrap();
+            writeln!(out, "  depfile = $DEPFILE_UNQUOTED").unwrap();
             writeln!(out, "  description = Compiling Objective-C++ object $out").unwrap();
             writeln!(out).unwrap();
         }
@@ -197,7 +197,7 @@ impl NinjaBackend {
             )
             .unwrap();
             writeln!(out, "  deps = gcc").unwrap();
-            writeln!(out, "  depfile = $DEPFILE").unwrap();
+            writeln!(out, "  depfile = $DEPFILE_UNQUOTED").unwrap();
             writeln!(out, "  description = Compiling C++ object $out").unwrap();
             writeln!(out).unwrap();
         }
@@ -211,7 +211,7 @@ impl NinjaBackend {
             )
             .unwrap();
             writeln!(out, "  deps = gcc").unwrap();
-            writeln!(out, "  depfile = $DEPFILE").unwrap();
+            writeln!(out, "  depfile = $DEPFILE_UNQUOTED").unwrap();
             writeln!(out, "  description = Compiling Rust target $out").unwrap();
             writeln!(out).unwrap();
         }
@@ -263,7 +263,7 @@ impl NinjaBackend {
             )
             .unwrap();
             writeln!(out, "  deps = gcc").unwrap();
-            writeln!(out, "  depfile = $DEPFILE").unwrap();
+            writeln!(out, "  depfile = $DEPFILE_UNQUOTED").unwrap();
             writeln!(out, "  description = Compiling {} object $out", display).unwrap();
             writeln!(out).unwrap();
         }
@@ -314,7 +314,7 @@ impl NinjaBackend {
         writeln!(out, "  command = $COMMAND").unwrap();
         writeln!(out, "  description = $DESC").unwrap();
         writeln!(out, "  deps = gcc").unwrap();
-        writeln!(out, "  depfile = $DEPFILE").unwrap();
+        writeln!(out, "  depfile = $DEPFILE_UNQUOTED").unwrap();
         writeln!(out, "  restat = 1").unwrap();
         writeln!(out).unwrap();
 
@@ -494,16 +494,16 @@ impl NinjaBackend {
             write!(
                 out,
                 "build {}: {} {}",
-                obj_path,
+                escape_build_path(&obj_path),
                 file_compile_rule,
-                self.build_relative(&source_path)
+                escape_build_path(&self.build_relative(&source_path))
             )
             .unwrap();
             if !gen_order.is_empty() {
-                write!(out, " || {}", gen_order.join(" ")).unwrap();
+                write!(out, " || {}", escape_build_paths(&gen_order)).unwrap();
             }
             writeln!(out).unwrap();
-            writeln!(out, "  DEPFILE = {}", depfile).unwrap();
+            write_depfile(out, &depfile);
             if !args.is_empty() {
                 writeln!(out, "  ARGS = {}", ninja_command(&args)).unwrap();
             }
@@ -539,13 +539,13 @@ impl NinjaBackend {
                 write!(
                     out,
                     "build {}: {} {}",
-                    output_path,
+                    escape_build_path(&output_path),
                     link_rule,
-                    object_files.join(" ")
+                    escape_build_paths(&object_files)
                 )
                 .unwrap();
                 if !implicit.is_empty() {
-                    write!(out, " | {}", implicit.join(" ")).unwrap();
+                    write!(out, " | {}", escape_build_paths(&implicit)).unwrap();
                 }
                 writeln!(out).unwrap();
                 if !link_args.is_empty() {
@@ -558,8 +558,8 @@ impl NinjaBackend {
                 write!(
                     out,
                     "build {}: STATIC_LINKER {}",
-                    output_path,
-                    object_files.join(" ")
+                    escape_build_path(&output_path),
+                    escape_build_paths(&object_files)
                 )
                 .unwrap();
                 writeln!(out).unwrap();
@@ -588,13 +588,13 @@ impl NinjaBackend {
                 write!(
                     out,
                     "build {}: {} {}",
-                    output_path,
+                    escape_build_path(&output_path),
                     link_rule,
-                    object_files.join(" ")
+                    escape_build_paths(&object_files)
                 )
                 .unwrap();
                 if !implicit.is_empty() {
-                    write!(out, " | {}", implicit.join(" ")).unwrap();
+                    write!(out, " | {}", escape_build_paths(&implicit)).unwrap();
                 }
                 writeln!(out).unwrap();
                 if !link_args.is_empty() {
@@ -841,7 +841,7 @@ impl NinjaBackend {
         writeln!(out, "  COMMAND = {}", command_line).unwrap();
         writeln!(out, "  DESC = {description}").unwrap();
         if let Some(ref depfile) = ct.depfile {
-            writeln!(out, "  DEPFILE = {}{}", target_dir, depfile).unwrap();
+            write_depfile(out, &format!("{target_dir}{depfile}"));
         }
 
         Ok(())
@@ -903,12 +903,12 @@ impl NinjaBackend {
         let order_only = self.order_only_paths(&pp.depends);
         let rule = format!("{}_PREPROCESSOR", pp.language);
         for (input, output) in pp.inputs.iter().zip(pp.outputs.iter()) {
-            write!(out, "build {}: {} {}", output, rule, self.build_relative(input)).unwrap();
+            write!(out, "build {}: {} {}", escape_build_path(output), rule, escape_build_path(&self.build_relative(input))).unwrap();
             if !order_only.is_empty() {
                 write!(out, " | {}", escape_build_paths(&order_only)).unwrap();
             }
             writeln!(out).unwrap();
-            writeln!(out, "  DEPFILE = {}.d", output).unwrap();
+            write_depfile(out, &format!("{output}.d"));
             if !args.is_empty() {
                 writeln!(out, "  ARGS = {}", ninja_command(&args)).unwrap();
             }
@@ -1057,7 +1057,7 @@ impl NinjaBackend {
                     inputs.push(target);
                 }
             }
-            writeln!(out, "build {name}: phony {}", inputs.join(" ")).unwrap();
+            writeln!(out, "build {name}: phony {}", escape_build_paths(&inputs)).unwrap();
             writeln!(out).unwrap();
         }
 
@@ -1187,7 +1187,7 @@ impl NinjaBackend {
             }
         }
         if !outs.is_empty() {
-            writeln!(out, "build meson-implicit-outs: phony {}", outs.join(" ")).unwrap();
+            writeln!(out, "build meson-implicit-outs: phony {}", escape_build_paths(&outs)).unwrap();
             writeln!(out).unwrap();
         }
         Ok(())
@@ -1526,13 +1526,14 @@ impl NinjaBackend {
         }
     }
 
-    fn rpath_arguments(&self, target: &BuildTarget, link_targets: &[&BuildTarget]) -> Vec<String> {
+    fn rpath_arguments(&self, build_data: &BuildData, target: &BuildTarget, link_targets: &[&BuildTarget]) -> Vec<String> {
         let mut paths: Vec<String> = Vec::new();
-        for linked in link_targets {
-            if linked.target_type == TargetType::StaticLibrary {
-                continue;
-            }
-            let entry = format!("$ORIGIN/{}", relative_subdir(&target.subdir, &linked.subdir));
+        let external = external_library_dirs(build_data, target, &self.source_root, &self.build_root);
+        let linked = link_targets
+            .iter()
+            .filter(|linked| linked.target_type != TargetType::StaticLibrary)
+            .map(|linked| format!("{RPATH_ORIGIN}/{}", relative_subdir(&target.subdir, &linked.subdir)));
+        for entry in linked.chain(external) {
             if !paths.contains(&entry) {
                 paths.push(entry);
             }
@@ -1545,6 +1546,9 @@ impl NinjaBackend {
         }
         if paths.is_empty() {
             return Vec::new();
+        }
+        if cfg!(target_os = "macos") {
+            return paths.iter().map(|path| format!("-Wl,-rpath,{path}")).collect();
         }
         vec![format!("-Wl,-rpath,{}", paths.join(":"))]
     }
@@ -1682,7 +1686,7 @@ impl NinjaBackend {
             &format!("{}_link_args", language_key),
         ));
 
-        link_args.extend(self.rpath_arguments(target, link_targets));
+        link_args.extend(self.rpath_arguments(build_data, target, link_targets));
 
         for linked in link_targets {
             link_args.push(Self::link_target_path(linked));
@@ -2024,6 +2028,72 @@ pub(crate) fn relative_directory(from: &str, to: &str) -> String {
     if relative.is_empty() { ".".to_string() } else { relative }
 }
 
+/// How a run path names the directory of the program or library itself.
+pub(crate) const RPATH_ORIGIN: &str = if cfg!(target_os = "macos") { "@loader_path" } else { "$ORIGIN" };
+
+/// The run paths for shared libraries from outside of the build that the system
+/// does not find by itself.
+pub(crate) fn external_library_dirs(build_data: &BuildData, target: &BuildTarget, source_root: &str, build_root: &str) -> Vec<String> {
+    fn collect<'a>(build_data: &'a BuildData, object: &'a Object, libraries: &mut Vec<&'a String>, seen: &mut Vec<&'a str>) {
+        match object {
+            Object::Dependency(dependency) => {
+                if matches!(dependency.kind.as_str(), "library" | "pkgconfig" | "cmake") {
+                    libraries.extend(&dependency.link_args);
+                }
+                for nested in dependency.dependencies.iter().chain(&dependency.link_with).chain(&dependency.link_whole) {
+                    collect(build_data, nested, libraries, seen);
+                }
+            }
+            Object::BothLibraries(shared, _) => collect(build_data, shared, libraries, seen),
+            Object::Array(items) => items.iter().for_each(|item| collect(build_data, item, libraries, seen)),
+            Object::BuildTarget(reference) if !seen.contains(&reference.id.as_str()) => {
+                seen.push(&reference.id);
+                if let Some(target) = build_data.targets.iter().find(|target| target.id == reference.id) {
+                    for nested in target.dependencies.iter().chain(&target.link_with).chain(&target.link_whole) {
+                        collect(build_data, nested, libraries, seen);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut libraries = Vec::new();
+    let mut seen = vec![target.id.as_str()];
+    for object in target.dependencies.iter().chain(&target.link_with).chain(&target.link_whole) {
+        collect(build_data, object, &mut libraries, &mut seen);
+    }
+
+    // What the user gave stays when the target is installed.
+    let given: Vec<String> = ["c", "cpp", "objc", "objcpp"]
+        .iter()
+        .flat_map(|language| option_string_array(&build_data.options, &format!("{language}_link_args")))
+        .chain(libraries.iter().map(|arg| arg.to_string()))
+        .filter_map(|arg| arg.strip_prefix("-Wl,-rpath").and_then(|rest| rest.strip_prefix(['=', ','])).map(str::to_string))
+        .flat_map(|dirs| dirs.split(':').map(str::to_string).collect::<Vec<_>>())
+        .collect();
+    let mut dirs = Vec::new();
+    for path in libraries.iter().filter(|path| path.starts_with('/')) {
+        let Some((dir, file)) = path.rsplit_once('/') else {
+            continue;
+        };
+        let is_shared = file.ends_with(".so") || file.ends_with(".dylib") || file.contains(".so.");
+        let real = std::fs::canonicalize(dir).map_or(dir.to_string(), |dir| dir.to_string_lossy().into_owned());
+        if !is_shared || given.iter().any(|given| given == dir) || build_data.system_library_dirs.contains(&real) {
+            continue;
+        }
+        let entry = if Path::new(dir).starts_with(source_root) {
+            let from = format!("{build_root}/{}", target.subdir);
+            format!("{RPATH_ORIGIN}/{}", relative_subdir(&from, dir))
+        } else {
+            dir.to_string()
+        };
+        if !dirs.contains(&entry) {
+            dirs.push(entry);
+        }
+    }
+    dirs
+}
+
 fn relative_subdir(from: &str, to: &str) -> String {
     let from_parts: Vec<&str> = from.split('/').filter(|s| !s.is_empty()).collect();
     let to_parts: Vec<&str> = to.split('/').filter(|s| !s.is_empty()).collect();
@@ -2111,6 +2181,12 @@ pub(crate) fn group_libraries(args: Vec<String>) -> Vec<String> {
     grouped.insert(last + 1, "-Wl,--end-group".to_string());
     grouped.insert(first, "-Wl,--start-group".to_string());
     grouped
+}
+
+/// The compiler gets the depfile's path through the shell, Ninja as it is.
+fn write_depfile(out: &mut String, path: &str) {
+    writeln!(out, "  DEPFILE = {}", quote_argument(path).replace('$', "$$")).unwrap();
+    writeln!(out, "  DEPFILE_UNQUOTED = {}", path.replace('$', "$$")).unwrap();
 }
 
 /// Escape a path for a build line, where a space or a colon would end it.
