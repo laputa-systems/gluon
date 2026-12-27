@@ -129,7 +129,10 @@ pub fn generate(
             } else {
                 Some(target.install_rpath.clone())
             },
-            build_rpaths: rpath_dirs_to_remove(build_data, target, source_root, build_root),
+            build_rpaths: split_paths(&target.build_rpath)
+                .into_iter()
+                .chain(crate::backend::build_run_paths(build_data, target, source_root, build_root))
+                .collect(),
             ..InstallFile::default()
         });
         let unversioned = target.unversioned_output_name();
@@ -956,7 +959,8 @@ impl Installer<'_> {
     }
 
     fn create_directories(&mut self, path: impl AsRef<Path>) -> Result<(), String> {
-        let path = path.as_ref();
+        // `create_dir_all` fails on `new/.`.
+        let path: &Path = &path.as_ref().components().collect::<PathBuf>();
         // A dry run has to remember what it would have created.
         let missing: Vec<PathBuf> = path
             .ancestors()
@@ -1340,67 +1344,6 @@ fn split_paths(value: &str) -> Vec<String> {
         .filter(|s| !s.is_empty())
         .map(|s| s.to_string())
         .collect()
-}
-
-fn rpath_dirs_to_remove(build_data: &BuildData, target: &BuildTarget, source_root: &str, build_root: &str) -> Vec<String> {
-    let mut paths = split_paths(&target.build_rpath);
-    paths.extend(crate::backend::external_library_dirs(build_data, target, source_root, build_root));
-    let mut directories = Vec::new();
-    let mut linked: Vec<&Object> = Vec::new();
-    linked.extend(target.link_with.iter());
-    linked.extend(target.link_whole.iter());
-    linked.extend(target.dependencies.iter());
-    collect_link_directories(&linked, &mut directories);
-    for directory in directories {
-        let origin = origin_relative(&target.subdir, &directory);
-        if !paths.contains(&origin) {
-            paths.push(origin);
-        }
-    }
-    paths
-}
-
-fn collect_link_directories(objects: &[&Object], directories: &mut Vec<String>) {
-    for object in objects {
-        match object {
-            Object::BuildTarget(target) => {
-                if target.target_type != "static_library"
-                    && !directories.contains(&target.subdir)
-                {
-                    directories.push(target.subdir.clone());
-                }
-            }
-            Object::Dependency(dependency) => {
-                let nested: Vec<&Object> = dependency.dependencies.iter().collect();
-                collect_link_directories(&nested, directories);
-            }
-            Object::Array(items) => {
-                let nested: Vec<&Object> = items.iter().collect();
-                collect_link_directories(&nested, directories);
-            }
-            Object::BothLibraries(shared, _) => {
-                collect_link_directories(&[shared.as_ref()], directories);
-            }
-            _ => {}
-        }
-    }
-}
-
-fn origin_relative(from: &str, to: &str) -> String {
-    let from_parts: Vec<&str> = from.split('/').filter(|s| !s.is_empty()).collect();
-    let to_parts: Vec<&str> = to.split('/').filter(|s| !s.is_empty()).collect();
-    let mut common = 0;
-    while common < from_parts.len() && common < to_parts.len() && from_parts[common] == to_parts[common]
-    {
-        common += 1;
-    }
-    let mut relative: Vec<&str> = vec![".."; from_parts.len() - common];
-    relative.extend_from_slice(&to_parts[common..]);
-    if relative.is_empty() {
-        "$ORIGIN/".to_string()
-    } else {
-        format!("$ORIGIN/{}", relative.join("/"))
-    }
 }
 
 fn parse_umask(value: &str) -> Option<u32> {

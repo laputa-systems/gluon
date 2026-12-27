@@ -1,5 +1,6 @@
 use crate::mtest::plan::{Machine, Test, TestPlan};
 use crate::objects::*;
+use crate::target_options::TargetOptions;
 use crate::vm::*;
 /// Ninja backend: generates build.ninja from the interpreter's build data.
 use std::collections::{HashMap, HashSet};
@@ -459,8 +460,8 @@ impl NinjaBackend {
             args.extend(self.compiler_base_args(
                 &file_lang,
                 build_data,
-                Some(&target.project_name),
-                &target.override_options,
+                &target.project_name,
+                &TargetOptions::of_target(build_data, target),
             ));
             args.extend(Self::target_picture_args(target, build_data));
             args.extend(Self::target_visibility_args(target, &file_lang));
@@ -531,7 +532,7 @@ impl NinjaBackend {
             TargetType::Executable => {
                 let link_language = self.link_language(build_data, target, &lang);
                 let link_rule = format!("{link_language}_LINKER");
-                let link_targets = self.collect_link_targets(build_data, target);
+                let link_targets = linked_targets(build_data, target);
                 let custom_link_inputs = self.collect_custom_link_inputs(build_data, target);
                 let link_args = self.link_arguments(
                     target,
@@ -580,7 +581,7 @@ impl NinjaBackend {
             TargetType::SharedLibrary | TargetType::SharedModule => {
                 let link_language = self.link_language(build_data, target, &lang);
                 let link_rule = format!("{link_language}_LINKER");
-                let link_targets = self.collect_link_targets(build_data, target);
+                let link_targets = linked_targets(build_data, target);
                 let custom_link_inputs = self.collect_custom_link_inputs(build_data, target);
                 let link_args = self.link_arguments(
                     target,
@@ -911,7 +912,8 @@ impl NinjaBackend {
                 }
             }
         }
-        args.extend(self.compiler_base_args(&pp.language, build_data, None, &[]));
+        let options = TargetOptions::of_project(build_data, &pp.subproject, &[]);
+        args.extend(self.compiler_base_args(&pp.language, build_data, &pp.project_name, &options));
         args.extend(pp.compile_args.iter().cloned());
 
         let order_only = self.order_only_paths(&pp.depends);
@@ -1439,19 +1441,6 @@ impl NinjaBackend {
         Ok(objects)
     }
 
-    fn collect_link_targets<'a>(
-        &self,
-        build_data: &'a BuildData,
-        target: &'a BuildTarget,
-    ) -> Vec<&'a BuildTarget> {
-        let mut result = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        for obj in target.link_with.iter().chain(target.link_whole.iter()) {
-            self.collect_link_object(build_data, obj, &mut result, &mut seen);
-        }
-        result
-    }
-
     fn collect_custom_link_inputs(
         &self,
         build_data: &BuildData,
@@ -1517,51 +1506,8 @@ impl NinjaBackend {
         }
     }
 
-    fn collect_link_object<'a>(
-        &self,
-        build_data: &'a BuildData,
-        obj: &'a Object,
-        result: &mut Vec<&'a BuildTarget>,
-        seen: &mut std::collections::HashSet<String>,
-    ) {
-        let reference = match obj {
-            Object::BuildTarget(r) => r,
-            Object::BothLibraries(shared, _) => match &**shared {
-                Object::BuildTarget(r) => r,
-                _ => return,
-            },
-            _ => return,
-        };
-        let Some(full) = build_data
-            .targets
-            .iter()
-            .find(|candidate| candidate.id == reference.id)
-        else {
-            return;
-        };
-        if !seen.insert(full.id.clone()) {
-            return;
-        }
-        result.push(full);
-        if full.target_type == TargetType::StaticLibrary {
-            for nested in full.link_with.iter().chain(full.link_whole.iter()) {
-                self.collect_link_object(build_data, nested, result, seen);
-            }
-        }
-    }
-
-    fn rpath_arguments(&self, build_data: &BuildData, target: &BuildTarget, link_targets: &[&BuildTarget]) -> Vec<String> {
-        let mut paths: Vec<String> = Vec::new();
-        let external = external_library_dirs(build_data, target, &self.source_root, &self.build_root);
-        let linked = link_targets
-            .iter()
-            .filter(|linked| linked.target_type != TargetType::StaticLibrary)
-            .map(|linked| format!("{RPATH_ORIGIN}/{}", relative_subdir(&target.subdir, &linked.subdir)));
-        for entry in linked.chain(external) {
-            if !paths.contains(&entry) {
-                paths.push(entry);
-            }
-        }
+    fn rpath_arguments(&self, build_data: &BuildData, target: &BuildTarget) -> Vec<String> {
+        let mut paths = build_run_paths(build_data, target, &self.source_root, &self.build_root);
         if !target.build_rpath.is_empty() {
             paths.push(target.build_rpath.clone());
         }
@@ -1615,40 +1561,21 @@ impl NinjaBackend {
         link_targets: &[&BuildTarget],
         custom_link_inputs: &[String],
     ) -> Vec<String> {
-        let options = &build_data.options;
+        let options = TargetOptions::of_target(build_data, target);
         let language_key = if language == "c++" { "cpp" } else { language };
-        let mut link_args = Vec::new();
-        if cfg!(target_os = "macos") {
-            if matches!(
-                target.target_type,
-                TargetType::SharedLibrary | TargetType::SharedModule
-            ) {
-                link_args.push("-Wl,-dead_strip_dylibs".to_string());
-                link_args.push("-Wl,-headerpad_max_install_names".to_string());
-            }
-        } else {
-            link_args.push("-Wl,--as-needed".to_string());
-            if target.target_type == TargetType::SharedModule {
-                link_args.push("-Wl,--allow-shlib-undefined".to_string());
-            } else {
-                link_args.push("-Wl,--no-undefined".to_string());
-            }
-        }
+        let private_dir = Path::new(&target.subdir).join(format!("{}.p", target.output_name));
+        let compiler = build_data.compilers.get(language_key);
+        let mut link_args = options.link_args(compiler, &target.target_type, &private_dir.to_string_lossy());
 
         match target.target_type {
             TargetType::Executable => {
-                if target
-                    .pie
-                    .unwrap_or_else(|| option_bool(options, "b_pie", false))
-                {
+                if options.has_pie(target) {
                     link_args.push("-pie".to_string());
                 }
             }
             TargetType::SharedLibrary | TargetType::SharedModule => {
                 link_args.push("-shared".to_string());
-                if target.pic.unwrap_or(true) {
-                    link_args.push("-fPIC".to_string());
-                }
+                link_args.push("-fPIC".to_string());
                 if target.target_type == TargetType::SharedLibrary {
                     if cfg!(target_os = "macos") {
                         let mut install_name =
@@ -1714,12 +1641,9 @@ impl NinjaBackend {
         if let Some(global_args) = build_data.global_link_args.get(language_key) {
             link_args.extend(global_args.iter().cloned());
         }
-        link_args.extend(option_string_array(
-            options,
-            &format!("{}_link_args", language_key),
-        ));
+        link_args.extend(options.strings(&format!("{language_key}_link_args")));
 
-        link_args.extend(self.rpath_arguments(build_data, target, link_targets));
+        link_args.extend(self.rpath_arguments(build_data, target));
 
         for linked in link_targets {
             link_args.push(Self::link_target_path(linked));
@@ -1767,35 +1691,21 @@ impl NinjaBackend {
         &self,
         language: &str,
         build_data: &BuildData,
-        project_name: Option<&str>,
-        overrides: &[String],
+        project_name: &str,
+        options: &TargetOptions,
     ) -> Vec<String> {
-        let options = &build_data.options;
-        let override_value = |name: &str| -> Option<String> {
-            overrides.iter().find_map(|entry| {
-                entry
-                    .strip_prefix(name)
-                    .and_then(|rest| rest.strip_prefix('='))
-                    .map(str::to_string)
-            })
-        };
-        let option = |name: &str, default: &str| -> String {
-            override_value(name).unwrap_or_else(|| option_string(options, name, default))
-        };
         let language_key = if language == "c++" { "cpp" } else { language };
         let mut args = Vec::new();
         if matches!(language_key, "c" | "cpp" | "objc" | "objcpp") {
-            match option("b_colorout", "always").as_str() {
+            match options.string("b_colorout", "always").as_str() {
                 "auto" => args.push("-fdiagnostics-color=auto".to_string()),
                 "never" => args.push("-fdiagnostics-color=never".to_string()),
                 _ => args.push("-fdiagnostics-color=always".to_string()),
             }
-            let ndebug = override_value("b_ndebug").unwrap_or_else(|| match options.get("b_ndebug") {
-                Some(Object::Bool(value)) => value.to_string(),
-                _ => option_string(options, "b_ndebug", "false"),
-            });
+            args.extend(options.compile_args(build_data.compilers.get(language_key)));
+            let ndebug = options.string("b_ndebug", "false");
             let disabled = ndebug == "true" || (ndebug == "if-release"
-                && matches!(option("buildtype", "debug").as_str(), "release" | "plain"));
+                && matches!(options.string("buildtype", "debug").as_str(), "release" | "plain"));
             if let Some(arg) = assertion_arg(language_key, disabled, build_data.compilers.get(language_key)) {
                 args.push(arg.to_string());
             }
@@ -1808,7 +1718,7 @@ impl NinjaBackend {
                 .or_else(|| build_data.compiler_ids.get("c"))
                 .map(String::as_str)
                 .unwrap_or("gcc");
-            let warning_level = option("warning_level", "1");
+            let warning_level = options.string("warning_level", "1");
             match warning_level.as_str() {
                 "0" => {}
                 "everything" if compiler_id == "clang" => {
@@ -1835,82 +1745,48 @@ impl NinjaBackend {
                     args.push("-Winvalid-pch".to_string());
                 }
             }
-            let werror = match override_value("werror") {
-                Some(value) => value == "true",
-                None => option_bool(options, "werror", false),
-            };
-            if werror {
+            if options.bool("werror", false) {
                 args.push("-Werror".to_string());
             }
             let std = match language_key {
-                "c" | "objc" => override_value("c_std")
-                    .unwrap_or_else(|| build_data.c_std.clone()),
-                _ => override_value("cpp_std")
-                    .unwrap_or_else(|| build_data.cpp_std.clone()),
+                "c" | "objc" => options.string("c_std", "none"),
+                _ => options.string("cpp_std", "none"),
             };
             if !std.is_empty() && std != "none" {
                 args.push(format!("-std={}", std));
             }
             if matches!(language_key, "cpp" | "objcpp") {
-                if option("cpp_eh", "default") == "none" {
+                if options.string("cpp_eh", "default") == "none" {
                     args.push("-fno-exceptions".to_string());
                 }
-                let rtti = match override_value("cpp_rtti") {
-                    Some(value) => value != "false",
-                    None => option_bool(options, "cpp_rtti", true),
-                };
+                let rtti = options.bool("cpp_rtti", true);
                 if language_key == "cpp" {
                     let compiler = build_data.compilers.get(language_key);
                     let debugstl = compiler.is_some_and(|c| matches!(c.id.as_str(), "gcc" | "clang"))
-                        && match override_value("cpp_debugstl") {
-                            Some(value) => value == "true",
-                            None => option_bool(options, "cpp_debugstl", false),
-                        };
+                        && options.bool("cpp_debugstl", false);
                     let version = compiler.map(|c| c.version.as_str()).unwrap_or("");
                     args.extend(crate::options::cpp_rtti_debugstl_args(compiler_id, version, rtti, debugstl));
                 } else if !rtti {
                     args.push("-fno-rtti".to_string());
                 }
             }
-            let optimization = override_value("optimization")
-                .unwrap_or_else(|| crate::options::effective_optimization(options));
-            match optimization.as_str() {
+            match options.optimization().as_str() {
                 "plain" => {}
                 "g" => args.push("-Og".to_string()),
                 "s" if compiler_id == "clang" => args.push("-Oz".to_string()),
                 level => args.push(format!("-O{}", level)),
             }
-            let debug = match override_value("debug") {
-                Some(value) => value == "true",
-                None => crate::options::effective_debug(options),
-            };
-            if debug {
+            if options.debug() {
                 args.push("-g".to_string());
             }
         }
-        match project_name {
-            Some(name) => {
-                if let Some(per_language) = build_data.project_args.get(name) {
-                    if let Some(project_args) = per_language.get(language_key) {
-                        args.extend(project_args.iter().cloned());
-                    }
-                }
-            }
-            None => {
-                for per_language in build_data.project_args.values() {
-                    if let Some(project_args) = per_language.get(language_key) {
-                        args.extend(project_args.iter().cloned());
-                    }
-                }
-            }
+        if let Some(project_args) = build_data.project_args.get(project_name).and_then(|args| args.get(language_key)) {
+            args.extend(project_args.iter().cloned());
         }
         if let Some(global_args) = build_data.global_args.get(language_key) {
             args.extend(global_args.iter().cloned());
         }
-        args.extend(option_string_array(
-            options,
-            &format!("{}_args", language_key),
-        ));
+        args.extend(options.strings(&format!("{language_key}_args")));
         args
     }
 
@@ -1928,35 +1804,13 @@ impl NinjaBackend {
     }
 
     fn target_picture_args(target: &BuildTarget, build_data: &BuildData) -> Vec<String> {
-        match target.target_type {
-            TargetType::SharedLibrary | TargetType::SharedModule => {
-                if target.pic.unwrap_or(true) {
-                    vec!["-fPIC".to_string()]
-                } else {
-                    Vec::new()
-                }
-            }
-            TargetType::StaticLibrary => {
-                if target
-                    .pic
-                    .unwrap_or_else(|| option_bool(&build_data.options, "b_staticpic", true))
-                {
-                    vec!["-fPIC".to_string()]
-                } else {
-                    Vec::new()
-                }
-            }
-            TargetType::Executable => {
-                if target
-                    .pie
-                    .unwrap_or_else(|| option_bool(&build_data.options, "b_pie", false))
-                {
-                    vec!["-fPIE".to_string()]
-                } else {
-                    Vec::new()
-                }
-            }
-            _ => Vec::new(),
+        let options = TargetOptions::of_target(build_data, target);
+        if options.has_pic(target) {
+            vec!["-fPIC".to_string()]
+        } else if options.has_pie(target) {
+            vec!["-fPIE".to_string()]
+        } else {
+            Vec::new()
         }
     }
 
@@ -1982,7 +1836,7 @@ impl NinjaBackend {
                     })
                 })
         };
-        if uses_cpp(target) || self.collect_link_targets(build_data, target).into_iter().any(uses_cpp) {
+        if uses_cpp(target) || linked_targets(build_data, target).into_iter().any(uses_cpp) {
             "cpp".to_string()
         } else {
             own.to_string()
@@ -2064,9 +1918,58 @@ pub(crate) fn relative_directory(from: &str, to: &str) -> String {
 /// How a run path names the directory of the program or library itself.
 pub(crate) const RPATH_ORIGIN: &str = if cfg!(target_os = "macos") { "@loader_path" } else { "$ORIGIN" };
 
+/// The libraries of the build that a target links: its own, and those of the static
+/// ones among them.
+fn linked_targets<'a>(build_data: &'a BuildData, target: &'a BuildTarget) -> Vec<&'a BuildTarget> {
+    fn collect<'a>(build_data: &'a BuildData, object: &'a Object, result: &mut Vec<&'a BuildTarget>, seen: &mut HashSet<&'a str>) {
+        let reference = match object {
+            Object::BuildTarget(reference) => reference,
+            Object::BothLibraries(shared, _) => match &**shared {
+                Object::BuildTarget(reference) => reference,
+                _ => return,
+            },
+            _ => return,
+        };
+        let Some(full) = build_data.targets.iter().find(|candidate| candidate.id == reference.id) else {
+            return;
+        };
+        if !seen.insert(&full.id) {
+            return;
+        }
+        result.push(full);
+        if full.target_type == TargetType::StaticLibrary {
+            for nested in full.link_with.iter().chain(&full.link_whole) {
+                collect(build_data, nested, result, seen);
+            }
+        }
+    }
+    let mut result = Vec::new();
+    let mut seen = HashSet::new();
+    for object in target.link_with.iter().chain(&target.link_whole) {
+        collect(build_data, object, &mut result, &mut seen);
+    }
+    result
+}
+
+/// Where a program or library finds its shared libraries while it is in the build
+/// directory. The installation takes these paths out again.
+pub(crate) fn build_run_paths(build_data: &BuildData, target: &BuildTarget, source_root: &str, build_root: &str) -> Vec<String> {
+    let linked = linked_targets(build_data, target)
+        .into_iter()
+        .filter(|linked| linked.target_type != TargetType::StaticLibrary)
+        .map(|linked| format!("{RPATH_ORIGIN}/{}", relative_subdir(&target.subdir, &linked.subdir)));
+    let mut paths = Vec::new();
+    for path in linked.chain(external_library_dirs(build_data, target, source_root, build_root)) {
+        if !paths.contains(&path) {
+            paths.push(path);
+        }
+    }
+    paths
+}
+
 /// The run paths for shared libraries from outside of the build that the system
 /// does not find by itself.
-pub(crate) fn external_library_dirs(build_data: &BuildData, target: &BuildTarget, source_root: &str, build_root: &str) -> Vec<String> {
+fn external_library_dirs(build_data: &BuildData, target: &BuildTarget, source_root: &str, build_root: &str) -> Vec<String> {
     fn collect<'a>(build_data: &'a BuildData, object: &'a Object, libraries: &mut Vec<&'a String>, seen: &mut Vec<&'a str>) {
         match object {
             Object::Dependency(dependency) => {

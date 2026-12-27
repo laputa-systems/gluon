@@ -140,14 +140,20 @@ pub struct VM {
     pub subproject_name: String,
     /// Top-level subproject directory name
     pub top_subproject_dir: String,
-    /// Option keys explicitly set by the caller of subproject() (to prevent subproject own defaults from overriding them)
-    pub caller_option_keys: HashSet<String>,
+    /// The options that others set for this subproject, in the order in which they are
+    /// set. They outrank its own defaults.
+    pub caller_settings: Vec<(String, Object)>,
+    /// `subproject:option` and its value from the `default_options:` seen so far.
+    pub pending_subproject_options: Vec<(String, String)>,
     /// What the machine files say.
     pub machines: crate::machine::Machines,
     /// Options set explicitly on the command line, which outrank project defaults.
     pub cmdline_option_keys: HashSet<String>,
     /// The options that this command was given, in their order.
     pub given_options: Vec<String>,
+    /// Every option of the machine files and the command lines, in the order in
+    /// which they are set, also those of earlier commands.
+    pub given_settings: Vec<(String, Object)>,
     /// Options whose values come from variables like CFLAGS
     pub env_option_keys: HashSet<String>,
     /// Successful prior project option values and the new configuration's values.
@@ -207,8 +213,8 @@ pub struct BuildData {
     /// meson.override_dependency() registry: name -> list of (static_flag, dep).
     /// A `None` static_flag matches both static and shared lookups.
     pub dependency_overrides: HashMap<String, Vec<(Option<bool>, Object)>>,
-    pub c_std: String,
-    pub cpp_std: String,
+    /// The options of the main project, under an empty name, and of each subproject.
+    pub project_options: HashMap<String, HashMap<String, Object>>,
     pub compiler_ids: HashMap<String, String>,
     pub compilers: HashMap<String, crate::objects::CompilerData>,
     pub project_args: HashMap<String, HashMap<String, Vec<String>>>,
@@ -401,6 +407,9 @@ pub struct CustomTarget {
 #[derive(Debug, Clone)]
 pub struct PreprocessTarget {
     pub name: String,
+    pub project_name: String,
+    /// The subproject's directory name, empty for the main project.
+    pub subproject: String,
     pub subdir: String,
     pub language: String,
     pub command: Vec<String>,
@@ -600,10 +609,12 @@ impl VM {
             is_subproject: false,
             subproject_name: String::new(),
             top_subproject_dir: "subprojects".to_string(),
-            caller_option_keys: HashSet::new(),
+            pending_subproject_options: Vec::new(),
+            caller_settings: Vec::new(),
             machines: Default::default(),
             cmdline_option_keys: HashSet::new(),
             given_options: Vec::new(),
+            given_settings: Vec::new(),
             env_option_keys: HashSet::new(),
             previous_project_options: Default::default(),
             configured_project_options: Default::default(),

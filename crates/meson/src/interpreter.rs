@@ -24,6 +24,7 @@ impl Interpreter {
     pub fn set_options(&mut self, opts: &[(String, String)]) {
         for (key, value) in opts {
             let obj = options::parse_named_option_value(key, value);
+            self.vm.given_settings.push((key.clone(), obj.clone()));
             self.vm.options.insert(key.clone(), obj);
             self.vm.cmdline_option_keys.insert(key.clone());
         }
