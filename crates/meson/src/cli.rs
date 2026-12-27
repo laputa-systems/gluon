@@ -783,6 +783,8 @@ impl Cli {
 
         // Apply CLI options
         interp.set_options(&args.options);
+        let given = if args.previous_project_options.is_some() { &args.fresh_project_options } else { &args.options };
+        interp.vm.given_options = given.iter().map(|(key, _)| key.clone()).collect();
         if let Some(previous) = &args.previous_project_options {
             interp.vm.previous_project_options = previous.clone();
             interp.vm.fresh_project_options = args.fresh_project_options.iter().map(|(key, value)| {

@@ -119,7 +119,7 @@ fn failed_postconf_and_optional_subprojects_do_not_publish_new_snapshots() {
 }
 
 #[test]
-fn legacy_command_line_and_initial_invalid_admission_still_replay() {
+fn legacy_command_line_replays_and_an_invalid_value_is_refused() {
     let f = Fixture::new();
     f.write("meson.build", "project('legacy', meson_version: '>=1.1')\nmessage('OBSERVED', get_option('probe'))\n");
     f.write("meson.options", "option('probe', type: 'combo', choices: ['x', 'y'], value: 'x')\n");
@@ -129,12 +129,15 @@ fn legacy_command_line_and_initial_invalid_admission_still_replay() {
     let invalid = Fixture::new();
     invalid.write("meson.build", "project('initial', meson_version: '>=1.1')\nmessage('OBSERVED', get_option('probe'))\n");
     invalid.write("meson.options", "option('probe', type: 'combo', choices: ['x', 'y'], value: 'x')\n");
-    // This ticket does not change the existing permissive initial admission.
-    // The invalid effective value remains a CLI replay, not a typed snapshot.
-    assert!(invalid.setup(&["-Dprobe=invalid"]).contains("OBSERVED invalid"));
-    assert!(invalid.reconfigure(&[]).contains("OBSERVED invalid"));
-    let saved = invalid.command_line();
-    assert!(saved.contains("probe=invalid") && !saved.contains("\"probe\":"), "{saved}");
+    let refused = invalid.cli(&["setup", "build", ".", "-Dprobe=invalid"]);
+    assert!(!refused.status.success(), "{refused:?}");
+    assert!(!invalid.0.join("build/meson-private/cmd_line.txt").exists());
+    // An older Gluon took and saved such a value. It is refused until a new one is given.
+    invalid.write("build/meson-private/cmd_line.txt", &format!("{{\"source_dir\":{:?},\"build_dir\":{:?},\"options\":[\"probe=invalid\"]}}", invalid.0.to_str().unwrap(), invalid.0.join("build").to_str().unwrap()));
+    let refused = invalid.cli(&["setup", "--reconfigure", "build", "."]);
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("is not in allowed choices"), "{refused:?}");
+    assert!(invalid.reconfigure(&["-Dprobe=y"]).contains("OBSERVED y"));
+    assert!(invalid.reconfigure(&[]).contains("OBSERVED y"));
 }
 
 #[test]

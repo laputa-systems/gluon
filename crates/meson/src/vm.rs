@@ -146,6 +146,8 @@ pub struct VM {
     pub native_properties: HashMap<String, Object>,
     /// Options set explicitly on the command line, which outrank project defaults.
     pub cmdline_option_keys: HashSet<String>,
+    /// The options that this command was given, in their order.
+    pub given_options: Vec<String>,
     /// Options whose values come from variables like CFLAGS
     pub env_option_keys: HashSet<String>,
     /// Successful prior project option values and the new configuration's values.
@@ -599,6 +601,7 @@ impl VM {
             caller_option_keys: HashSet::new(),
             native_properties: HashMap::new(),
             cmdline_option_keys: HashSet::new(),
+            given_options: Vec::new(),
             env_option_keys: HashSet::new(),
             previous_project_options: Default::default(),
             configured_project_options: Default::default(),

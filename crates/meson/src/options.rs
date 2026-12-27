@@ -77,6 +77,7 @@ pub(crate) fn builtin_option_kind(key: &str) -> &'static str {
         "debug" | "errorlogs" | "prefer_static" | "stdsplit" | "strip" | "werror" | "vsenv"
         | "os2_emxomf" | "pkgconfig.relocatable" | "python.allow_limited_api" => "bool",
         "unity_size" | "python.bytecompile" => "integer",
+        "auto_features" => "feature",
         "force_fallback_for" | "pkg_config_path" | "build.pkg_config_path"
         | "cmake_prefix_path" | "build.cmake_prefix_path" => "array",
         _ => "string",
@@ -161,19 +162,94 @@ pub fn parse_builtin_option_value(key: &str, value: &str) -> Object {
                 .map(|s| Object::String(s.to_string()))
                 .collect(),
         ),
+        "feature" => parse_option_value(value),
         _ => Object::String(value.to_string()),
     }
 }
 
-/// The value of an option on the command line or in `default_options:`
+/// The value of an option on the command line or in `default_options:`. The key
+/// may name a subproject. A project option stays text here, because only its
+/// definition tells its type; [`OptionDef::admit`] reads it.
 pub fn parse_named_option_value(key: &str, value: &str) -> Object {
-    if is_language_args_option(key) {
+    let key = key.rsplit(':').next().unwrap_or(key);
+    let raw = Object::String(value.to_string());
+    if !is_meson_option(key) {
+        raw
+    } else if let Some((kind, limits)) = meson_option(key) {
+        // Wrong text stays as it is, for `check_meson_options` to refuse.
+        limits.admit(key, kind, &raw).unwrap_or(raw)
+    } else if is_language_args_option(key) {
         parse_language_args(value)
     } else if builtin_option_key(key).is_some() {
         parse_builtin_option_value(key, value)
     } else {
         parse_option_value(value)
     }
+}
+
+/// Whether Meson, a compiler or a module owns the option, not a project.
+pub fn is_meson_option(key: &str) -> bool {
+    builtin_option_key(key).is_some() || is_reserved_option_name(key) || key.contains('.')
+}
+
+/// The type and the limits of those of Meson's own options that take only
+/// some values.
+fn meson_option(key: &str) -> Option<(&'static str, OptionConstraints)> {
+    let choices: &[&str] = match key {
+        "debug" | "errorlogs" | "prefer_static" | "stdsplit" | "strip" | "werror" | "pkgconfig.relocatable"
+        | "python.allow_limited_api" | "b_pch" | "b_lto" | "b_lundef" | "b_asneeded" | "b_coverage"
+        | "b_staticpic" | "b_pie" => return Some(("boolean", OptionConstraints::default())),
+        "unity_size" => return Some(("integer", OptionConstraints { min: Some(2), ..Default::default() })),
+        "auto_features" => return Some(("feature", OptionConstraints::default())),
+        "buildtype" => &["plain", "debug", "debugoptimized", "release", "minsize", "custom"],
+        "default_library" => &["shared", "static", "both"],
+        "layout" => &["mirror", "flat"],
+        "optimization" => &["plain", "0", "g", "1", "2", "3", "s"],
+        "unity" => &["on", "off", "subprojects"],
+        "warning_level" => &["0", "1", "2", "3", "everything"],
+        "wrap_mode" => &["default", "nofallback", "nodownload", "forcefallback", "nopromote"],
+        "b_colorout" => &["auto", "always", "never"],
+        "b_ndebug" => &["true", "false", "if-release"],
+        "b_pgo" => &["off", "generate", "use"],
+        _ => return None,
+    };
+    let choices = choices.iter().map(|choice| choice.to_string()).collect();
+    Some(("combo", OptionConstraints { choices, ..Default::default() }))
+}
+
+/// Read the values of Meson's own options by their type, and refuse one that an
+/// option does not take.
+pub fn check_meson_options(options: &mut HashMap<String, Object>) -> Result<(), String> {
+    let mut entries: Vec<(&String, &mut Object)> = options.iter_mut().collect();
+    entries.sort_by_key(|(key, _)| *key);
+    for (key, value) in entries {
+        if let Some((kind, limits)) = meson_option(key) {
+            *value = limits.admit(key, kind, value)?;
+        }
+    }
+    Ok(())
+}
+
+/// Give `prefix` and the directories the form Meson keeps: no slash at the end
+/// of the prefix, and a directory inside the prefix relative to it.
+pub fn normalize_directories(options: &mut HashMap<String, Object>) -> Result<(), String> {
+    if let Some(Object::String(prefix)) = options.get_mut("prefix") {
+        if !prefix.starts_with('/') {
+            return Err(format!("prefix value '{prefix}' must be an absolute path"));
+        }
+        prefix.truncate(prefix.trim_end_matches('/').len().max(1));
+    }
+    let prefix = builtin_string(options, "prefix");
+    for key in BUILTIN_OPTION_KEYS.iter().filter(|key| key.ends_with("dir") && **key != "licensedir") {
+        if let Some(Object::String(dir)) = options.get_mut(*key)
+            && let Ok(inside) = Path::new(dir.as_str()).strip_prefix(&prefix)
+            && dir.starts_with('/')
+            && !inside.as_os_str().is_empty()
+        {
+            *dir = inside.to_string_lossy().into_owned();
+        }
+    }
+    Ok(())
 }
 
 /// The value of an option in a machine file
@@ -437,6 +513,82 @@ impl OptionConstraints {
     }
 }
 
+impl OptionConstraints {
+    /// Read a value that came as text, and check it as Meson does.
+    fn admit(&self, name: &str, kind: &str, value: &Object) -> Result<Object, String> {
+        let text = match value {
+            Object::String(text) => text.as_str(),
+            _ => "",
+        };
+        let choices = || self.choices.join(", ");
+        let value = match (kind, value) {
+            ("boolean", Object::String(_)) => match text.to_lowercase().as_str() {
+                "true" => Object::Bool(true),
+                "false" => Object::Bool(false),
+                _ => return Err(format!("Option \"{name}\" value {text} is not boolean (true or false).")),
+            },
+            ("integer", Object::String(_)) => text.trim().parse().map(Object::Int).map_err(|_| {
+                format!("Value string \"{text}\" for option \"{name}\" is not convertible to an integer.")
+            })?,
+            ("feature", Object::String(_)) => match text {
+                "auto" => Object::Feature(FeatureState::Auto),
+                "enabled" => Object::Feature(FeatureState::Enabled),
+                "disabled" => Object::Feature(FeatureState::Disabled),
+                _ => return Err(format!("Value \"{text}\" for option \"{name}\" is not one of the choices. Possible choices are: enabled, disabled, auto.")),
+            },
+            ("array", Object::String(_)) => {
+                let items = if text.starts_with('[') {
+                    string_array(text)?
+                } else if text.is_empty() {
+                    Vec::new()
+                } else {
+                    text.split(',').map(|item| item.trim().to_string()).collect()
+                };
+                Object::Array(items.into_iter().map(Object::String).collect())
+            }
+            ("string" | "combo", Object::Bool(_) | Object::Int(_) | Object::Feature(_)) => {
+                Object::String(value.to_display_string())
+            }
+            _ => value.clone(),
+        };
+        if self.accepts(kind, &value) {
+            return Ok(value);
+        }
+        let shown = value.to_display_string();
+        Err(match (&value, self.min, self.max) {
+            (Object::Int(n), Some(min), _) if *n < min => {
+                format!("Value {n} for option \"{name}\" is less than minimum value {min}.")
+            }
+            (Object::Int(n), _, Some(max)) if *n > max => {
+                format!("Value {n} for option \"{name}\" is more than maximum value {max}.")
+            }
+            _ if self.choices.is_empty() => format!("Value \"{shown}\" for option \"{name}\" is not of the type {kind}."),
+            _ => format!("Value \"{shown}\" for option \"{name}\" is not in allowed choices: \"{}\"", choices()),
+        })
+    }
+}
+
+impl OptionDef {
+    /// The value of this option when a user or a project sets it to `value`.
+    pub fn admit(&self, value: &Object) -> Result<Object, String> {
+        let Some(DeprecatedInfo::ValueMap(renamed)) = &self.deprecated else {
+            return self.constraints.admit(&self.name, &self.opt_type, value);
+        };
+        let new_name = |value: &Object| {
+            renamed.get(&value.to_string_value()).map_or_else(|| value.clone(), |new| Object::String(new.clone()))
+        };
+        let value = if self.opt_type == "array" {
+            match OptionConstraints::default().admit(&self.name, "array", value)? {
+                Object::Array(items) => Object::Array(items.iter().map(new_name).collect()),
+                other => other,
+            }
+        } else {
+            new_name(value)
+        };
+        self.constraints.admit(&self.name, &self.opt_type, &value)
+    }
+}
+
 /// A typed, successful configured value, with the constraints that admitted it.
 #[derive(Debug, Clone)]
 pub(crate) struct ConfiguredProjectOption {
@@ -467,24 +619,7 @@ impl ConfiguredProjectOption {
             return Ok(None);
         }
         let value = if let Some(raw) = fresh {
-            let parsed = match self.kind.as_str() {
-                "string" | "combo" => Object::String(raw.to_string()),
-                // The shared named parser handles scalar values. Strings and
-                // combo choices remain literal, and project-array literals use
-                // the existing option-file string-array parser below.
-                "boolean" | "integer" | "feature" => parse_named_option_value(&def.name, raw),
-                "array" => {
-                    let items = if raw.starts_with('[') { string_array(raw)? }
-                    else if raw.is_empty() { Vec::new() }
-                    else { raw.split(',').map(|s| s.trim().to_string()).collect() };
-                    Object::Array(items.into_iter().map(Object::String).collect())
-                }
-                _ => Object::None,
-            };
-            if !self.constraints.accepts(&self.kind, &parsed) {
-                return Err(format!("Value {raw:?} is not valid for the configured option {:?}", def.name));
-            }
-            parsed
+            self.constraints.admit(&def.name, &self.kind, &Object::String(raw.to_string()))?
         } else {
             self.value.clone()
         };

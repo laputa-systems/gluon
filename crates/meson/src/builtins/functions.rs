@@ -441,13 +441,10 @@ fn builtin_project(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
         crate::compilers::detect_compiler(vm, lang);
     }
 
-    // Load project options FIRST. They set defaults without overriding CLI values.
     let defs = load_project_options(vm)?;
-    for def in &defs {
-        vm.options.entry(def.name.clone()).or_insert_with(|| def.default_value.clone());
-    }
+    refuse_unknown_options(vm, &defs)?;
 
-    // Apply default_options AFTER loading option files.
+    // The option file's own defaults come last, for the options that nothing sets.
     // Priority: CLI > caller subproject() default_options > project() default_options > option file defaults.
     // - For keys set on the command line or by the caller subproject(): use or_insert to preserve.
     // - For all other keys: use insert to override option file defaults and inherited parent values.
@@ -465,18 +462,24 @@ fn builtin_project(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
                 key
             };
             let obj = crate::options::parse_named_option_value(&key, val);
-            if vm.caller_option_keys.contains(&key) || vm.cmdline_option_keys.contains(&key) {
+            // In a subproject the command line's plain names are those of Meson's own options.
+            let on_command_line = vm.cmdline_option_keys.contains(&key)
+                && (!vm.is_subproject || crate::options::is_meson_option(&key));
+            if vm.caller_option_keys.contains(&key) || on_command_line {
                 // Command line and caller subproject() default_options take priority
                 vm.options.entry(key).or_insert(obj);
             } else {
                 // Override option file defaults and inherited parent values
                 vm.env_option_keys.remove(&key);
+                vm.yielded_project_options.remove(&key);
                 vm.options.insert(key, obj);
             }
         }
     }
 
+    crate::options::check_meson_options(&mut vm.options)?;
     if !vm.is_subproject {
+        crate::options::normalize_directories(&mut vm.options)?;
         crate::compilers::link_with_env_compile_args(vm);
         crate::compilers::update_external_args(vm);
     }
@@ -484,128 +487,28 @@ fn builtin_project(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
     // Validate the effective compiler option, after caller/CLI precedence.
     normalize_cpp_debugstl(vm)?;
 
-    // Apply type coercion and deprecated option value remapping
-    {
-        // Pass 0: Coerce option values based on declared types from the options file
-        for def in &defs {
-            if let Some(val) = vm.options.get(&def.name).cloned() {
-                let coerced = match def.opt_type.as_str() {
-                    "array" => match &val {
-                        Object::Array(_) => val,
-                        Object::String(s) => {
-                            if s.is_empty() {
-                                Object::Array(Vec::new())
-                            } else {
-                                Object::Array(
-                                    s.split(',')
-                                        .map(|v| Object::String(v.trim().to_string()))
-                                        .collect(),
-                                )
-                            }
-                        }
-                        _ => val,
-                    },
-                    "feature" => match &val {
-                        Object::Feature(_) => val,
-                        Object::String(s) => match s.as_str() {
-                            "enabled" => Object::Feature(FeatureState::Enabled),
-                            "disabled" => Object::Feature(FeatureState::Disabled),
-                            "auto" => Object::Feature(FeatureState::Auto),
-                            _ => val,
-                        },
-                        Object::Bool(b) => {
-                            if *b {
-                                Object::Feature(FeatureState::Enabled)
-                            } else {
-                                Object::Feature(FeatureState::Disabled)
-                            }
-                        }
-                        _ => val,
-                    },
-                    "boolean" => match &val {
-                        Object::Bool(_) => val,
-                        Object::String(s) => match s.as_str() {
-                            "true" => Object::Bool(true),
-                            "false" => Object::Bool(false),
-                            _ => val,
-                        },
-                        _ => val,
-                    },
-                    "combo" | "string" => match &val {
-                        Object::String(_) => val,
-                        Object::Feature(FeatureState::Enabled) => {
-                            Object::String("enabled".to_string())
-                        }
-                        Object::Feature(FeatureState::Disabled) => {
-                            Object::String("disabled".to_string())
-                        }
-                        Object::Feature(FeatureState::Auto) => Object::String("auto".to_string()),
-                        Object::Bool(b) => Object::String(b.to_string()),
-                        Object::Int(n) => Object::String(n.to_string()),
-                        _ => val,
-                    },
-                    "integer" => match &val {
-                        Object::Int(_) => val,
-                        Object::String(s) => s.parse::<i64>().map(Object::Int).unwrap_or(val),
-                        _ => val,
-                    },
-                    _ => val,
-                };
-                vm.options.insert(def.name.clone(), coerced);
+    // An option with a new name gives it the value that was set for the old one.
+    // Of the two on one command line, the later wins.
+    for def in &defs {
+        if let Some(crate::options::DeprecatedInfo::Renamed(new_name)) = &def.deprecated
+            && let Some(value) = vm.options.get(&def.name).cloned()
+        {
+            let given = |name: &str| {
+                vm.given_options.iter().rposition(|key| crate::options::project_option_key(key) == (vm.subproject_name.as_str(), name))
+            };
+            if given(&def.name) > given(new_name) {
+                vm.options.insert(new_name.clone(), value);
+            } else {
+                vm.options.entry(new_name.clone()).or_insert(value);
             }
         }
-
-        // Pass 1: Handle Renamed options (forward values to new option names)
-        for def in &defs {
-            if let Some(crate::options::DeprecatedInfo::Renamed(new_name)) = &def.deprecated {
-                if let Some(val) = vm.options.get(&def.name).cloned() {
-                    vm.options.insert(new_name.clone(), val);
-                }
-            }
-        }
-
-        // Pass 2: Handle ValueMap options (remap values)
-        for def in &defs {
-            if let Some(crate::options::DeprecatedInfo::ValueMap(map)) = &def.deprecated {
-                if let Some(val) = vm.options.get(&def.name).cloned() {
-                    match &val {
-                        Object::Array(arr) => {
-                            // For arrays, remap individual elements
-                            let new_arr: Vec<Object> = arr
-                                .iter()
-                                .map(|item| {
-                                    if let Object::String(s) = item {
-                                        if let Some(replacement) = map.get(s) {
-                                            Object::String(replacement.clone())
-                                        } else {
-                                            item.clone()
-                                        }
-                                    } else {
-                                        item.clone()
-                                    }
-                                })
-                                .collect();
-                            vm.options.insert(def.name.clone(), Object::Array(new_arr));
-                        }
-                        _ => {
-                            let val_str = match &val {
-                                Object::String(s) => s.clone(),
-                                Object::Bool(b) => b.to_string(),
-                                Object::Int(n) => n.to_string(),
-                                Object::Feature(FeatureState::Enabled) => "enabled".to_string(),
-                                Object::Feature(FeatureState::Disabled) => "disabled".to_string(),
-                                Object::Feature(FeatureState::Auto) => "auto".to_string(),
-                                other => other.to_display_string(),
-                            };
-                            if let Some(replacement) = map.get(&val_str) {
-                                let new_val = crate::options::parse_option_value(replacement);
-                                vm.options.insert(def.name.clone(), new_val);
-                            }
-                        }
-                    }
-                }
-            }
-        }
+    }
+    for def in &defs {
+        let value = match vm.options.get(&def.name) {
+            Some(value) => def.admit(value)?,
+            None => def.default_value.clone(),
+        };
+        vm.options.insert(def.name.clone(), value);
     }
 
     // Reuse only validated same-type project options from the prior successful
@@ -3600,6 +3503,21 @@ fn run_subproject_file(vm: &mut VM, build_file: &str) -> Result<(), String> {
     }
 }
 
+/// An option that was given for this project, but that nothing defines, is most
+/// often a misspelt name.
+fn refuse_unknown_options(vm: &VM, defs: &[crate::options::OptionDef]) -> Result<(), String> {
+    for key in &vm.given_options {
+        let (project, name) = crate::options::project_option_key(key);
+        if project == vm.subproject_name
+            && !crate::options::is_meson_option(name)
+            && !defs.iter().any(|def| def.name == name)
+        {
+            return Err(format!("Unknown option: \"{key}\"."));
+        }
+    }
+    Ok(())
+}
+
 fn load_project_options(vm: &mut VM) -> Result<Vec<crate::options::OptionDef>, String> {
     let Some(path) = crate::options::option_file_path(&vm.project_source_dir())? else {
         return Ok(Vec::new());
@@ -3897,18 +3815,9 @@ fn builtin_subproject(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
                         }
                         continue;
                     }
-                    // Types don't match — fall through to use subproject's own default
+                    // Another type: the subproject uses its own default.
                 }
             }
-            // Handle deprecated option renaming
-            if let Some(crate::options::DeprecatedInfo::Renamed(ref new_name)) = def.deprecated {
-                // This option was renamed — if the old option was set, apply to new name
-                if let Some(val) = vm.options.get(&def.name).cloned() {
-                    vm.options.entry(new_name.clone()).or_insert(val);
-                }
-            }
-            // Use subproject's own default for non-yielding options
-            vm.options.entry(def.name.clone()).or_insert_with(|| def.default_value.clone());
         }
     }
 
@@ -3925,7 +3834,8 @@ fn builtin_subproject(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
                         if key.starts_with(&prefix) {
                             let sub_key = key[prefix.len()..].to_string();
                             let val = opt_str[eq_pos + 1..].trim();
-                            Some((sub_key, crate::options::parse_option_value(val)))
+                            let val = crate::options::parse_named_option_value(&sub_key, val);
+                            Some((sub_key, val))
                         } else {
                             None
                         }
@@ -3971,7 +3881,7 @@ fn builtin_subproject(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
         if let Some(eq_pos) = opt_str.find('=') {
             let key = opt_str[..eq_pos].trim().to_string();
             let val = opt_str[eq_pos + 1..].trim();
-            let obj = crate::options::parse_option_value(val);
+            let obj = crate::options::parse_named_option_value(&key, val);
             vm.yielded_project_options.remove(&key);
             vm.options.insert(key, obj);
         }
@@ -3988,8 +3898,17 @@ fn builtin_subproject(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
                 };
                 vm.yielded_project_options.remove(k);
                 vm.options
-                    .insert(k.clone(), crate::options::parse_option_value(&val_str));
+                    .insert(k.clone(), crate::options::parse_named_option_value(k, &val_str));
             }
+        }
+    }
+
+    // What the command line says about this subproject wins over all of these.
+    for (key, value) in &old_options {
+        if let Some(name) = key.strip_prefix(&prefix)
+            && vm.cmdline_option_keys.contains(key)
+        {
+            vm.options.insert(name.to_string(), value.clone());
         }
     }
 
