@@ -22,6 +22,7 @@ pub mod install_options;
 pub mod internal;
 pub mod interpreter;
 pub mod lexer;
+pub mod machine;
 pub mod modules;
 pub mod mtest;
 pub mod objects;

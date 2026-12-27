@@ -39,11 +39,18 @@ pub fn detect_compiler(vm: &mut VM, language: &str) -> bool {
         _ => return false,
     };
 
-    let from_env = compiler_env_var(language)
-        .and_then(|var| std::env::var(var).ok())
-        .map(|value| crate::cli::split_command(&value))
-        .filter(|words| !words.is_empty());
-    let candidates: Vec<(Vec<String>, &str)> = match from_env {
+    let canonical = if language == "c++" { "cpp" } else { language };
+    let chosen = vm.machines.host().program(canonical).or_else(|| {
+        compiler_env_var(language)
+            .and_then(|var| std::env::var(var).ok())
+            .map(|value| crate::cli::split_command(&value))
+            .filter(|words| !words.is_empty())
+    });
+    if chosen.is_none() && vm.machines.host_is_foreign() {
+        // The compilers of this machine build for this machine.
+        return false;
+    }
+    let candidates: Vec<(Vec<String>, &str)> = match chosen {
         Some(words) => {
             let id = candidates.first().map(|(_, id)| *id).unwrap_or("gcc");
             vec![(words, id)]
@@ -55,7 +62,7 @@ pub fn detect_compiler(vm: &mut VM, language: &str) -> bool {
     };
 
     for (cmd_words, guessed_id) in candidates {
-        let cmd = cmd_words[0].as_str();
+        let cmd = cmd_words.as_slice();
         let compiler_id = if matches!(language, "c" | "cpp" | "c++" | "objc" | "objcpp")
             && guessed_id == "gcc"
         {
@@ -168,8 +175,8 @@ fn compiler_env_var(language: &str) -> Option<&'static str> {
     }
 }
 
-fn detect_c_family_id(cmd: &str) -> &'static str {
-    if let Ok(output) = Command::new(cmd).arg("--version").output() {
+fn detect_c_family_id(cmd: &[String]) -> &'static str {
+    if let Ok(output) = command(cmd).arg("--version").output() {
         let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
         text.push_str(&String::from_utf8_lossy(&output.stderr));
         if text.to_lowercase().contains("clang") {
@@ -179,13 +186,9 @@ fn detect_c_family_id(cmd: &str) -> &'static str {
     "gcc"
 }
 
-fn get_compiler_version(cmd: &str, compiler_id: &str) -> Option<String> {
-    let output = match compiler_id {
-        "rustc" => Command::new(cmd).arg("--version").output().ok()?,
-        "javac" => Command::new(cmd).arg("-version").output().ok()?,
-        "valac" => Command::new(cmd).arg("--version").output().ok()?,
-        _ => Command::new(cmd).arg("--version").output().ok()?,
-    };
+fn get_compiler_version(cmd: &[String], compiler_id: &str) -> Option<String> {
+    let flag = if compiler_id == "javac" { "-version" } else { "--version" };
+    let output = command(cmd).arg(flag).output().ok()?;
 
     if !output.status.success() && compiler_id != "javac" {
         return None;
@@ -215,7 +218,7 @@ fn get_compiler_version(cmd: &str, compiler_id: &str) -> Option<String> {
     text.lines().next().map(|s| s.trim().to_string())
 }
 
-fn detect_linker(cmd: &str, compiler_id: &str) -> String {
+fn detect_linker(cmd: &[String], compiler_id: &str) -> String {
     match compiler_id {
         "msvc" => "link".to_string(),
         "rustc" => if cfg!(target_os = "linux") {
@@ -228,7 +231,7 @@ fn detect_linker(cmd: &str, compiler_id: &str) -> String {
         .to_string(),
         _ => {
             // Try to detect from -Wl,--version
-            if let Ok(output) = Command::new(cmd)
+            if let Ok(output) = command(cmd)
                 .args(["-Wl,--version", "-x", "c", "/dev/null", "-o", "/dev/null"])
                 .output()
             {
@@ -338,8 +341,13 @@ impl Drop for ProbeDir {
 }
 
 fn compiler_command(compiler: &CompilerData) -> Command {
-    let mut command = Command::new(&compiler.cmd[0]);
-    command.args(&compiler.cmd[1..]);
+    command(&compiler.cmd)
+}
+
+/// A compiler can be several words, like `ccache cc`.
+fn command(words: &[String]) -> Command {
+    let mut command = Command::new(&words[0]);
+    command.args(&words[1..]);
     command
 }
 
@@ -431,12 +439,46 @@ fn computed_int(compiler: &CompilerData, expression: &str, args: &CheckArgs, che
         "{}\n#include<stddef.h>\n#include<stdio.h>\nint main(void) {{\nprintf(\"%ld\\n\", (long)({expression}));\nreturn 0;\n}}",
         args.prefix
     );
-    let result = run(compiler, Source::Code(&code), args);
-    if !result.compiled {
-        return Ok(-1);
-    }
-    let value = if result.returncode == 0 { result.stdout.trim().parse().ok() } else { None };
+    let value = match start(compiler, Source::Code(&code), args, &[]) {
+        Started::Ended(result) if result.returncode == 0 => result.stdout.trim().parse().ok(),
+        Started::Ended(_) => None,
+        Started::NotCompiled => return Ok(-1),
+        Started::Foreign => bisected_int(compiler, expression, args),
+    };
     value.ok_or_else(|| format!("Could not run {check} test binary."))
+}
+
+/// Find the value of a constant expression with the compiler alone, for a
+/// machine whose programs don't run here.
+fn bisected_int(compiler: &CompilerData, expression: &str, args: &CheckArgs) -> Option<i64> {
+    let holds = |condition: String| {
+        let code = format!(
+            "{}\n#include<stddef.h>\n#include<stdio.h>\nint main(void) {{ static int a[1-2*!((long)({expression}) {condition})]; a[0]=0; return 0; }}",
+            args.prefix
+        );
+        compiles(compiler, &code, args)
+    };
+    let positive = holds(">= 0".to_string());
+    if !positive && !holds("< 0".to_string()) {
+        return None;
+    }
+    let (mut low, mut high) = if positive { (0_i64, 1024_i64) } else { (-1024, -1) };
+    while !holds(if positive { format!("<= {high}") } else { format!(">= {low}") }) {
+        if positive {
+            (low, high) = (high + 1, high.checked_mul(2)?);
+        } else {
+            (low, high) = (low.checked_mul(2)?, low - 1);
+        }
+    }
+    while low < high {
+        let middle = low + (high - low).div_euclid(2);
+        if holds(format!("<= {middle}")) {
+            high = middle;
+        } else {
+            low = middle + 1;
+        }
+    }
+    Some(low)
 }
 
 /// Get alignment of a type
@@ -446,11 +488,16 @@ pub fn get_alignment(compiler: &CompilerData, typename: &str, args: &CheckArgs) 
          int main(void) {{ printf(\"%d\", (int)offsetof(struct tmp, target)); return 0; }}\n",
         args.prefix
     );
-    let result = run(compiler, Source::Code(&code), args);
-    if !result.compiled {
-        return Err("Could not compile alignment test.".to_string());
-    }
-    let value = if result.returncode == 0 { result.stdout.trim().parse().ok() } else { None };
+    let value = match start(compiler, Source::Code(&code), args, &[]) {
+        Started::Ended(result) if result.returncode == 0 => result.stdout.trim().parse().ok(),
+        Started::Ended(_) => None,
+        Started::NotCompiled => return Err("Could not compile alignment test.".to_string()),
+        Started::Foreign => {
+            let mut args = args.clone();
+            args.prefix.push_str(&format!("\n#include <stddef.h>\nstruct tmp {{ char c; {typename} target; }};\n"));
+            bisected_int(compiler, "offsetof(struct tmp, target)", &args)
+        }
+    };
     value.ok_or_else(|| "Could not run alignment test binary.".to_string())
 }
 
@@ -491,24 +538,45 @@ pub fn try_link(
         && succeeds(run_compiler(compiler, CheckMode::Link, Source::File(&object.path), args))
 }
 
-/// Compile, link and run
-pub fn run(compiler: &CompilerData, source: Source, args: &CheckArgs) -> RunResultData {
-    let program = run_compiler(compiler, CheckMode::Link, source, args)
-        .filter(|program| program.output.status.success());
-    match program.and_then(|program| Command::new(&program.path).output().ok()) {
-        Some(output) => RunResultData {
-            compiled: true,
-            returncode: exit_code(output.status),
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-        },
+/// Compile, link and run, with the command in `wrapper` if there is one
+pub fn run(compiler: &CompilerData, source: Source, args: &CheckArgs, wrapper: &[String]) -> RunResultData {
+    match start(compiler, source, args, wrapper) {
+        Started::Ended(result) => result,
         // Meson's own values for a program that isn't there.
-        None => RunResultData {
+        Started::NotCompiled | Started::Foreign => RunResultData {
             compiled: false,
             returncode: 999,
             stdout: "UNDEFINED".to_string(),
             stderr: "UNDEFINED".to_string(),
         },
+    }
+}
+
+enum Started {
+    NotCompiled,
+    /// This machine can't start the program.
+    Foreign,
+    Ended(RunResultData),
+}
+
+fn start(compiler: &CompilerData, source: Source, args: &CheckArgs, wrapper: &[String]) -> Started {
+    let program = run_compiler(compiler, CheckMode::Link, source, args)
+        .filter(|program| program.output.status.success());
+    let Some(program) = program else {
+        return Started::NotCompiled;
+    };
+    let output = match wrapper.split_first() {
+        Some((first, rest)) => Command::new(first).args(rest).arg(&program.path).output(),
+        None => Command::new(&program.path).output(),
+    };
+    match output {
+        Ok(output) => Started::Ended(RunResultData {
+            compiled: true,
+            returncode: exit_code(output.status),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        }),
+        Err(_) => Started::Foreign,
     }
 }
 

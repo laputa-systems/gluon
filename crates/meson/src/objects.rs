@@ -430,7 +430,7 @@ pub struct RunResultData {
     pub stderr: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MachineInfoData {
     pub system: String,
     pub cpu_family: String,
@@ -461,8 +461,8 @@ impl MachineInfoData {
             cpu_family: cpu_family.to_string(),
             cpu: cpu_family.to_string(),
             endian: endian.to_string(),
-            kernel: system.to_string(),
-            subsystem: String::new(),
+            kernel: if system == "darwin" { "xnu" } else { system }.to_string(),
+            subsystem: if system == "darwin" { "macos" } else { system }.to_string(),
         }
     }
 }
