@@ -28,6 +28,7 @@ pub mod mtest;
 pub mod objects;
 pub mod options;
 pub mod parser;
+mod target_options;
 pub mod vm;
 pub mod wrap;
 

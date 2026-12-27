@@ -3128,11 +3128,12 @@ fn language_option_args(vm: &VM, compiler: &CompilerData) -> Vec<String> {
         result.extend(crate::options::cpp_rtti_debugstl_args(&compiler.id, &compiler.version, rtti, debugstl));
     }
     let std = match compiler.language.as_str() {
-        "c" => vm.build_data.c_std.as_str(),
-        _ if is_cpp => vm.build_data.cpp_std.as_str(),
+        "c" => vm.options.get("c_std"),
+        _ if is_cpp => vm.options.get("cpp_std"),
         _ => return result,
     };
-    if let Ok(std) = crate::compilers::first_supported_std(compiler, std)
+    if let Some(Object::String(std)) = std
+        && let Ok(std) = crate::compilers::first_supported_std(compiler, std)
         && !std.is_empty()
         && std != "none"
     {
@@ -3859,6 +3860,8 @@ fn compiler_preprocess(vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Ob
 
     vm.build_data.preprocess_targets.push(PreprocessTarget {
         name: name.clone(),
+        project_name: vm.project.as_ref().map(|project| project.name.clone()).unwrap_or_default(),
+        subproject: vm.subproject_name.clone(),
         subdir: subdir.clone(),
         language: compiler.language.clone(),
         command: compiler.cmd.clone(),
