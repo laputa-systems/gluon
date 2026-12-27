@@ -1,5 +1,5 @@
 Prefix: GLU
-Next: 72
+Next: 74
 
 ### GLU-54 · P2 · edges do not wait for what a dyndep file written in the same build adds
 
@@ -34,7 +34,7 @@ Next: 72
 
 - **Area:** meson
 - **Where:** `crates/meson/src/backend.rs`, `tests/differential/fixtures/meson/shared-args/skip-edge-count`
-- **Problem:** Meson 1.12.1 adds a `SHSYM` edge per shared library so relinks skip dependents whose exported symbols did not change; gluon emits none, so the `gnu-symbol-visibility` and `shared-args` fixtures skip the edge-count comparison.
+- **Problem:** Meson 1.12.1 adds a `SHSYM` edge per shared library so relinks skip dependents whose exported symbols did not change; gluon emits none, so the `gnu-symbol-visibility`, `shared-args` and `target-paths` fixtures skip the edge-count comparison.
 - **Recommendation:** Emit the symbol-extractor edge and make dependents' links depend on the `.symbols` output, then delete the `skip-edge-count` markers.
 - **Fix with:** reference-parity
 - **Effort:** M
@@ -149,5 +149,25 @@ Next: 72
 - **Problem:** An argument of a custom target that holds a newline is written into `COMMAND =` as it is. The command is cut there and the build fails. Meson runs such a command through its wrapper.
 - **Recommendation:** Keep the arguments in a file that `--internal exe` reads.
 - **Acceptance:** A differential fixture runs a command with a newline in an argument.
+- **Fix with:** reference-parity
+- **Effort:** S
+
+### GLU-72 · P3 · default_both_libraries is ignored
+
+- **Area:** meson
+- **Where:** crates/meson/src/objects.rs, crates/meson/src/backend.rs, crates/meson/src/vm.rs
+- **Problem:** With -Ddefault_both_libraries=static, a program that links the result of both_libraries() gets the shared library. Meson 1.12.1 links the static one. The option is accepted without an error.
+- **Recommendation:** Keep the preferred library in the object for both libraries and use it wherever the shared one is taken now. auto follows default_library.
+- **Acceptance:** A fixture that sets the option to static links libNAME.a, as with Meson.
+- **Fix with:** reference-parity
+- **Effort:** S
+
+### GLU-73 · P3 · both_libraries compiles each source twice
+
+- **Area:** meson
+- **Where:** crates/meson/src/builtins/functions.rs (builtin_both_libraries)
+- **Problem:** Meson 1.12.1 compiles the sources of both_libraries() once and makes the static library from the shared library's objects, unless the static one isn't position-independent, uses Rust or has arguments of its own kind. Gluon compiles them for each.
+- **Recommendation:** Give the static library the extracted objects of the shared one under the same conditions, and link it with the compiler that those objects need.
+- **Acceptance:** A fixture with both_libraries() has as many compile commands as with Meson.
 - **Fix with:** reference-parity
 - **Effort:** S
