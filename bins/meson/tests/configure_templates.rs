@@ -1,0 +1,177 @@
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::process::{Command, Output};
+
+struct Project(PathBuf);
+
+impl Project {
+    fn new(name: &str) -> Self {
+        let project = Self(std::env::temp_dir().join(format!("gluon-templates-{}-{name}", std::process::id())));
+        let _ = fs::remove_dir_all(&project.0);
+        project
+    }
+
+    fn write(&self, path: &str, content: &str) {
+        let path = self.0.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+
+    fn setup(&self, build: &str) -> Output {
+        self.write("src/meson.build", build);
+        Command::new(env!("CARGO_BIN_EXE_meson"))
+            .arg("setup")
+            .arg(self.0.join("build"))
+            .arg(self.0.join("src"))
+            .output()
+            .unwrap()
+    }
+
+    fn configure(&self, build: &str) -> String {
+        let output = self.setup(build);
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.status.success(), "{text}");
+        text
+    }
+
+    fn built(&self, name: &str) -> String {
+        fs::read_to_string(self.0.join("build").join(name)).unwrap()
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+// The expected texts are what Meson 1.12.1 writes.
+
+#[test]
+fn a_meson_template_gets_every_name_once() {
+    let project = Project::new("meson");
+    project.write(
+        "src/config.in",
+        "#mesondefine FIRST\n@FIRST@ @SECOND@ @UNSET@|\n\\@FIRST\\@ \\\\@SECOND@ a@b.c @ @@ @FLAG@\n",
+    );
+    let output = project.configure(
+        r#"project('meson')
+data = configuration_data({'FIRST': '@SECOND@ x', 'SECOND': 'two', 'FLAG': true})
+data.set_quoted('QUOTED', 'say "hi"')
+assert(data.get('QUOTED') == '"say \\"hi\\""')
+assert(data.get_unquoted('NONE', 'other') == 'other')
+configure_file(input: 'config.in', output: 'config', configuration: data)
+"#,
+    );
+    assert_eq!(
+        project.built("config"),
+        "#define FIRST two x\n@SECOND@ x two |\n@FIRST@ \\@SECOND@ a@b.c @ @@ True\n"
+    );
+    assert!(output.contains("'UNSET'"), "{output}");
+}
+
+#[test]
+fn a_cmake_template_gets_its_defines_and_names() {
+    let project = Project::new("cmake");
+    let template = "#cmakedefine YES\n#cmakedefine NO\n#cmakedefine NONE\n#cmakedefine01 NO\n#cmakedefine01 YES\n# cmakedefine NAME \"${NAME}\" NUMBER\n@NAME@ ${NAME} ${${INNER}}|${NONE}|\n";
+    project.write("src/config.in", template);
+    project.configure(
+        r#"project('cmake')
+data = {'YES': true, 'NO': false, 'NAME': 'n', 'NUMBER': 3, 'INNER': 'NAME'}
+configure_file(input: 'config.in', output: 'both', configuration: data, format: 'cmake')
+configure_file(input: 'config.in', output: 'at', configuration: data, format: 'cmake@')
+"#,
+    );
+    let defines = "#define YES\n/* #undef NO */\n/* #undef NONE */\n#define NO 0\n#define YES 1\n";
+    assert_eq!(project.built("both"), format!("{defines}#define NAME \"n\" 3\nn n n||\n"));
+    assert_eq!(project.built("at"), format!("{defines}#define NAME \"${{NAME}}\" 3\nn ${{NAME}} ${{${{INNER}}}}|${{NONE}}|\n"));
+}
+
+#[test]
+fn a_template_in_the_other_format_is_an_error() {
+    let project = Project::new("format");
+    for (template, format, message) in [
+        ("#cmakedefine A\n", "meson", "when format set to \"meson\""),
+        ("#mesondefine A\n", "cmake", "when format set to \"cmake\""),
+        ("${A\n", "cmake", "Found incomplete variable '${A'"),
+        ("${A B}\n", "cmake", "Found invalid character ' ' in variable 'A'"),
+    ] {
+        project.write("src/config.in", template);
+        let output = project.setup(&format!(
+            "project('format')\nconfigure_file(input: 'config.in', output: 'o', configuration: {{'A': 1}}, format: '{format}')\n"
+        ));
+        let text = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success() && text.contains(message), "{template}: {text}");
+    }
+}
+
+#[test]
+fn a_configured_script_can_run() {
+    let project = Project::new("mode");
+    project.write("src/tool.in", "#!/bin/sh\necho @WORD@\n");
+    fs::set_permissions(project.0.join("src/tool.in"), fs::Permissions::from_mode(0o755)).unwrap();
+    project.configure(
+        r#"project('mode')
+tool = configure_file(input: 'tool.in', output: 'tool', configuration: {'WORD': 'hello'})
+assert(run_command(tool, check: true).stdout().strip() == 'hello')
+"#,
+    );
+}
+
+#[test]
+fn a_dumped_header_has_the_wanted_form() {
+    let project = Project::new("dump");
+    project.configure(
+        r#"project('dump')
+data = {'B': 'é "x"', 'A': 1, 'C': false}
+configure_file(output: 'guarded.h', configuration: data, macro_name: 'CONFIG_H')
+configure_file(output: 'config.json', configuration: data, output_format: 'json')
+"#,
+    );
+    let note = "/*\n * Autogenerated by the Meson build system.\n * Do not edit, your changes will be lost.\n */\n\n";
+    assert_eq!(
+        project.built("guarded.h"),
+        format!("{note}#ifndef CONFIG_H\n#define CONFIG_H\n\n#define A 1\n\n#define B é \"x\"\n\n#undef C\n\n#endif\n")
+    );
+    assert_eq!(project.built("config.json"), r#"{"A": 1, "B": "\u00e9 \"x\"", "C": false}"#);
+}
+
+#[test]
+fn a_command_gets_each_of_its_inputs() {
+    let project = Project::new("command");
+    project.write("src/one.txt", "1\n");
+    project.write("src/two.txt", "2\n");
+    project.configure(
+        r#"project('command')
+configure_file(input: ['one.txt', 'two.txt'], output: 'joined', capture: true, command: ['cat', '@INPUT@', '@INPUT1@'])
+configure_file(output: 'dir', capture: true, command: ['echo', '@OUTDIR@'])
+"#,
+    );
+    assert_eq!(project.built("joined"), "1\n2\n2\n");
+    assert_eq!(project.built("dir").trim_end(), project.0.join("build").to_str().unwrap());
+}
+
+#[test]
+fn a_cmake_package_file_gets_its_values() {
+    let project = Project::new("package");
+    project.write("src/pkg.in", "@PACKAGE_INIT@\nset(VALUE \"@VALUE@\")\nset(OTHER \"${OTHER}\")\n");
+    project.configure(
+        r#"project('package', version: '2.1')
+import('cmake').configure_package_config_file(
+  input: 'pkg.in', name: 'Pkg', install_dir: 'share/one/two/cmake', configuration: {'VALUE': 'seven'})
+"#,
+    );
+    let text = project.built("PkgConfig.cmake");
+    assert!(text.contains("\"${CMAKE_CURRENT_LIST_DIR}/../../../..\" ABSOLUTE"), "{text}");
+    assert!(text.ends_with("\nset(VALUE \"seven\")\nset(OTHER \"${OTHER}\")\n"), "{text}");
+
+    let output = project.setup(
+        "project('package')\nimport('cmake').configure_package_config_file(input: 'none.in', name: 'Pkg', configuration: {})\n",
+    );
+    assert!(!output.status.success());
+}

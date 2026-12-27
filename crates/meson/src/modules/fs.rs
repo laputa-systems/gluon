@@ -363,15 +363,19 @@ fn fs_relative_to(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object
         _ => return Err("fs.relative_to: second argument required".to_string()),
     };
 
-    let path = normalize_path(std::path::Path::new(&path_str));
-    let base = normalize_path(std::path::Path::new(&base_str));
+    Ok(Object::String(relative_path(path_str.as_ref(), base_str.as_ref())))
+}
+
+/// The way from `base` to `path`, by their text alone.
+pub fn relative_path(path: &std::path::Path, base: &std::path::Path) -> String {
+    let (path, base) = (normalize_path(path), normalize_path(base));
     let common = path.components().zip(base.components()).take_while(|(a, b)| a == b).count();
     let mut result: std::path::PathBuf = base.components().skip(common).map(|_| "..").collect();
     result.extend(path.components().skip(common));
     if result.as_os_str().is_empty() {
         result.push(".");
     }
-    Ok(Object::String(result.to_string_lossy().into_owned()))
+    result.to_string_lossy().into_owned()
 }
 
 /// Resolve a Meson object to a full filesystem path for is_samepath / relative_to.

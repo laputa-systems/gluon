@@ -1644,7 +1644,7 @@ fn cfg_set_quoted(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object
         .unwrap_or_default();
     let value = positional
         .get(1)
-        .map(|v| format!("\"{}\"", v.to_string_value()))
+        .map(|v| format!("\"{}\"", v.to_string_value().replace('"', "\\\"")))
         .unwrap_or_default();
     let description = VM::get_arg_str(args, "description", usize::MAX).map(String::from);
 
@@ -1696,15 +1696,19 @@ fn cfg_get_unquoted(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Obje
             .first()
             .map(|v| v.to_string_value())
             .unwrap_or_default();
-        let values = data.values.borrow();
-        match values.get(&key) {
-            Some((Object::String(s), _)) => {
-                let unquoted = s.trim_matches('"').to_string();
-                Ok(Object::String(unquoted))
+        let value = match data.values.borrow().get(&key) {
+            Some((value, _)) => value.clone(),
+            None => match VM::get_positional_args(args).get(1) {
+                Some(default) => (*default).clone(),
+                None => return Err(format!("Key '{}' not found", key)),
+            },
+        };
+        Ok(match value {
+            Object::String(s) if s.len() > 1 && s.starts_with('"') && s.ends_with('"') => {
+                Object::String(s[1..s.len() - 1].to_string())
             }
-            Some((val, _)) => Ok(val.clone()),
-            None => Err(format!("Key '{}' not found", key)),
-        }
+            value => value,
+        })
     } else {
         Err("Not configuration data".to_string())
     }
