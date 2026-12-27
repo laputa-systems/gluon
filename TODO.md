@@ -1,5 +1,5 @@
 Prefix: GLU
-Next: 77
+Next: 78
 
 ### GLU-54 · P2 · edges do not wait for what a dyndep file written in the same build adds
 
@@ -30,15 +30,15 @@ Next: 77
 - **Fix with:** reference-parity
 - **Effort:** S
 
-### GLU-74 · P2 · A built target as input to custom_target() stops the build
+### GLU-77 · P2 · generator() can't run a built program, and its outputs can overwrite each other
 
 - **Area:** meson
-- **Where:** crates/meson/src/builtins/functions.rs (custom_target)
-- **Problem:** custom_target(input: exe) writes the target's description in place of its path, so ninja stops with "missing and no known rule to make it". The same happens for libraries, both_libraries() and extracted objects. Meson 1.12.1 passes the path of the built file and waits for it.
-- **Recommendation:** Resolve these inputs to the built paths, also for @INPUT@, @BASENAME@ and @PLAINNAME@.
-- **Acceptance:** A fixture with an executable, a shared and a static library, both libraries and extracted objects as inputs builds the same files as with Meson.
+- **Where:** crates/meson/src/builtins/methods.rs (generator_process)
+- **Problem:** Three differences from Meson 1.12.1. generator(exe, ...) with a program of the same project fails with "failed to spawn: <build target 'tool'>". The outputs of all targets of a directory go to one folder in place of the private directory of the target that uses them, so preserve_path_from does nothing, and two inputs of one name in different folders write one output with no error. @SOURCE_DIR@ and @BUILD_DIR@ in the arguments stay as they are.
+- **Recommendation:** Write the edges of a generated list for the target that uses it, below its private directory, with the program resolved as custom_target() does.
+- **Acceptance:** A differential fixture runs a built program with generator(), uses preserve_path_from with two inputs of one name, and gives one list to two targets.
 - **Fix with:** reference-parity
-- **Effort:** S
+- **Effort:** M
 
 ### GLU-22 · P3 · install does not rewrite dependent load paths
 
@@ -153,16 +153,6 @@ Next: 77
 - **Fix with:** reference-parity
 - **Effort:** S
 
-### GLU-72 · P3 · default_both_libraries is ignored
-
-- **Area:** meson
-- **Where:** crates/meson/src/objects.rs, crates/meson/src/backend.rs, crates/meson/src/vm.rs
-- **Problem:** With -Ddefault_both_libraries=static, a program that links the result of both_libraries() gets the shared library. Meson 1.12.1 links the static one. The option is accepted without an error.
-- **Recommendation:** Keep the preferred library in the object for both libraries and use it wherever the shared one is taken now. auto follows default_library.
-- **Acceptance:** A fixture that sets the option to static links libNAME.a, as with Meson.
-- **Fix with:** reference-parity
-- **Effort:** S
-
 ### GLU-73 · P3 · both_libraries compiles each source twice
 
 - **Area:** meson
@@ -170,25 +160,5 @@ Next: 77
 - **Problem:** Meson 1.12.1 compiles the sources of both_libraries() once and makes the static library from the shared library's objects, unless the static one isn't position-independent, uses Rust or has arguments of its own kind. Gluon compiles them for each.
 - **Recommendation:** Give the static library the extracted objects of the shared one under the same conditions, and link it with the compiler that those objects need.
 - **Acceptance:** A fixture with both_libraries() has as many compile commands as with Meson.
-- **Fix with:** reference-parity
-- **Effort:** S
-
-### GLU-75 · P3 · Two targets of one kind and name in a directory are accepted
-
-- **Area:** meson
-- **Where:** crates/meson/src/builtins/functions.rs, crates/meson/src/backend.rs
-- **Problem:** Two executables of one name in a directory give two build edges for one output. Meson 1.12.1 stops at setup: Tried to create target "a", but a target of that name already exists.
-- **Recommendation:** Refuse a target whose identifier exists already.
-- **Acceptance:** A setup-exit fixture with two executables of one name fails with both.
-- **Fix with:** reference-parity
-- **Effort:** S
-
-### GLU-76 · P3 · as_link_whole() accepts the result of both_libraries()
-
-- **Area:** meson
-- **Where:** crates/meson/src/builtins/methods.rs (dep_as_link_whole)
-- **Problem:** A dependency that links the result of both_libraries() and is changed with as_link_whole() links nothing from the library, with no error. Meson 1.12.1 takes the preferred library, which is the shared one by default, and refuses it: Cannot convert a dependency to link_whole when it contains a SharedLibrary.
-- **Recommendation:** Look at the preferred library, together with GLU-72.
-- **Acceptance:** A setup-exit fixture with both_libraries() fails with both.
 - **Fix with:** reference-parity
 - **Effort:** S

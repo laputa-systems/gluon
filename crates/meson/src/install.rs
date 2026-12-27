@@ -1377,8 +1377,8 @@ fn collect_link_directories(objects: &[&Object], directories: &mut Vec<String>) 
                 let nested: Vec<&Object> = items.iter().collect();
                 collect_link_directories(&nested, directories);
             }
-            Object::BothLibraries(shared, _) => {
-                collect_link_directories(&[shared.as_ref()], directories);
+            Object::BothLibraries(preferred, _) => {
+                collect_link_directories(&[preferred.as_ref()], directories);
             }
             _ => {}
         }
