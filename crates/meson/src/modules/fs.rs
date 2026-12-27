@@ -57,76 +57,42 @@ pub fn register(vm: &mut VM) {
     );
 }
 
-fn resolve_path(vm: &VM, path_str: &str) -> std::path::PathBuf {
-    let p = std::path::Path::new(path_str);
-    if p.is_absolute() {
-        p.to_path_buf()
-    } else {
-        std::path::Path::new(&vm.source_root)
-            .join(&vm.current_subdir)
-            .join(path_str)
+/// The absolute path of the first argument.
+fn absolute_path(vm: &VM, args: &[CallArg]) -> Result<std::path::PathBuf, String> {
+    let argument = VM::get_positional_args(args)
+        .first()
+        .copied()
+        .ok_or("fs method requires at least one argument")?;
+    let path = match argument {
+        Object::String(path) => resolve_to_full_path(vm, &Object::String(expand_user(path)))?,
+        other => resolve_to_full_path(vm, other)?,
+    };
+    Ok(path.into())
+}
+
+fn expand_user(path: &str) -> String {
+    match (path.strip_prefix('~'), std::env::var("HOME")) {
+        (Some(rest), Ok(home)) if rest.is_empty() || rest.starts_with('/') => {
+            format!("{}{rest}", home.trim_end_matches('/'))
+        }
+        _ => path.to_string(),
     }
 }
 
-/// Resolve a path from a CallArg, handling File objects with their own subdir context.
-fn resolve_path_from_arg(
-    vm: &VM,
-    args: &[CallArg],
-) -> Result<(std::path::PathBuf, String), String> {
-    let positional = VM::get_positional_args(args);
-    match positional.first() {
-        Some(Object::File(f)) => {
-            let base = if f.is_built {
-                &vm.build_root
-            } else {
-                &vm.source_root
-            };
-            let full = if f.subdir.is_empty() {
-                std::path::Path::new(base).join(&f.path)
-            } else {
-                std::path::Path::new(base).join(&f.subdir).join(&f.path)
-            };
-            Ok((full, f.path.clone()))
-        }
-        Some(Object::Array(arr)) => {
-            if let Some(Object::File(f)) = arr.first() {
-                let base = if f.is_built {
-                    &vm.build_root
-                } else {
-                    &vm.source_root
-                };
-                let full = if f.subdir.is_empty() {
-                    std::path::Path::new(base).join(&f.path)
-                } else {
-                    std::path::Path::new(base).join(&f.subdir).join(&f.path)
-                };
-                Ok((full, f.path.clone()))
-            } else {
-                let path_str = get_path_arg(args)?;
-                Ok((resolve_path(vm, &path_str), path_str))
-            }
-        }
-        _ => {
-            let path_str = get_path_arg(args)?;
-            Ok((resolve_path(vm, &path_str), path_str))
-        }
-    }
+/// Split a path at its last slash, as Python's `posixpath.split`.
+fn split_path(path: &str) -> (&str, &str) {
+    let (head, name) = path.split_at(path.rfind('/').map_or(0, |slash| slash + 1));
+    let trimmed = head.trim_end_matches('/');
+    (if trimmed.is_empty() { head } else { trimmed }, name)
 }
 
-fn expand_path(path: &str, source_root: &str, current_subdir: &str) -> String {
-    if path.starts_with('~') {
-        if let Ok(home) = std::env::var("HOME") {
-            return path.replacen('~', &home, 1);
-        }
-    }
-    if path.starts_with('/') {
-        return path.to_string();
-    }
-    if current_subdir.is_empty() {
-        format!("{}/{}", source_root, path)
-    } else {
-        format!("{}/{}/{}", source_root, current_subdir, path)
-    }
+/// Split a path before the dot of its suffix. Dots that a name starts with do
+/// not start a suffix.
+fn split_suffix(path: &str) -> (&str, &str) {
+    let (_, name) = split_path(path);
+    let stem = name.trim_start_matches('.');
+    let suffix = stem.rfind('.').map_or(0, |dot| stem.len() - dot);
+    path.split_at(path.len() - suffix)
 }
 
 /// Extract a path string from various Meson object types.
@@ -134,7 +100,7 @@ fn expand_path(path: &str, source_root: &str, current_subdir: &str) -> String {
 fn object_to_path_str(obj: &Object) -> Result<String, String> {
     match obj {
         Object::String(s) => Ok(s.clone()),
-        Object::File(f) => Ok(f.path.clone()),
+        Object::File(f) => Ok(join_paths(&[&f.subdir, &f.path])),
         Object::Array(arr) => {
             // files() returns an array; unwrap to the first File element
             if let Some(first) = arr.first() {
@@ -144,22 +110,14 @@ fn object_to_path_str(obj: &Object) -> Result<String, String> {
             }
         }
         Object::BuildTarget(t) => {
-            if let Some(output) = t.outputs.first() {
-                Ok(output.clone())
-            } else {
-                Ok(t.name.clone())
-            }
+            Ok(join_paths(&[&t.subdir, t.outputs.first().unwrap_or(&t.name)]))
         }
         Object::CustomTarget(ct) => {
-            if let Some(output) = ct.outputs.first() {
-                Ok(output.clone())
-            } else {
-                Ok(ct.name.clone())
-            }
+            Ok(join_paths(&[&ct.subdir, ct.outputs.first().unwrap_or(&ct.name)]))
         }
         Object::CustomTargetIndex(ct, idx) => {
             if let Some(output) = ct.outputs.get(*idx) {
-                Ok(output.clone())
+                Ok(join_paths(&[&ct.subdir, output]))
             } else {
                 Err(format!("Custom target index {} out of bounds", idx))
             }
@@ -180,29 +138,19 @@ fn get_path_arg(args: &[CallArg]) -> Result<String, String> {
 }
 
 fn fs_exists(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, String> {
-    let path_str = get_path_arg(args)?;
-    let expanded = expand_path(&path_str, &vm.source_root, &vm.current_subdir);
-    let full = std::path::Path::new(&expanded);
-    Ok(Object::Bool(full.exists()))
+    Ok(Object::Bool(absolute_path(vm, args)?.exists()))
 }
 
 fn fs_is_dir(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, String> {
-    let path_str = get_path_arg(args)?;
-    let expanded = expand_path(&path_str, &vm.source_root, &vm.current_subdir);
-    let full = std::path::Path::new(&expanded);
-    Ok(Object::Bool(full.is_dir()))
+    Ok(Object::Bool(absolute_path(vm, args)?.is_dir()))
 }
 
 fn fs_is_file(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, String> {
-    let path_str = get_path_arg(args)?;
-    let expanded = expand_path(&path_str, &vm.source_root, &vm.current_subdir);
-    let full = std::path::Path::new(&expanded);
-    Ok(Object::Bool(full.is_file()))
+    Ok(Object::Bool(absolute_path(vm, args)?.is_file()))
 }
 
 fn fs_is_symlink(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, String> {
-    let path_str = get_path_arg(args)?;
-    let full = resolve_path(vm, &path_str);
+    let full = absolute_path(vm, args)?;
     Ok(Object::Bool(
         full.symlink_metadata()
             .map(|m| m.file_type().is_symlink())
@@ -216,7 +164,8 @@ fn fs_is_absolute(_vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Objec
 }
 
 fn fs_read(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, String> {
-    let (full, path_str) = resolve_path_from_arg(vm, args)?;
+    let full = absolute_path(vm, args)?;
+    let path_str = get_path_arg(args)?;
     vm.add_definition_file(&full);
     let encoding = VM::get_arg_str(args, "encoding", 1).unwrap_or("utf-8");
 
@@ -254,17 +203,12 @@ fn fs_read(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, Strin
         std::fs::read_to_string(&full).map_err(|_| format!("File {} does not exist.", path_str))?
     };
 
-    // Strip a single trailing newline (matching Meson behavior)
-    let text = text
-        .strip_suffix("\r\n")
-        .or_else(|| text.strip_suffix('\n'))
-        .unwrap_or(&text);
-    Ok(Object::String(text.to_string()))
+    // Python reads every kind of line end as a newline.
+    Ok(Object::String(text.replace("\r\n", "\n").replace('\r', "\n")))
 }
 
 fn fs_hash(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, String> {
-    let path_str = get_path_arg(args)?;
-    let full = resolve_path(vm, &path_str);
+    let full = absolute_path(vm, args)?;
     let positional = VM::get_positional_args(args);
     let algorithm = match positional.get(1) {
         Some(Object::String(s)) => s.as_str(),
@@ -280,8 +224,7 @@ fn fs_hash(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, Strin
 }
 
 fn fs_size(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, String> {
-    let path_str = get_path_arg(args)?;
-    let full = resolve_path(vm, &path_str);
+    let full = absolute_path(vm, args)?;
     let meta = std::fs::metadata(&full)
         .map_err(|e| format!("fs.size: cannot stat '{}': {}", full.display(), e))?;
     Ok(Object::Int(meta.len() as i64))
@@ -289,52 +232,24 @@ fn fs_size(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, Strin
 
 fn fs_name(_vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, String> {
     let path_str = get_path_arg(args)?;
-    let p = std::path::Path::new(&path_str);
-    let name = p
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_default();
-    Ok(Object::String(name))
+    Ok(Object::String(split_path(&path_str).1.to_string()))
 }
 
 fn fs_stem(_vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, String> {
     let path_str = get_path_arg(args)?;
-    let p = std::path::Path::new(&path_str);
-    let stem = p
-        .file_stem()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_default();
-    Ok(Object::String(stem))
+    let (_, name) = split_path(&path_str);
+    Ok(Object::String(split_suffix(name).0.to_string()))
 }
 
 fn fs_parent(_vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, String> {
     let path_str = get_path_arg(args)?;
-    let p = std::path::Path::new(&path_str);
-    let parent = p
-        .parent()
-        .map(|pp| {
-            let s = pp.to_string_lossy().to_string();
-            if s.is_empty() { ".".to_string() } else { s }
-        })
-        .unwrap_or_else(|| ".".to_string());
-    Ok(Object::String(parent))
+    let (parent, _) = split_path(&path_str);
+    Ok(Object::String(if parent.is_empty() { "." } else { parent }.to_string()))
 }
 
 fn fs_suffix(_vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, String> {
     let path_str = get_path_arg(args)?;
-    let p = std::path::Path::new(&path_str);
-    // Meson returns the suffix INCLUDING the dot, e.g. ".txt"
-    // For no extension, return ""
-    // For "foo.", return "."
-    let name = p
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_default();
-    if let Some(dot_pos) = name.rfind('.') {
-        Ok(Object::String(name[dot_pos..].to_string()))
-    } else {
-        Ok(Object::String(String::new()))
-    }
+    Ok(Object::String(split_suffix(&path_str).1.to_string()))
 }
 
 fn fs_replace_suffix(_vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, String> {
@@ -347,11 +262,10 @@ fn fs_replace_suffix(_vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Ob
         Some(Object::String(s)) => s.clone(),
         _ => return Err("fs.replace_suffix: second argument must be a string".to_string()),
     };
-    let p = std::path::Path::new(&path_str);
-    let result = p.with_extension("");
-    let stem_str = result.to_string_lossy().to_string();
-    // new_suffix includes the dot (e.g. ".h")
-    Ok(Object::String(format!("{}{}", stem_str, new_suffix)))
+    if !new_suffix.is_empty() && !new_suffix.starts_with('.') {
+        return Err(format!("fs.replace_suffix: invalid suffix '{new_suffix}'"));
+    }
+    Ok(Object::String(format!("{}{new_suffix}", split_suffix(&path_str).0)))
 }
 
 fn fs_copyfile(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, String> {
@@ -435,13 +349,7 @@ fn fs_as_posix(_vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, 
 
 fn fs_expanduser(_vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, String> {
     let path_str = get_path_arg(args)?;
-    if path_str.starts_with('~') {
-        if let Some(home) = std::env::var_os("HOME") {
-            let expanded = path_str.replacen('~', &home.to_string_lossy(), 1);
-            return Ok(Object::String(expanded));
-        }
-    }
-    Ok(Object::String(path_str))
+    Ok(Object::String(expand_user(&path_str)))
 }
 
 fn fs_relative_to(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, String> {
@@ -455,36 +363,15 @@ fn fs_relative_to(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object
         _ => return Err("fs.relative_to: second argument required".to_string()),
     };
 
-    let path = std::path::Path::new(&path_str);
-    let base = std::path::Path::new(&base_str);
-
-    // Try to strip the base prefix
-    if path == base {
-        Ok(Object::String(".".to_string()))
-    } else if let Ok(rel) = path.strip_prefix(base) {
-        Ok(Object::String(rel.to_string_lossy().to_string()))
-    } else {
-        // Compute relative path manually
-        let path_parts: Vec<_> = path.components().collect();
-        let base_parts: Vec<_> = base.components().collect();
-
-        // Find common prefix length
-        let common = path_parts
-            .iter()
-            .zip(base_parts.iter())
-            .take_while(|(a, b)| a == b)
-            .count();
-
-        let ups = base_parts.len() - common;
-        let mut result = std::path::PathBuf::new();
-        for _ in 0..ups {
-            result.push("..");
-        }
-        for part in &path_parts[common..] {
-            result.push(part);
-        }
-        Ok(Object::String(result.to_string_lossy().to_string()))
+    let path = normalize_path(std::path::Path::new(&path_str));
+    let base = normalize_path(std::path::Path::new(&base_str));
+    let common = path.components().zip(base.components()).take_while(|(a, b)| a == b).count();
+    let mut result: std::path::PathBuf = base.components().skip(common).map(|_| "..").collect();
+    result.extend(path.components().skip(common));
+    if result.as_os_str().is_empty() {
+        result.push(".");
     }
+    Ok(Object::String(result.to_string_lossy().into_owned()))
 }
 
 /// Resolve a Meson object to a full filesystem path for is_samepath / relative_to.
@@ -558,7 +445,7 @@ fn normalize_path(p: &std::path::Path) -> std::path::PathBuf {
     for c in p.components() {
         match c {
             Component::ParentDir => {
-                if !parts.is_empty() {
+                if parts.len() > 1 {
                     parts.pop();
                 }
             }
@@ -583,17 +470,10 @@ fn fs_is_samepath(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object
     let path1 = std::path::Path::new(&path1_str);
     let path2 = std::path::Path::new(&path2_str);
 
-    // Try canonical comparison first (resolves symlinks + normalizes)
-    let canon1 = std::fs::canonicalize(path1);
-    let canon2 = std::fs::canonicalize(path2);
-
-    match (&canon1, &canon2) {
-        (Ok(c1), Ok(c2)) => Ok(Object::Bool(c1 == c2)),
-        _ => {
-            // Fallback: normalize paths without requiring them to exist
-            let n1 = canon1.unwrap_or_else(|_| normalize_path(path1));
-            let n2 = canon2.unwrap_or_else(|_| normalize_path(path2));
-            Ok(Object::Bool(n1 == n2))
-        }
-    }
+    // A path that does not exist is the same as none.
+    let same = match (std::fs::canonicalize(path1), std::fs::canonicalize(path2)) {
+        (Ok(path1), Ok(path2)) => path1 == path2,
+        _ => false,
+    };
+    Ok(Object::Bool(same))
 }

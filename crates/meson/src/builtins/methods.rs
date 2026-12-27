@@ -554,8 +554,6 @@ fn str_endswith(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, 
 fn str_format(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, String> {
     let template = obj.to_string_value();
     let positional = VM::get_positional_args(args);
-    // Phase 1: Single-pass replacement of @N@ patterns.
-    // @N@ (where N is digits) takes priority over @@ at each position.
     let mut result = String::new();
     let chars: Vec<char> = template.chars().collect();
     let mut i = 0;
@@ -569,15 +567,12 @@ fn str_format(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, St
             }
             if j > start && j < chars.len() && chars[j] == '@' {
                 // Found @N@ pattern
-                let idx: usize = chars[start..j].iter().collect::<String>().parse().unwrap();
-                if idx < positional.len() {
-                    result.push_str(&positional[idx].to_display_string());
-                } else {
-                    // Index out of range - keep original text
-                    for c in &chars[i..=j] {
-                        result.push(*c);
-                    }
-                }
+                let index: String = chars[start..j].iter().collect();
+                let value = index.parse::<usize>().ok().and_then(|index| positional.get(index));
+                let Some(value) = value else {
+                    return Err(format!("Format placeholder @{index}@ out of range."));
+                };
+                result.push_str(&value.to_display_string());
                 i = j + 1;
             } else {
                 // Not an @N@ pattern, just output @
@@ -589,8 +584,6 @@ fn str_format(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, St
             i += 1;
         }
     }
-    // Phase 2: Replace @@ with literal @
-    let result = result.replace("@@", "@");
     Ok(Object::String(result))
 }
 
@@ -634,6 +627,9 @@ fn str_split(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, Str
     let s = obj.to_string_value();
     let positional = VM::get_positional_args(args);
     let sep = positional.first().map(|v| v.to_string_value());
+    if sep.as_deref() == Some("") {
+        return Err("str.split() delimiter must not be an empty string".to_string());
+    }
     let parts: Vec<Object> = if let Some(sep) = sep {
         s.split(&sep)
             .map(|p| Object::String(p.to_string()))
@@ -647,34 +643,18 @@ fn str_split(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, Str
 }
 
 fn str_splitlines(_vm: &mut VM, obj: &Object, _args: &[CallArg]) -> Result<Object, String> {
-    let s = obj.to_string_value();
-    // Custom splitlines that handles \r\n, \r, and \n as line separators
-    // (Rust's str::lines() does not treat lone \r as a separator)
-    // Trailing line separator does not produce an extra empty line.
+    // What Python takes for the end of a line.
+    let ends_line = |c: char| {
+        matches!(c, '\n' | '\r' | '\x0b' | '\x0c' | '\x1c'..='\x1e' | '\u{85}' | '\u{2028}' | '\u{2029}')
+    };
+    let text = obj.to_string_value();
+    let mut rest = text.as_str();
     let mut lines = Vec::new();
-    let mut current = String::new();
-    let bytes = s.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'\r' {
-            lines.push(Object::String(std::mem::take(&mut current)));
-            // Consume \r\n as a single separator
-            if i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
-                i += 2;
-            } else {
-                i += 1;
-            }
-        } else if bytes[i] == b'\n' {
-            lines.push(Object::String(std::mem::take(&mut current)));
-            i += 1;
-        } else {
-            current.push(bytes[i] as char);
-            i += 1;
-        }
-    }
-    // Only add the last segment if it's non-empty (trailing separator doesn't add empty line)
-    if !current.is_empty() {
-        lines.push(Object::String(current));
+    while !rest.is_empty() {
+        let (line, after) = rest.split_once(ends_line).unwrap_or((rest, ""));
+        let is_crlf = rest[line.len()..].starts_with("\r\n");
+        lines.push(Object::String(line.to_string()));
+        rest = if is_crlf { &after[1..] } else { after };
     }
     Ok(Object::Array(lines))
 }
@@ -905,11 +885,19 @@ fn dict_get(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, Stri
     }
 }
 
+/// In the order of the keys, as `keys()` and `values()` give them. A foreach
+/// keeps the order of the dictionary.
+fn sorted_entries(entries: &[(String, Object)]) -> Vec<&(String, Object)> {
+    let mut entries: Vec<_> = entries.iter().collect();
+    entries.sort_by(|(a, _), (b, _)| a.cmp(b));
+    entries
+}
+
 fn dict_keys(_vm: &mut VM, obj: &Object, _args: &[CallArg]) -> Result<Object, String> {
     if let Object::Dict(entries) = obj {
         Ok(Object::Array(
-            entries
-                .iter()
+            sorted_entries(entries)
+                .into_iter()
                 .map(|(k, _)| Object::String(k.clone()))
                 .collect(),
         ))
@@ -921,7 +909,7 @@ fn dict_keys(_vm: &mut VM, obj: &Object, _args: &[CallArg]) -> Result<Object, St
 fn dict_values(_vm: &mut VM, obj: &Object, _args: &[CallArg]) -> Result<Object, String> {
     if let Object::Dict(entries) = obj {
         Ok(Object::Array(
-            entries.iter().map(|(_, v)| v.clone()).collect(),
+            sorted_entries(entries).into_iter().map(|(_, v)| v.clone()).collect(),
         ))
     } else {
         Err("dict.values() called on non-dict".to_string())
@@ -977,16 +965,21 @@ fn int_is_odd(_vm: &mut VM, obj: &Object, _args: &[CallArg]) -> Result<Object, S
 
 fn int_to_string(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, String> {
     if let Object::Int(n) = obj {
-        let fill = VM::get_arg_int(args, "fill", 0);
-        if fill > 0 {
-            Ok(Object::String(format!(
-                "{:0width$}",
-                n,
-                width = fill as usize
-            )))
-        } else {
-            Ok(Object::String(n.to_string()))
-        }
+        let width = usize::try_from(VM::get_arg_int(args, "fill", 0)).unwrap_or(0);
+        let digits = n.unsigned_abs();
+        let (prefix, digits) = match VM::get_arg_str(args, "format", usize::MAX).unwrap_or("dec") {
+            "dec" => ("", digits.to_string()),
+            "hex" => ("0x", format!("{digits:x}")),
+            "oct" => ("0o", format!("{digits:o}")),
+            "bin" => ("0b", format!("{digits:b}")),
+            other => {
+                return Err(format!("to_string() format must be one of bin, dec, hex, oct, not {other}"));
+            }
+        };
+        let sign = if *n < 0 { "-" } else { "" };
+        // The sign and the prefix count as part of the width.
+        let width = width.saturating_sub(sign.len() + prefix.len());
+        Ok(Object::String(format!("{sign}{prefix}{digits:0>width$}")))
     } else {
         Err("Not an int".to_string())
     }

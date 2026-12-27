@@ -4585,7 +4585,7 @@ fn builtin_join_paths(_vm: &mut VM, args: &[CallArg]) -> Result<Object, String> 
     let parts: Vec<String> = if positional.len() == 1 {
         match &positional[0] {
             Object::Array(arr) => arr.iter().map(|v| v.to_string_value()).collect(),
-            other => return Ok(Object::String(other.to_string_value())),
+            other => vec![other.to_string_value()],
         }
     } else {
         positional.iter().map(|v| v.to_string_value()).collect()
@@ -4595,25 +4595,7 @@ fn builtin_join_paths(_vm: &mut VM, args: &[CallArg]) -> Result<Object, String> 
         return Err("join_paths requires at least one argument".to_string());
     }
 
-    // Implement os.path.join semantics:
-    // - Absolute components discard everything before them
-    // - Otherwise join with '/'
-    // - Empty last component adds trailing '/'
-    let mut result = String::new();
-    for (i, part) in parts.iter().enumerate() {
-        if part.starts_with('/') {
-            result = part.clone();
-        } else if i == 0 {
-            result = part.clone();
-        } else {
-            if !result.ends_with('/') {
-                result.push('/');
-            }
-            result.push_str(part);
-        }
-    }
-
-    Ok(Object::String(result))
+    Ok(Object::String(join_paths(&parts)))
 }
 
 fn builtin_get_option(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {

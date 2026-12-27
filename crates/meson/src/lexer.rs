@@ -380,76 +380,72 @@ impl Lexer {
             self.advance();
             return self.lex_multiline_string(line, col);
         }
-        let mut s = String::new();
-        loop {
-            match self.peek() {
-                // Meson only warns about a newline here.
-                None => {
-                    return Err(format!("{}:{}: Unterminated string literal", line, col));
-                }
-                Some('\'') => {
-                    self.advance();
-                    break;
-                }
-                Some('\\') => {
-                    self.advance();
-                    match self.advance() {
-                        Some('\\') => s.push('\\'),
-                        Some('\'') => s.push('\''),
-                        Some('n') => s.push('\n'),
-                        Some('t') => s.push('\t'),
-                        Some('r') => s.push('\r'),
-                        Some('a') => s.push('\x07'),
-                        Some('b') => s.push('\x08'),
-                        Some('f') => s.push('\x0C'),
-                        Some('0') => s.push('\0'),
-                        Some('x') => {
-                            if self.has_hex_ahead(2) {
-                                let hex = self.read_hex(2).unwrap();
-                                s.push(char::from_u32(hex).unwrap_or('\u{FFFD}'));
-                            } else {
-                                s.push('\\');
-                                s.push('x');
-                            }
-                        }
-                        Some('u') => {
-                            if self.has_hex_ahead(4) {
-                                let hex = self.read_hex(4).unwrap();
-                                s.push(char::from_u32(hex).unwrap_or('\u{FFFD}'));
-                            } else {
-                                s.push('\\');
-                                s.push('u');
-                            }
-                        }
-                        Some('U') => {
-                            if self.has_hex_ahead(8) {
-                                let hex = self.read_hex(8).unwrap();
-                                s.push(char::from_u32(hex).unwrap_or('\u{FFFD}'));
-                            } else {
-                                s.push('\\');
-                                s.push('U');
-                            }
-                        }
-                        Some(c) => {
-                            s.push('\\');
-                            s.push(c);
-                        }
-                        None => {
-                            return Err(format!("{}:{}: Unterminated escape in string", line, col));
-                        }
-                    }
-                }
-                Some(c) => {
-                    self.advance();
-                    s.push(c);
-                }
-            }
-        }
+        let s = self.lex_quoted(line, col)?;
         Ok(Token {
             kind: TokenKind::StringLiteral(s),
             line,
             col,
         })
+    }
+
+    /// The rest of a string or an f-string on one line, with its escapes
+    /// replaced. An escape that Meson does not know stays as it is.
+    fn lex_quoted(&mut self, line: usize, col: usize) -> Result<String, String> {
+        let mut s = String::new();
+        loop {
+            match self.advance() {
+                // Meson only warns about a newline here.
+                None => return Err(format!("{}:{}: Unterminated string literal", line, col)),
+                Some('\'') => return Ok(s),
+                Some('\\') => match self.advance() {
+                    Some(c @ ('\\' | '\'')) => s.push(c),
+                    Some('n') => s.push('\n'),
+                    Some('t') => s.push('\t'),
+                    Some('r') => s.push('\r'),
+                    Some('a') => s.push('\x07'),
+                    Some('b') => s.push('\x08'),
+                    Some('f') => s.push('\x0C'),
+                    Some('v') => s.push('\x0B'),
+                    Some(c @ '0'..='7') => {
+                        let mut code = c.to_digit(8).unwrap();
+                        for _ in 0..2 {
+                            let Some(digit) = self.peek().and_then(|c| c.to_digit(8)) else {
+                                break;
+                            };
+                            self.advance();
+                            code = code * 8 + digit;
+                        }
+                        s.push(char::from_u32(code).unwrap());
+                    }
+                    Some(c @ ('x' | 'u' | 'U')) => {
+                        let digits = match c {
+                            'x' => 2,
+                            'u' => 4,
+                            _ => 8,
+                        };
+                        if self.has_hex_ahead(digits) {
+                            let code = self.read_hex(digits)?;
+                            s.push(char::from_u32(code).unwrap_or('\u{FFFD}'));
+                        } else {
+                            s.push('\\');
+                            s.push(c);
+                        }
+                    }
+                    Some('N') if self.peek() == Some('{') => {
+                        return Err(format!(
+                            "{}:{}: Characters by name are not supported; write \\N{{...}} as \\u and four digits",
+                            line, col
+                        ));
+                    }
+                    Some(c) => {
+                        s.push('\\');
+                        s.push(c);
+                    }
+                    None => return Err(format!("{}:{}: Unterminated escape in string", line, col)),
+                },
+                Some(c) => s.push(c),
+            }
+        }
     }
 
     fn lex_multiline_string(&mut self, line: usize, col: usize) -> Result<Token, String> {
@@ -491,37 +487,7 @@ impl Lexer {
             return self.lex_multiline_fstring(line, col);
         }
 
-        let mut s = String::new();
-        loop {
-            match self.peek() {
-                None => {
-                    return Err(format!("{}:{}: Unterminated f-string", line, col));
-                }
-                Some('\'') => {
-                    self.advance();
-                    break;
-                }
-                Some('\\') => {
-                    self.advance();
-                    match self.advance() {
-                        Some(c) => {
-                            s.push('\\');
-                            s.push(c);
-                        }
-                        None => {
-                            return Err(format!(
-                                "{}:{}: Unterminated escape in f-string",
-                                line, col
-                            ));
-                        }
-                    }
-                }
-                Some(c) => {
-                    self.advance();
-                    s.push(c);
-                }
-            }
-        }
+        let s = self.lex_quoted(line, col)?;
         Ok(Token {
             kind: TokenKind::FStringLiteral(s),
             line,
