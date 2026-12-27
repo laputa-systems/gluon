@@ -166,6 +166,8 @@ pub struct BuildData {
     pub custom_targets: Vec<CustomTarget>,
     /// The indexes in `custom_targets` of explicit custom_target declarations.
     pub custom_target_definitions: HashSet<usize>,
+    /// The objects that the input `<objects:INDEX>` of a custom target stands for.
+    pub input_objects: Vec<crate::objects::ExtractedObjects>,
     pub preprocess_targets: Vec<PreprocessTarget>,
     pub tests: Vec<TestDef>,
     pub benchmarks: Vec<TestDef>,
@@ -1003,10 +1005,10 @@ impl VM {
                     }
                     return Ok(StepResult::Next);
                 }
-                // Both libraries together answer as their shared one, but for the two methods that
+                // Both libraries together answer as the preferred one, but for the two methods that
                 // choose one.
                 let obj = match obj {
-                    Object::BothLibraries(shared, _) if method != "get_shared_lib" && method != "get_static_lib" => *shared,
+                    Object::BothLibraries(preferred, _) if method != "get_shared_lib" && method != "get_static_lib" => *preferred,
                     other => other,
                 };
                 let type_name = obj.type_name();

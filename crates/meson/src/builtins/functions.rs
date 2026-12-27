@@ -4,6 +4,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::Command;
 
+use crate::command_templates::{file_name, file_stem, substitute};
 use crate::mtest::plan::{EnvChanges, Protocol, TestSetup};
 use crate::objects::*;
 use crate::vm::*;
@@ -934,7 +935,14 @@ fn build_target_common(
     };
 
     // One directory can have a program and both kinds of library with one name.
-    let id = format!("{}@{}@{}", name, vm.current_subdir, type_str);
+    // A module counts as a shared library, as in Meson.
+    let kind = if type_str == "shared_module" { "shared_library" } else { type_str };
+    // Its own suffix is part of a target's identity, as in Meson.
+    let suffix = name_suffix.as_ref().map(|suffix| format!(".{suffix}")).unwrap_or_default();
+    let id = format!("{name}{suffix}@{}@{kind}", vm.current_subdir);
+    if vm.build_data.targets.iter().any(|target| target.id == id) {
+        return Err(already_exists(&name));
+    }
     let subdir = vm.current_subdir.clone();
 
     // Compute output name
@@ -1025,6 +1033,10 @@ fn build_target_common(
         subdir,
         outputs: vec![output_name],
     }))
+}
+
+fn already_exists(name: &str) -> String {
+    format!("Tried to create target \"{name}\", but a target of that name already exists.")
 }
 
 fn parse_darwin_versions(value: Option<&Object>) -> Option<(String, String)> {
@@ -1312,10 +1324,16 @@ fn builtin_library(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
 fn builtin_both_libraries(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
     let shared = build_target_common(vm, args, TargetType::SharedLibrary, false)?;
     let static_lib = build_target_common(vm, args, TargetType::StaticLibrary, false)?;
-    Ok(Object::BothLibraries(
-        Box::new(shared),
-        Box::new(static_lib),
-    ))
+    let option = |name: &str| match vm.options.get(name) {
+        Some(Object::String(value)) => value.as_str(),
+        _ => "shared",
+    };
+    let preferred = match option("default_both_libraries") {
+        "auto" => option("default_library"),
+        kind => kind,
+    };
+    let (preferred, other) = if preferred == "static" { (static_lib, shared) } else { (shared, static_lib) };
+    Ok(Object::BothLibraries(Box::new(preferred), Box::new(other)))
 }
 
 fn builtin_shared_module(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
@@ -2378,7 +2396,16 @@ fn builtin_custom_target(vm: &mut VM, args: &[CallArg]) -> Result<Object, String
 
     let mut input = Vec::new();
     if let Some(input_obj) = VM::get_arg_value(args, "input") {
-        collect_input_parts(vm, input_obj, &mut input)?;
+        let mut items = Vec::new();
+        flatten_objects(input_obj, &mut items);
+        for item in items {
+            if let Object::ExtractedObjects(objects) = item {
+                input.push(format!("<objects:{}>", vm.build_data.input_objects.len()));
+                vm.build_data.input_objects.push(objects);
+            } else {
+                collect_input_parts(vm, &item, &mut input)?;
+            }
+        }
     }
 
     let mut depend_files = Vec::new();
@@ -2400,6 +2427,16 @@ fn builtin_custom_target(vm: &mut VM, args: &[CallArg]) -> Result<Object, String
         }
         _ => {}
     }
+    // The names and the number of extracted objects aren't known yet, so no output can be named
+    // after them or after an input that follows them.
+    let is_objects = |input: &String| input.starts_with("<objects:");
+    let known_inputs = &input[..input.iter().position(is_objects).map_or(input.len(), |index| index + 1)];
+    let output = substitute(&output, known_inputs, &[]).map_err(|error| format!("custom_target '{name}': {error}"))?;
+    if output.iter().any(|output| output.contains("<objects:")) {
+        return Err(format!("custom_target '{name}': an output can't be named after extracted objects"));
+    }
+    // A target without a name has that of its first output.
+    let name = if name.is_empty() { output.first().cloned().unwrap_or_default() } else { name };
 
     let capture = VM::get_arg_bool(args, "capture", false);
     let feed = VM::get_arg_bool(args, "feed", false);
@@ -2409,7 +2446,11 @@ fn builtin_custom_target(vm: &mut VM, args: &[CallArg]) -> Result<Object, String
     let install_tag = strings_or_false(args, "install_tag");
     let build_by_default = VM::get_arg_bool(args, "build_by_default", install);
     let build_always_stale = VM::get_arg_bool(args, "build_always_stale", false);
-    let depfile = VM::get_arg_str(args, "depfile", usize::MAX).map(String::from);
+    let depfile = VM::get_arg_str(args, "depfile", usize::MAX)
+        .map(|depfile| match input.first() {
+            Some(first) => depfile.replace("@BASENAME@", &file_stem(first)).replace("@PLAINNAME@", &file_name(first)),
+            None => depfile.to_string(),
+        });
     let mut ct_depends: Vec<Object> = Vec::new();
     if let Some(depends) = VM::get_arg_value(args, "depends") {
         push_custom_target_depends(depends, &mut ct_depends);
@@ -2425,6 +2466,9 @@ fn builtin_custom_target(vm: &mut VM, args: &[CallArg]) -> Result<Object, String
     let ct_env = env_argument(args)?;
 
     let id = format!("custom_target:{}@{}", name, vm.current_subdir);
+    if vm.build_data.custom_targets.iter().any(|target| target.id == id) {
+        return Err(already_exists(&name));
+    }
     let subdir = vm.current_subdir.clone();
 
     let ct = CustomTarget {
@@ -2489,6 +2533,7 @@ fn builtin_run_target(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
         push_custom_target_depends(value, &mut depends);
     }
     let env = env_argument(args)?;
+    refuse_second_run_target(vm, &name)?;
     Ok(record_run_target(vm, name, command, depends, env))
 }
 
@@ -2504,7 +2549,15 @@ fn builtin_alias_target(vm: &mut VM, args: &[CallArg]) -> Result<Object, String>
     for target in targets {
         push_custom_target_depends(target, &mut depends);
     }
+    refuse_second_run_target(vm, name)?;
     Ok(record_run_target(vm, name.clone(), Vec::new(), depends, Vec::new()))
+}
+
+fn refuse_second_run_target(vm: &VM, name: &str) -> Result<(), String> {
+    match vm.build_data.run_targets.iter().any(|target| target.name == name && target.subproject == vm.subproject_name) {
+        true => Err(already_exists(name)),
+        false => Ok(()),
+    }
 }
 
 /// Record a target that only runs by name, and return what other targets depend on.
@@ -2965,138 +3018,11 @@ fn builtin_configure_file(vm: &mut VM, args: &[CallArg]) -> Result<Object, Strin
     }))
 }
 
-fn template_token_name(template: &str, start: usize) -> Option<(usize, &str)> {
-    let tail = &template[start + 1..];
-    let end = tail.find('@')?;
-    let name = &tail[..end];
-    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric()) {
-        return None;
-    }
-    Some((end + 2, name))
-}
-
-fn template_tokens(template: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
-    let mut offset = 0;
-    while let Some(found) = template[offset..].find('@') {
-        let start = offset + found;
-        if let Some((len, name)) = template_token_name(template, start) {
-            tokens.push(format!("@{name}@"));
-            offset = start + len;
-        } else {
-            offset = start + 1;
-        }
-    }
-    tokens
-}
-
-fn numbered_template_index(token: &str, prefix: &str) -> Option<Option<usize>> {
-    let name = token.strip_prefix('@')?.strip_suffix('@')?;
-    let rest = name.strip_prefix(prefix)?;
-    if rest.is_empty() {
-        return Some(None);
-    }
-    if rest.bytes().all(|b| b.is_ascii_digit()) {
-        return rest.parse::<usize>().ok().map(Some);
-    }
-    None
-}
-
 fn substitute_filename_templates(template: &str, inputs: &[String]) -> Result<String, String> {
-    if inputs.is_empty() {
-        return Ok(template.to_string());
+    match substitute(&[template.to_string()], inputs, &[])?.as_slice() {
+        [name] => Ok(name.clone()),
+        _ => Err(format!("'{template}' stands for more than one file")),
     }
-    let tokens = template_tokens(template);
-    if inputs.len() > 1 {
-        for wanted in ["@PLAINNAME@", "@BASENAME@"] {
-            if tokens.iter().any(|token| token == wanted) {
-                return Err(format!(
-                    "Command cannot have '{wanted}' when there is more than one input file"
-                ));
-            }
-        }
-    }
-    for token in &tokens {
-        if let Some(Some(index)) = numbered_template_index(token, "INPUT") {
-            if index >= inputs.len() {
-                return Err(format!(
-                    "Command cannot have '{token}' since there are only {} inputs",
-                    inputs.len()
-                ));
-            }
-        }
-    }
-    let output_token = tokens
-        .iter()
-        .find(|token| {
-            numbered_template_index(token, "OUTPUT").is_some()
-        })
-        .or_else(|| tokens.iter().find(|token| token.as_str() == "@OUTDIR@"));
-    if let Some(token) = output_token {
-        return Err(format!(
-            "Command cannot have '{token}' since there are no outputs"
-        ));
-    }
-    if inputs.len() > 1 && tokens.iter().any(|token| token == "@INPUT@") {
-        return Err(
-            "Command has '@INPUT@' as part of a string and more than one input file".to_string(),
-        );
-    }
-
-    let mut result = String::with_capacity(template.len());
-    let mut offset = 0;
-    while offset < template.len() {
-        let Some(found) = template[offset..].find('@') else {
-            result.push_str(&template[offset..]);
-            break;
-        };
-        let start = offset + found;
-        result.push_str(&template[offset..start]);
-        let Some((len, name)) = template_token_name(template, start) else {
-            result.push('@');
-            offset = start + 1;
-            continue;
-        };
-        let token = format!("@{name}@");
-        let value = if name == "INPUT" {
-            Some(inputs[0].clone())
-        } else if let Some(Some(index)) = numbered_template_index(&token, "INPUT") {
-            inputs.get(index).cloned()
-        } else if name == "PLAINNAME" {
-            Some(file_name_of(&inputs[0]))
-        } else if name == "BASENAME" {
-            Some(file_stem_of(&inputs[0]))
-        } else if let Some(Some(index)) = numbered_template_index(&token, "PLAINNAME") {
-            inputs.get(index).map(|input| file_name_of(input))
-        } else if let Some(Some(index)) = numbered_template_index(&token, "BASENAME") {
-            inputs.get(index).map(|input| file_stem_of(input))
-        } else {
-            None
-        };
-        match value {
-            Some(value) => result.push_str(&value),
-            None => result.push_str(&template[start..start + len]),
-        }
-        offset = start + len;
-    }
-    Ok(result)
-}
-
-fn file_name_of(path: &str) -> String {
-    Path::new(path)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(path)
-        .to_string()
-}
-
-fn file_stem_of(path: &str) -> String {
-    let name = file_name_of(path);
-    Path::new(&name)
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .unwrap_or(&name)
-        .to_string()
 }
 
 fn builtin_vcs_tag(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
@@ -3616,7 +3542,7 @@ fn push_test_depends(value: &Object, depends: &mut Vec<Object>) -> Result<(), St
     match value {
         Object::Array(items) => items.iter().try_for_each(|item| push_test_depends(item, depends))?,
         Object::BuildTarget(_) | Object::CustomTarget(_) | Object::CustomTargetIndex(..) => depends.push(value.clone()),
-        Object::BothLibraries(shared, _) => push_test_depends(shared, depends)?,
+        Object::BothLibraries(preferred, _) => push_test_depends(preferred, depends)?,
         Object::ExternalProgram(_) => {}
         other => return Err(format!("{} not allowed as a dependency for test", other.type_name())),
     }
@@ -5202,7 +5128,7 @@ fn collect_command_parts(
             deps.push(built_target_file(t));
             command.push(target_output_path(&vm.build_root, &t.subdir, output));
         }
-        Object::BothLibraries(shared, _) => collect_command_parts(vm, shared, command, deps),
+        Object::BothLibraries(preferred, _) => collect_command_parts(vm, preferred, command, deps),
         Object::CustomTarget(r) => {
             if let Some(output) = r.outputs.first() {
                 deps.push(Object::File(FileData {
@@ -5234,7 +5160,7 @@ fn push_custom_target_depends(value: &Object, depends: &mut Vec<Object>) {
                 push_custom_target_depends(item, depends);
             }
         }
-        Object::BothLibraries(shared, _) => push_custom_target_depends(shared, depends),
+        Object::BothLibraries(preferred, _) => push_custom_target_depends(preferred, depends),
         Object::BuildTarget(target) => depends.push(built_target_file(target)),
         Object::ExternalProgram(program) => {
             if Path::new(&program.path).is_absolute() {
@@ -5278,6 +5204,13 @@ pub(crate) fn collect_input_parts(vm: &VM, obj: &Object, input: &mut Vec<String>
         Object::String(name) => {
             named_source(vm, name)?;
             input.push(name.clone());
+        }
+        Object::BuildTarget(t) => {
+            input.push(target_output_path(&vm.build_root, &t.subdir, t.outputs.first().unwrap_or(&t.name)));
+        }
+        Object::BothLibraries(preferred, _) => collect_input_parts(vm, preferred, input)?,
+        Object::GeneratedList(list) => {
+            input.extend(list.outputs.iter().map(|output| target_output_path(&vm.build_root, &list.subdir, output)));
         }
         other => input.push(other.to_string_value()),
     }
