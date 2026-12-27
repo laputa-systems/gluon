@@ -50,6 +50,10 @@ struct SetupArgs {
     wipe: bool,
     previous_project_options: Option<options::ProjectOptionSnapshot>,
     fresh_project_options: Vec<(String, String)>,
+    /// Every option given for this build directory so far, to give again after a wipe.
+    given_options: Vec<(String, String)>,
+    /// The saved command line is already part of these arguments.
+    replay: bool,
 }
 
 struct ConfigureArgs {
@@ -248,6 +252,7 @@ impl Cli {
         CliCommand::Setup(SetupArgs {
             source_dir,
             build_dir,
+            given_options: cli_options.clone(),
             options: cli_options,
             cross_file,
             native_file,
@@ -255,6 +260,7 @@ impl Cli {
             wipe,
             previous_project_options: None,
             fresh_project_options: Vec::new(),
+            replay: false,
         })
     }
 
@@ -614,7 +620,8 @@ impl Cli {
     }
 
     fn cmd_setup(&self, args: &SetupArgs) -> i32 {
-        if args.reconfigure && Path::new(&args.build_dir).join("meson-private/cmd_line.txt").exists() {
+        let configured = Path::new(&args.build_dir).join("meson-private/cmd_line.txt").exists();
+        if args.reconfigure && configured {
             return self.reconfigure(&args.build_dir, &args.options, args.cross_file.as_deref(), args.native_file.as_deref());
         }
         let source_dir = std::fs::canonicalize(&args.source_dir)
@@ -637,13 +644,24 @@ impl Cli {
                 .to_string()
         };
 
-        // Create build directory
-        if args.wipe && Path::new(&build_dir).exists() {
-            let _ = std::fs::remove_dir_all(&build_dir);
-        }
         if let Err(e) = std::fs::create_dir_all(&build_dir) {
             eprintln!("Cannot create build directory {}: {}", build_dir, e);
             return 1;
+        }
+        if let Err(message) = check_directories(Path::new(&source_dir), Path::new(&build_dir)) {
+            eprintln!("ERROR: {message}");
+            return 1;
+        }
+        if args.wipe {
+            return self.wipe(args, &build_dir);
+        }
+        if configured && !args.replay {
+            // The options that were given before stay in force.
+            if let Err(message) = check_same_source(Path::new(&build_dir), &source_dir) {
+                eprintln!("ERROR: {message}");
+                return 1;
+            }
+            return self.reconfigure(&args.build_dir, &args.options, args.cross_file.as_deref(), args.native_file.as_deref());
         }
 
         // Create meson-private dir
@@ -929,6 +947,7 @@ impl Cli {
             "source_dir": source_dir.clone(),
             "build_dir": build_dir.clone(),
             "options": args.options.iter().map(|(k, v)| format!("{}={}", k, v)).collect::<Vec<_>>(),
+            "given_options": last_values(&args.given_options).iter().map(|(k, v)| format!("{}={}", k, v)).collect::<Vec<_>>(),
             "cross_file": args.cross_file.as_ref().map(|path| std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path)).to_string_lossy().into_owned()).unwrap_or_default(),
             "native_file": args.native_file.as_ref().map(|path| {
                 let path = Path::new(path);
@@ -1025,26 +1044,17 @@ impl Cli {
                 Err(e) => { eprintln!("ERROR: {e}"); return 1; }
             },
         };
-        let mut all_options = Vec::new();
-
-        // Previous options
-        if let Some(opts) = saved["options"].as_seq() {
-            for opt in opts {
-                if let Some(s) = opt.as_str() {
-                    if let Some(eq) = s.find('=') {
-                        let key = &s[..eq];
-                        // Captured project values now come from the typed
-                        // snapshot, not a replay of an obsolete explicit flag.
-                        if !previous_project_options.as_ref().is_some_and(|snapshot| options::snapshot_contains(snapshot, key)) {
-                            all_options.push((key.to_string(), s[eq + 1..].to_string()));
-                        }
-                    }
-                }
-            }
-        }
+        let mut given_options = saved_given_options(&saved);
+        // Captured project values now come from the typed snapshot, not a
+        // replay of an obsolete explicit flag.
+        let mut all_options: Vec<(String, String)> = saved_options(&saved["options"])
+            .into_iter()
+            .filter(|(key, _)| !previous_project_options.as_ref().is_some_and(|snapshot| options::snapshot_contains(snapshot, key)))
+            .collect();
 
         // New options override
         all_options.extend_from_slice(options);
+        given_options.extend_from_slice(options);
 
         self.cmd_setup(&SetupArgs {
             source_dir,
@@ -1056,6 +1066,47 @@ impl Cli {
             wipe: false,
             previous_project_options,
             fresh_project_options: options.to_vec(),
+            given_options,
+            replay: true,
+        })
+    }
+
+    /// Set the project up from scratch with the options that it was given
+    /// before. Only a build directory is emptied, and the saved command line
+    /// stays, so that a setup that fails can be repeated.
+    fn wipe(&self, args: &SetupArgs, build_dir: &str) -> i32 {
+        let private_dir = Path::new(build_dir).join("meson-private");
+        let command_line = private_dir.join("cmd_line.txt");
+        let content = std::fs::read_to_string(&command_line).ok();
+        if let Err(e) = empty_build_directory(Path::new(build_dir), &private_dir) {
+            eprintln!("ERROR: {e}");
+            return 1;
+        }
+        let saved: deser_value::Value = content.as_deref().and_then(|content| deser_json::from_str(content).ok()).unwrap_or_default();
+        if let Some(content) = &content {
+            let restored = std::fs::create_dir_all(&private_dir).and_then(|()| publish_command_line(&command_line, content));
+            if let Err(e) = restored {
+                eprintln!("ERROR writing configured command line: {e}");
+                return 1;
+            }
+        }
+        let mut options = saved_given_options(&saved);
+        options.extend_from_slice(&args.options);
+        let machine_file = |given: &Option<String>, name: &str| {
+            given.clone().or_else(|| saved[name].as_str().filter(|path| !path.is_empty()).map(str::to_owned))
+        };
+        self.cmd_setup(&SetupArgs {
+            source_dir: args.source_dir.clone(),
+            build_dir: build_dir.to_string(),
+            given_options: options.clone(),
+            options,
+            cross_file: machine_file(&args.cross_file, "cross_file"),
+            native_file: machine_file(&args.native_file, "native_file"),
+            reconfigure: false,
+            wipe: false,
+            previous_project_options: None,
+            fresh_project_options: Vec::new(),
+            replay: true,
         })
     }
 
@@ -1513,6 +1564,71 @@ pub fn split_command(value: &str) -> Vec<String> {
 
 /// Publish the updated private command line without a partial snapshot or
 /// following a preexisting temporary path. A failed write leaves the prior one.
+/// Every option given for a build directory, from its saved command line. One
+/// that an older Gluon wrote lists only those of the last setup.
+fn saved_given_options(saved: &deser_value::Value) -> Vec<(String, String)> {
+    let given = &saved["given_options"];
+    saved_options(if given.as_seq().is_some() { given } else { &saved["options"] })
+}
+
+fn saved_options(list: &deser_value::Value) -> Vec<(String, String)> {
+    let options = list.as_seq().into_iter().flatten();
+    options
+        .filter_map(|option| option.as_str()?.split_once('='))
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .collect()
+}
+
+/// Each option once, with the value that was given last.
+fn last_values(options: &[(String, String)]) -> Vec<&(String, String)> {
+    let is_last = |(at, (key, _)): &(usize, &(String, String))| !options[at + 1..].iter().any(|(later, _)| later == key);
+    options.iter().enumerate().filter(is_last).map(|(_, option)| option).collect()
+}
+
+/// Refuse a build directory that is, or holds, the source directory.
+fn check_directories(source_dir: &Path, build_dir: &Path) -> Result<(), String> {
+    let build_dir = std::fs::canonicalize(build_dir).map_err(|e| format!("{}: {e}", build_dir.display()))?;
+    if source_dir == build_dir {
+        return Err("Source and build directories must not be the same. Create a pristine build directory.".to_string());
+    }
+    if source_dir.starts_with(&build_dir) {
+        return Err(format!("Build directory {} cannot be a parent of source directory {}", build_dir.display(), source_dir.display()));
+    }
+    Ok(())
+}
+
+/// Refuse to set another project up in a configured build directory.
+fn check_same_source(build_dir: &Path, source_dir: &str) -> Result<(), String> {
+    let content = std::fs::read_to_string(build_dir.join("meson-private/cmd_line.txt")).unwrap_or_default();
+    let saved: deser_value::Value = deser_json::from_str(&content).unwrap_or_default();
+    match saved["source_dir"].as_str() {
+        Some(configured) if std::fs::canonicalize(configured).map_or(true, |path| path != Path::new(source_dir)) => Err(format!(
+            "{} is the build directory of {configured}. Use --wipe to set {source_dir} up in it.",
+            build_dir.display()
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Remove everything in a build directory, and nothing in any other one.
+fn empty_build_directory(build_dir: &Path, private_dir: &Path) -> Result<(), String> {
+    let describe = |path: &Path, e: std::io::Error| format!("Cannot wipe {}: {e}", path.display());
+    let entries = std::fs::read_dir(build_dir)
+        .and_then(|entries| entries.collect::<Result<Vec<_>, _>>())
+        .map_err(|e| describe(build_dir, e))?;
+    if !entries.is_empty() && !private_dir.is_dir() {
+        return Err(format!("Directory is not empty and does not contain a previous build:\n{}", build_dir.display()));
+    }
+    for entry in entries {
+        let path = entry.path();
+        // The type of the entry itself, so that a link is removed, not followed.
+        let is_dir = entry.file_type().map_err(|e| describe(&path, e))?.is_dir();
+        let removed = if is_dir { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+        removed.map_err(|e| describe(&path, e))?;
+    }
+    Ok(())
+}
+
 fn publish_command_line(path: &Path, contents: &str) -> std::io::Result<()> {
     use std::io::Write;
     let temporary = path.with_extension(format!("txt.new-{}", std::process::id()));
