@@ -198,7 +198,8 @@ fn meson_option(key: &str) -> Option<(&'static str, OptionConstraints)> {
     let choices: &[&str] = match key {
         "debug" | "errorlogs" | "prefer_static" | "stdsplit" | "strip" | "werror" | "pkgconfig.relocatable"
         | "python.allow_limited_api" | "b_pch" | "b_lto" | "b_lundef" | "b_asneeded" | "b_coverage"
-        | "b_staticpic" | "b_pie" => return Some(("boolean", OptionConstraints::default())),
+        | "b_staticpic" | "b_pie" | "b_thinlto_cache" => return Some(("boolean", OptionConstraints::default())),
+        "b_lto_threads" => return Some(("integer", OptionConstraints::default())),
         "unity_size" => return Some(("integer", OptionConstraints { min: Some(2), ..Default::default() })),
         "auto_features" => return Some(("feature", OptionConstraints::default())),
         "buildtype" => &["plain", "debug", "debugoptimized", "release", "minsize", "custom"],
@@ -211,6 +212,7 @@ fn meson_option(key: &str) -> Option<(&'static str, OptionConstraints)> {
         "b_colorout" => &["auto", "always", "never"],
         "b_ndebug" => &["true", "false", "if-release"],
         "b_pgo" => &["off", "generate", "use"],
+        "b_lto_mode" => &["default", "thin"],
         _ => return None,
     };
     let choices = choices.iter().map(|choice| choice.to_string()).collect();
@@ -340,6 +342,17 @@ pub fn effective_debug(options: &HashMap<String, Object>) -> bool {
         }
     }
     true
+}
+
+/// The sanitizers that a value of `b_sanitize` names, none for `none`.
+pub(crate) fn sanitizers(value: &Object) -> Vec<String> {
+    let names = match value {
+        Object::Array(items) => items.iter().map(|item| item.to_string_value()).collect(),
+        Object::String(text) => parse_string_array(text)
+            .unwrap_or_else(|| text.split(',').map(|name| name.trim().to_string()).collect()),
+        _ => Vec::new(),
+    };
+    names.into_iter().filter(|name| !name.is_empty() && name != "none").collect()
 }
 
 pub fn split_shell_args(value: &str) -> Vec<String> {
@@ -1111,7 +1124,10 @@ pub(crate) fn builtin_default(name: &str, values: &HashMap<String, Object>) -> R
         "default_library" => Ok(Object::String("shared".to_string())),
         "b_staticpic" => Ok(Object::Bool(true)),
         "b_pie" => Ok(Object::Bool(false)),
-        "b_lto" => Ok(Object::Bool(false)),
+        "b_lto" | "b_thinlto_cache" => Ok(Object::Bool(false)),
+        "b_lto_threads" => Ok(Object::Int(0)),
+        "b_lto_mode" => Ok(Object::String("default".to_string())),
+        "b_thinlto_cache_dir" => Ok(Object::String(String::new())),
         "b_pch" => Ok(Object::Bool(true)),
         "b_sanitize" => Ok(Object::String("none".to_string())),
         "b_coverage" => Ok(Object::Bool(false)),

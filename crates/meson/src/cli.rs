@@ -249,6 +249,7 @@ impl Cli {
             }
         };
 
+        let cli_options = build_type_first(cli_options);
         CliCommand::Setup(SetupArgs {
             source_dir,
             build_dir,
@@ -290,7 +291,7 @@ impl Cli {
 
         CliCommand::Configure(ConfigureArgs {
             build_dir,
-            options: cli_options,
+            options: build_type_first(cli_options),
         })
     }
 
@@ -774,29 +775,9 @@ impl Cli {
 
         // Generate build.ninja
         interp.vm.build_data.options = interp.vm.options.clone();
-        for (key, std) in [
-            (
-                "compiler_c",
-                interp.vm.build_data.c_std.clone(),
-            ),
-            (
-                "compiler_cpp",
-                interp.vm.build_data.cpp_std.clone(),
-            ),
-        ] {
-            let Some(crate::objects::Object::Compiler(compiler)) =
-                interp.vm.globals.get(key).cloned()
-            else {
-                continue;
-            };
-            match crate::compilers::first_supported_std(&compiler, &std) {
-                Ok(chosen) if key == "compiler_c" => interp.vm.build_data.c_std = chosen,
-                Ok(chosen) => interp.vm.build_data.cpp_std = chosen,
-                Err(e) => {
-                    eprintln!("ERROR: {}", e);
-                    return 1;
-                }
-            }
+        if let Err(e) = choose_language_standards(&mut interp.vm) {
+            eprintln!("ERROR: {}", e);
+            return 1;
         }
         interp.vm.build_data.system_library_dirs = crate::compilers::system_library_dirs(&interp.vm.build_data);
 
@@ -1033,6 +1014,7 @@ impl Cli {
                 vm.env_option_keys.remove(&key);
                 vm.cmdline_option_keys.insert(key.clone());
                 vm.given_options.push(key.clone());
+                vm.given_settings.push((key.clone(), value.clone()));
                 vm.options.insert(key, value);
             }
         }
@@ -1062,7 +1044,7 @@ impl Cli {
                 return 1;
             }
         }
-        let mut options = saved_given_options(&saved);
+        let mut options = build_type_first(saved_given_options(&saved));
         options.extend_from_slice(&args.options);
         self.cmd_setup(&SetupArgs {
             source_dir: args.source_dir.clone(),
@@ -1546,6 +1528,14 @@ fn saved_options(list: &deser_value::Value) -> Vec<(String, String)> {
         .collect()
 }
 
+/// On one command line the build type comes first, wherever it stands: it gives
+/// `optimization` and `debug` their values unless they are given too.
+fn build_type_first(options: Vec<(String, String)>) -> Vec<(String, String)> {
+    let (mut build_type, others): (Vec<_>, Vec<_>) = options.into_iter().partition(|(key, _)| key == "buildtype");
+    build_type.extend(others);
+    build_type
+}
+
 /// Each option once, with the value that was given last.
 fn last_values(options: &[(String, String)]) -> Vec<&(String, String)> {
     let is_last = |(at, (key, _)): &(usize, &(String, String))| !options[at + 1..].iter().any(|(later, _)| later == key);
@@ -1739,6 +1729,21 @@ fn configured_strip(build_dir: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Of a list of standards, each project uses the first that the compiler has.
+fn choose_language_standards(vm: &mut crate::vm::VM) -> Result<(), String> {
+    for (compiler, option) in [("compiler_c", "c_std"), ("compiler_cpp", "cpp_std")] {
+        let Some(crate::objects::Object::Compiler(compiler)) = vm.globals.get(compiler) else {
+            continue;
+        };
+        for options in vm.build_data.project_options.values_mut() {
+            if let Some(crate::objects::Object::String(std)) = options.get_mut(option) {
+                *std = crate::compilers::first_supported_std(compiler, std)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn toolchain(vm: &crate::vm::VM) -> crate::backend::Toolchain {
     let mut toolchain = crate::backend::Toolchain::default();
     if let Some(crate::objects::Object::Compiler(c)) = vm.globals.get("compiler_c") {
@@ -1749,9 +1754,27 @@ fn toolchain(vm: &crate::vm::VM) -> crate::backend::Toolchain {
     }
     if let Some(archiver) = vm.machines.tool(false, "ar", "AR") {
         toolchain.archiver = archiver;
+    } else if let Some(archiver) = archiver_of_compiler(vm) {
+        toolchain.archiver = vec![archiver];
     }
     toolchain.archiver_args = archiver_args(&toolchain.archiver);
     toolchain
+}
+
+/// The archiver that comes with the compiler can read its object files for
+/// link-time optimization. `ar` may not.
+fn archiver_of_compiler(vm: &crate::vm::VM) -> Option<String> {
+    let compiler = ["c", "cpp", "objc", "objcpp"].iter().find_map(|language| vm.build_data.compilers.get(*language))?;
+    let candidates = match compiler.id.as_str() {
+        "gcc" => vec!["gcc-ar".to_string()],
+        "clang" => {
+            let major = compiler.version.split('.').next().unwrap_or("");
+            vec![format!("llvm-ar-{major}"), "llvm-ar".to_string()]
+        }
+        _ => Vec::new(),
+    };
+    let search = std::env::var_os("PATH");
+    candidates.into_iter().find(|name| crate::tool_path::find(name.as_ref(), search.as_deref()).is_some())
 }
 
 /// Meson's `ArLinker`: deterministic archives (`D`) only when `ar -h` lists `[D]`; Apple's `ar`

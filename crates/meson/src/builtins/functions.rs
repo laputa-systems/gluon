@@ -7,6 +7,7 @@ use std::process::Command;
 use crate::mtest::plan::{EnvChanges, Protocol, TestSetup};
 use crate::configure::{self, Template};
 use crate::objects::*;
+use crate::target_options::TargetOptions;
 use crate::vm::*;
 
 pub fn register(vm: &mut VM) {
@@ -431,27 +432,7 @@ fn builtin_project(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
     let subproject_dir = VM::get_arg_str(args, "subproject_dir", usize::MAX)
         .unwrap_or("subprojects")
         .to_string();
-    let default_options = {
-        let mut result = VM::get_arg_string_array(args, "default_options");
-        // Also support dict form: default_options: {'key': value, ...}
-        if result.is_empty() {
-            if let Some(Object::Dict(entries)) = VM::get_arg_value(args, "default_options") {
-                for (k, v) in entries {
-                    let val_str = match v {
-                        Object::Bool(b) => b.to_string(),
-                        Object::Int(n) => n.to_string(),
-                        Object::String(s) => s.clone(),
-                        Object::Feature(FeatureState::Enabled) => "enabled".to_string(),
-                        Object::Feature(FeatureState::Disabled) => "disabled".to_string(),
-                        Object::Feature(FeatureState::Auto) => "auto".to_string(),
-                        other => other.to_display_string(),
-                    };
-                    result.push(format!("{}={}", k, val_str));
-                }
-            }
-        }
-        result
-    };
+    let default_options = default_options_argument(args);
 
     // Set top-level subproject dir if this is the main project
     if !vm.is_subproject {
@@ -476,6 +457,8 @@ fn builtin_project(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
         }
     }
 
+    let subproject = vm.subproject_name.clone();
+    keep_for_subprojects(vm, &default_options, &subproject)?;
     let defs = load_project_options(vm)?;
     refuse_unknown_options(vm, &defs)?;
 
@@ -500,7 +483,7 @@ fn builtin_project(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
             // In a subproject the command line's plain names are those of Meson's own options.
             let on_command_line = vm.cmdline_option_keys.contains(&key)
                 && (!vm.is_subproject || crate::options::is_meson_option(&key));
-            if vm.caller_option_keys.contains(&key) || on_command_line {
+            if vm.caller_settings.iter().any(|(name, _)| *name == key) || on_command_line {
                 // Command line and caller subproject() default_options take priority
                 vm.options.entry(key).or_insert(obj);
             } else {
@@ -512,6 +495,7 @@ fn builtin_project(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
         }
     }
 
+    settle_build_type(vm, &default_options);
     crate::options::check_meson_options(&mut vm.options)?;
     if !vm.is_subproject {
         crate::options::normalize_directories(&mut vm.options)?;
@@ -567,15 +551,94 @@ fn builtin_project(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
     }
     vm.configured_project_options.insert(project.clone(), configured);
 
-    // Record language standards for the backend -std flags.
-    if let Some(Object::String(s)) = vm.options.get("c_std").cloned() {
-        vm.build_data.c_std = s;
-    }
-    if let Some(Object::String(s)) = vm.options.get("cpp_std").cloned() {
-        vm.build_data.cpp_std = s;
-    }
+    vm.build_data.project_options.insert(vm.subproject_name.clone(), vm.options.clone());
 
     Ok(Object::None)
+}
+
+/// `default_options:` as `name=value`, whether it is an array, one string or a dictionary.
+fn default_options_argument(args: &[CallArg]) -> Vec<String> {
+    match VM::get_arg_value(args, "default_options") {
+        Some(Object::Dict(entries)) => entries.iter().map(|(name, value)| format!("{name}={}", value.to_string_value())).collect(),
+        _ => VM::get_arg_string_array(args, "default_options"),
+    }
+}
+
+/// Remember the options of `default_options:` that name another subproject, for the
+/// time when that is found.
+fn keep_for_subprojects(vm: &mut VM, default_options: &[String], subproject: &str) -> Result<(), String> {
+    for (key, value) in default_options.iter().filter_map(|option| option.split_once('=')) {
+        let key = key.trim();
+        match key.split_once(':') {
+            Some((name, option)) if !name.is_empty() && name == subproject => {
+                return Err(format!("subproject name not needed in default_options; use \"{option}\" instead of \"{key}\""));
+            }
+            Some((name, _)) if !name.is_empty() => {
+                vm.pending_subproject_options.retain(|(known, _)| known != key);
+                vm.pending_subproject_options.push((key.to_string(), value.trim().to_string()));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Set `optimization` and `debug` of this project. A build type that changes gives
+/// them its own values. In the main project what follows can change them again. In a
+/// subproject Meson then leaves them alone, even if the command line names them.
+fn settle_build_type(vm: &mut VM, default_options: &[String]) {
+    // A name that comes twice keeps its first place and gets its last value.
+    fn set(settings: &mut Vec<(String, Object)>, name: &str, value: Object) {
+        match settings.iter_mut().find(|(known, _)| known == name) {
+            Some(setting) => setting.1 = value,
+            None => settings.push((name.to_string(), value)),
+        }
+    }
+    let mut settings = Vec::new();
+    for option in default_options {
+        if let Some((name, value)) = option.split_once('=') {
+            let name = name.trim();
+            set(&mut settings, name.strip_prefix(':').unwrap_or(name), Object::String(value.trim().to_string()));
+        }
+    }
+    let start = if vm.is_subproject {
+        settings.retain(|(name, _)| !vm.cmdline_option_keys.contains(name));
+        for (name, value) in &vm.caller_settings {
+            set(&mut settings, name, value.clone());
+        }
+        vm.build_data.project_options.get("").cloned().unwrap_or_default()
+    } else {
+        settings.extend(vm.given_settings.iter().cloned());
+        HashMap::new()
+    };
+
+    let mut buildtype = crate::options::builtin_default("buildtype", &start).map_or(Object::None, |default| {
+        start.get("buildtype").cloned().unwrap_or(default)
+    });
+    let mut optimization = Object::String(crate::options::effective_optimization(&start));
+    let mut debug = Object::Bool(crate::options::effective_debug(&start));
+    let mut settled = false;
+    for (name, value) in settings {
+        match name.as_str() {
+            "optimization" | "debug" if settled => {}
+            "buildtype" => {
+                if value.to_string_value() != buildtype.to_string_value()
+                    && let Some((new_optimization, new_debug)) = crate::options::buildtype_dependents(&value.to_string_value())
+                {
+                    optimization = Object::String(new_optimization.to_string());
+                    debug = Object::Bool(new_debug);
+                    settled = vm.is_subproject;
+                }
+                buildtype = value;
+            }
+            "optimization" => optimization = value,
+            "debug" => debug = value,
+            _ => {}
+        }
+    }
+    vm.options.insert("buildtype".to_string(), buildtype);
+    vm.options.insert("optimization".to_string(), optimization);
+    vm.options.insert("debug".to_string(), debug);
 }
 
 fn builtin_message(_vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
@@ -774,22 +837,28 @@ fn build_target_common(
         }
         depends
     };
-    let mut override_options = VM::get_arg_string_array(args, "override_options");
+    let mut override_options = match VM::get_arg_value(args, "override_options") {
+        Some(Object::Dict(values)) => values
+            .iter()
+            .map(|(name, value)| match value {
+                Object::Array(items) => {
+                    let items: Vec<String> = items.iter().map(Object::to_string_value).collect();
+                    format!("{name}={}", items.join(","))
+                }
+                value => format!("{name}={}", value.to_string_value()),
+            })
+            .collect(),
+        _ => VM::get_arg_string_array(args, "override_options"),
+    };
     let has_cpp_sources = sources.iter().any(|source| crate::backend::source_compiles_as_cpp(source));
     if has_cpp_sources && supports_cpp_debugstl(vm) {
         let override_value = override_options.iter().rev()
             .find_map(|option| option.strip_prefix("cpp_debugstl="))
             .map(|value| Object::String(value.to_string()));
-        let dictionary_value = match VM::get_arg_value(args, "override_options") {
-            Some(Object::Dict(values)) => values.iter().rev().find_map(|(key, value)| (key == "cpp_debugstl").then_some(value)),
-            _ => None,
-        };
         let debugstl = crate::options::cpp_debugstl_value(
-            dictionary_value.or(override_value.as_ref()).or_else(|| vm.options.get("cpp_debugstl")),
+            override_value.as_ref().or_else(|| vm.options.get("cpp_debugstl")),
         )?;
-        // Retain only the effective value of this one option, so a subproject's
-        // own setting is not later replaced by the root project's global map.
-        // All other target options keep their original ordering.
+        // Of this one option only the checked value stays.
         override_options.retain(|option| !option.starts_with("cpp_debugstl="));
         override_options.push(format!("cpp_debugstl={debugstl}"));
     }
@@ -820,7 +889,8 @@ fn build_target_common(
     if native {
         refuse_second_toolchain(vm, &format!("Target '{name}'"))?;
     }
-    let build_by_default = VM::get_arg_bool(args, "build_by_default", true);
+    // What is installed has to be built.
+    let build_by_default = install || VM::get_arg_bool(args, "build_by_default", true);
     let win_subsystem = VM::get_arg_str(args, "win_subsystem", usize::MAX)
         .unwrap_or("console")
         .to_string();
@@ -957,6 +1027,7 @@ fn build_target_common(
         subproject: vm.subproject_name.clone(),
     };
 
+    refuse_fixed_position_code(vm, &target)?;
     vm.build_data.targets.push(target);
 
     Ok(Object::BuildTarget(BuildTargetRef {
@@ -966,6 +1037,34 @@ fn build_target_common(
         subdir,
         outputs: vec![output_name],
     }))
+}
+
+/// A shared library takes in a static one only if that is made for any address.
+fn refuse_fixed_position_code(vm: &VM, target: &BuildTarget) -> Result<(), String> {
+    if !matches!(target.target_type, TargetType::SharedLibrary | TargetType::SharedModule) {
+        return Ok(());
+    }
+    let whole = target.link_whole.iter().map(|library| match library {
+        Object::BothLibraries(_, static_library) => static_library.as_ref(),
+        library => library,
+    });
+    for library in target.link_with.iter().chain(whole) {
+        let Object::BuildTarget(reference) = library else {
+            continue;
+        };
+        let linked = vm.build_data.targets.iter().find(|linked| {
+            linked.id == reference.id && linked.target_type == TargetType::StaticLibrary && reference.target_type == "static_library"
+        });
+        if let Some(linked) = linked
+            && !TargetOptions::of_target(&vm.build_data, linked).has_pic(linked)
+        {
+            return Err(format!(
+                "Can't link non-PIC static library '{}' into shared library '{}'. Use the 'pic' option to static_library to build with PIC.",
+                linked.name, target.name
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn parse_darwin_versions(value: Option<&Object>) -> Option<(String, String)> {
@@ -3771,7 +3870,7 @@ fn builtin_subproject(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
     let old_is_subproject = vm.is_subproject;
     let old_subproject_name = std::mem::replace(&mut vm.subproject_name, name.clone());
     let old_options = vm.options.clone();
-    let old_caller_option_keys = vm.caller_option_keys.clone();
+    let old_caller_settings = std::mem::take(&mut vm.caller_settings);
 
     // Every path of a subproject is relative to the top directories, like those of
     // subdir(), so that nothing it names is looked up in its parent.
@@ -3784,85 +3883,26 @@ fn builtin_subproject(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
     vm.variables = HashMap::new();
     vm.is_subproject = true;
 
-    // Initialize subproject options: start fresh but inherit known built-in/base options.
-    // This prevents parent project-specific options from leaking into the subproject.
-    {
-        let mut new_options = HashMap::new();
-        let builtin_options = [
-            "prefix",
-            "bindir",
-            "libdir",
-            "libexecdir",
-            "includedir",
-            "datadir",
-            "mandir",
-            "infodir",
-            "localedir",
-            "sysconfdir",
-            "localstatedir",
-            "sharedstatedir",
-            "sbindir",
-            "buildtype",
-            "debug",
-            "optimization",
-            "warning_level",
-            "werror",
-            "default_library",
-            "strip",
-            "unity",
-            "unity_size",
-            "layout",
-            "wrap_mode",
-            "pkg_config_path",
-            "cmake_prefix_path",
-            "auto_features",
-            "backend",
-            "install_umask",
-            "stdsplit",
-            "errorlogs",
-            "c_std",
-            "cpp_std",
-            "cpp_eh",
-            "cpp_rtti",
-            "cpp_debugstl",
-        ];
-        // Keep built-in options
-        for key in &builtin_options {
-            if let Some(val) = vm.options.get(*key) {
-                new_options.insert(key.to_string(), val.clone());
-            }
-        }
-        // Keep base options (b_*)
-        for (k, v) in &vm.options {
-            if k.starts_with("b_") {
-                new_options.insert(k.clone(), v.clone());
-            }
-        }
-        // CFLAGS and c_args, and those of the other languages, hold for the whole build.
-        for language in ["c", "cpp", "objc", "objcpp", "rust"] {
-            for key in [format!("{language}_args"), format!("{language}_link_args")] {
-                if let Some(value) = vm.options.get(&key) {
-                    new_options.insert(key, value.clone());
-                }
-            }
-        }
-        // Keep prefixed options destined for deeper subprojects
-        let prefix_check = format!("{}:", name);
-        for (k, v) in &vm.options {
-            if k.starts_with(&prefix_check) {
-                new_options.insert(k.clone(), v.clone());
-            }
-        }
-        vm.options = new_options;
-    }
+    // What holds for the whole build comes from the main project, also for a
+    // subproject of a subproject. Options of other projects stay there.
+    let main_options = if old_is_subproject {
+        vm.build_data.project_options.get("").cloned().unwrap_or_default()
+    } else {
+        old_options.clone()
+    };
+    vm.options = main_options
+        .iter()
+        .filter(|(key, _)| !key.contains(':') && crate::options::is_meson_option(key))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
 
     // Load subproject options
     let defs = load_project_options(vm);
     if let Ok(defs) = &defs {
         for def in defs {
             if def.yield_to_parent {
-                // Check if parent has the same option with compatible type
-                if let Some(parent_val) = old_options.get(&def.name) {
+                // Check if the main project has the same option with compatible type
+                if let Some(parent_val) = main_options.get(&def.name) {
                     let types_compatible = match (&def.opt_type[..], parent_val) {
                         ("boolean", Object::Bool(_)) => true,
                         ("integer", Object::Int(_)) => true,
@@ -3888,126 +3928,23 @@ fn builtin_subproject(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
         }
     }
 
-    // Apply parent options for this subproject (e.g., "subproject_name:opt=val")
-    let prefix = format!("{}:", name);
-    let parent_opts: Vec<(String, Object)> = old_project
-        .as_ref()
-        .map(|p| {
-            p.default_options
-                .iter()
-                .filter_map(|opt_str| {
-                    if let Some(eq_pos) = opt_str.find('=') {
-                        let key = opt_str[..eq_pos].trim();
-                        if key.starts_with(&prefix) {
-                            let sub_key = key[prefix.len()..].to_string();
-                            let val = opt_str[eq_pos + 1..].trim();
-                            let val = crate::options::parse_named_option_value(&sub_key, val);
-                            Some((sub_key, val))
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    }
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-
-    for (key, val) in parent_opts {
-        vm.yielded_project_options.remove(&key);
-        vm.options.insert(key, val);
+    // The later of these wins: `name:option` in the `default_options:` of a project,
+    // those of this call, and `name:option` in a machine file or on a command line.
+    let prefix = format!("{name}:");
+    let given_here = default_options_argument(args);
+    if let Err(e) = keep_for_subprojects(vm, &given_here, &name) {
+        return Err(format!("Subproject '{name}' failed: {e}"));
     }
-
-    // Also extract prefixed options from the parent's vm.options
-    // (for options passed via subproject() kwargs to nested subprojects)
-    let prefixed_from_parent: Vec<(String, Object)> = old_options
-        .iter()
-        .filter_map(|(k, v)| {
-            if k.starts_with(&prefix) {
-                Some((k[prefix.len()..].to_string(), v.clone()))
-            } else {
-                None
-            }
-        })
+    let pending = vm.pending_subproject_options.iter().filter_map(|(key, value)| Some((key.strip_prefix(&prefix)?, value.as_str())));
+    let given_here = given_here.iter().filter_map(|option| option.split_once('=')).filter(|(name, _)| !name.contains(':'));
+    vm.caller_settings = pending
+        .chain(given_here)
+        .map(|(name, value)| (name.trim().to_string(), crate::options::parse_named_option_value(name.trim(), value.trim())))
+        .chain(vm.given_settings.iter().filter_map(|(key, value)| Some((key.strip_prefix(&prefix)?.to_string(), value.clone()))))
         .collect();
-    for (key, val) in prefixed_from_parent {
-        vm.yielded_project_options.remove(&key);
-        vm.options.insert(key, val);
-    }
-
-    // Apply default_options from subproject() call kwargs
-    let mut sub_default_options = VM::get_arg_string_array(args, "default_options");
-    // Also handle single string form (e.g., subproject('x', default_options: 'opt=val'))
-    if sub_default_options.is_empty() {
-        if let Some(Object::String(s)) = VM::get_arg_value(args, "default_options") {
-            sub_default_options.push(s.clone());
-        }
-    }
-    for opt_str in &sub_default_options {
-        if let Some(eq_pos) = opt_str.find('=') {
-            let key = opt_str[..eq_pos].trim().to_string();
-            let val = opt_str[eq_pos + 1..].trim();
-            let obj = crate::options::parse_named_option_value(&key, val);
-            vm.yielded_project_options.remove(&key);
-            vm.options.insert(key, obj);
-        }
-    }
-    // Also handle dict form for subproject() kwargs
-    if sub_default_options.is_empty() {
-        if let Some(Object::Dict(entries)) = VM::get_arg_value(args, "default_options") {
-            for (k, v) in entries {
-                let val_str = match v {
-                    Object::Bool(b) => b.to_string(),
-                    Object::Int(n) => n.to_string(),
-                    Object::String(s) => s.clone(),
-                    other => other.to_display_string(),
-                };
-                vm.yielded_project_options.remove(k);
-                vm.options
-                    .insert(k.clone(), crate::options::parse_named_option_value(k, &val_str));
-            }
-        }
-    }
-
-    // What the command line says about this subproject wins over all of these.
-    for (key, value) in &old_options {
-        if let Some(name) = key.strip_prefix(&prefix)
-            && vm.cmdline_option_keys.contains(key)
-        {
-            vm.options.insert(name.to_string(), value.clone());
-        }
-    }
-
-    // Build the set of option keys explicitly set by the caller (parent prefixed + subproject() kwargs).
-    // These should NOT be overridden by the subproject's own project() default_options.
-    {
-        let mut caller_keys = std::collections::HashSet::new();
-        // Keys from parent prefixed options (e.g., "sub:opt=val" in parent's default_options)
-        if let Some(ref proj) = old_project {
-            for opt_str in &proj.default_options {
-                if let Some(eq_pos) = opt_str.find('=') {
-                    let key = opt_str[..eq_pos].trim();
-                    if key.starts_with(&prefix) {
-                        caller_keys.insert(key[prefix.len()..].to_string());
-                    }
-                }
-            }
-        }
-        // Keys from parent's vm.options that were prefixed for this subproject
-        for k in old_options.keys() {
-            if k.starts_with(&prefix) {
-                caller_keys.insert(k[prefix.len()..].to_string());
-            }
-        }
-        // Keys from subproject() call kwargs default_options
-        for opt_str in &sub_default_options {
-            if let Some(eq_pos) = opt_str.find('=') {
-                let key = opt_str[..eq_pos].trim().to_string();
-                caller_keys.insert(key);
-            }
-        }
-        vm.caller_option_keys = caller_keys;
+    for (name, value) in &vm.caller_settings {
+        vm.yielded_project_options.remove(name);
+        vm.options.insert(name.clone(), value.clone());
     }
 
     // Re-register builtins in new scope
@@ -4026,7 +3963,7 @@ fn builtin_subproject(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
     vm.is_subproject = old_is_subproject;
     vm.subproject_name = old_subproject_name;
     vm.options = old_options;
-    vm.caller_option_keys = old_caller_option_keys;
+    vm.caller_settings = old_caller_settings;
     vm.yielded_project_options = old_yielded_project_options;
 
     // Re-register builtins for the parent scope
@@ -4429,6 +4366,12 @@ fn builtin_get_option(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
         return crate::options::cpp_debugstl_value(vm.options.get(&name)).map(Object::Bool);
     }
 
+    if name == "b_sanitize" {
+        let mut names = vm.options.get(&name).map(crate::options::sanitizers).unwrap_or_default();
+        names.sort();
+        return Ok(Object::String(if names.is_empty() { "none".to_string() } else { names.join(",") }));
+    }
+
     if let Some(val) = vm.options.get(&name) {
         // Apply auto_features override for feature options with Auto value
         if let Object::Feature(FeatureState::Auto) = val {
@@ -4741,6 +4684,7 @@ fn builtin_add_languages(vm: &mut VM, args: &[CallArg]) -> Result<Object, String
         }
     }
     normalize_cpp_debugstl(vm)?;
+    vm.build_data.project_options.insert(vm.subproject_name.clone(), vm.options.clone());
     Ok(Object::Bool(all_found))
 }
 
