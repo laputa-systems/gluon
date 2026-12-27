@@ -30,15 +30,6 @@ Next: 74
 - **Fix with:** reference-parity
 - **Effort:** S
 
-### GLU-19 · P3 · shared libraries have no symbol-extractor edge
-
-- **Area:** meson
-- **Where:** `crates/meson/src/backend.rs`, `tests/differential/fixtures/meson/shared-args/skip-edge-count`
-- **Problem:** Meson 1.12.1 adds a `SHSYM` edge per shared library so relinks skip dependents whose exported symbols did not change; gluon emits none, so the `gnu-symbol-visibility`, `shared-args` and `target-paths` fixtures skip the edge-count comparison.
-- **Recommendation:** Emit the symbol-extractor edge and make dependents' links depend on the `.symbols` output, then delete the `skip-edge-count` markers.
-- **Fix with:** reference-parity
-- **Effort:** M
-
 ### GLU-22 · P3 · install does not rewrite dependent load paths
 
 - **Area:** meson
