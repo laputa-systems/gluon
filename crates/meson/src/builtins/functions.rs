@@ -1325,6 +1325,13 @@ fn builtin_dependency(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
 
     // Build cache key from name + method to avoid cross-method cache hits
     let method = VM::get_arg_str(args, "method", usize::MAX).unwrap_or("auto");
+    const METHODS: [&str; 14] = [
+        "auto", "builtin", "cmake", "config-tool", "cups-config", "dub", "extraframework", "libwmf-config",
+        "pcap-config", "pkg-config", "qmake", "sdlconfig", "sysconfig", "system",
+    ];
+    if !METHODS.contains(&method) {
+        return Err(format!("dependency keyword argument \"method\" must be one of {}, not {method}", METHODS.join(", ")));
+    }
     let identity = dependency_identity(args);
     let cache_key = if method != "auto" {
         format!("{}:{}{}", name, method, identity)

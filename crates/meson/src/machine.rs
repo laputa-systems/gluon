@@ -72,16 +72,21 @@ impl Machines {
         needed.then(|| self.host().program("exe_wrapper").unwrap_or_default())
     }
 
-    /// The command for a tool that works on host files: from the machine file,
-    /// the environment, or the search path.
-    pub fn tool(&self, name: &str, variable: &str) -> Option<Vec<String>> {
+    /// The command for a tool that works on host files, or on files of the build
+    /// machine if `native`: from the machine file, the environment, or the
+    /// search path.
+    pub fn tool(&self, native: bool, name: &str, variable: &str) -> Option<Vec<String>> {
         let from_environment = || {
-            let value = std::env::var(variable).ok()?;
+            let value = match self.cross {
+                Some(_) if native => std::env::var(format!("{variable}_FOR_BUILD")),
+                _ => std::env::var(variable),
+            }
+            .ok()?;
             let words = if Path::new(&value).exists() { vec![value] } else { crate::cli::split_command(&value) };
             (!words.is_empty()).then_some(words)
         };
-        let default = || (!self.host_is_foreign()).then(|| vec![name.to_string()]);
-        self.host().program(name).or_else(from_environment).or_else(default)
+        let default = || (native || !self.host_is_foreign()).then(|| vec![name.to_string()]);
+        self.of(native).program(name).or_else(from_environment).or_else(default)
     }
 }
 

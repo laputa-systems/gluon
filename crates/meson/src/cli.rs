@@ -798,6 +798,8 @@ impl Cli {
                 }
             }
         }
+        interp.vm.build_data.system_library_dirs = crate::compilers::system_library_dirs(&interp.vm.build_data);
+
         let install_plan = match crate::install::generate(
             &interp.vm.build_data,
             &interp.vm.options,
@@ -1745,7 +1747,7 @@ fn toolchain(vm: &crate::vm::VM) -> crate::backend::Toolchain {
     if let Some(crate::objects::Object::Compiler(c)) = vm.globals.get("compiler_cpp") {
         toolchain.cpp = c.cmd.clone();
     }
-    if let Some(archiver) = vm.machines.tool("ar", "AR") {
+    if let Some(archiver) = vm.machines.tool(false, "ar", "AR") {
         toolchain.archiver = archiver;
     }
     toolchain.archiver_args = archiver_args(&toolchain.archiver);

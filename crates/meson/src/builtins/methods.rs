@@ -1177,19 +1177,17 @@ fn dep_get_variable(vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Objec
             // For external deps, try type-specific kwargs, falling back to stored variables
             // Try pkgconfig kwarg
             if let Some(var) = VM::get_arg_str(args, "pkgconfig", usize::MAX) {
-                if let Some(val) = d.variables.get(var) {
+                let define = VM::get_arg_string_array(args, "pkgconfig_define");
+                if define.len() % 2 != 0 {
+                    return Err("pkgconfig_define takes pairs of a name and a value".to_string());
+                }
+                if let Some(val) = d.variables.get(var).filter(|_| define.is_empty()) {
                     return Ok(Object::String(val.clone()));
                 }
-                // Try running pkg-config
-                if let Some(output) = crate::dependencies::pkgconfig_command(vm)
-                    .and_then(|command| crate::dependencies::run_pkgconfig(&command, &["--variable", var, &d.name]))
+                if d.kind == "pkgconfig"
+                    && let Some(value) = crate::dependencies::PkgConfig::find(vm, false).and_then(|tool| tool.variable(&d.name, var, &define))
                 {
-                    if output.status.success() {
-                        let val = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                        if !val.is_empty() {
-                            return Ok(Object::String(val));
-                        }
-                    }
+                    return Ok(Object::String(value));
                 }
             }
             // Try configtool kwarg
@@ -1245,17 +1243,18 @@ pub(crate) fn dep_get_pkgconfig_variable(
         let var_name = positional.first().map(|v| v.to_string_value());
 
         if let Some(var) = var_name {
-            // First check stored variables
-            if let Some(val) = d.variables.get(&var) {
+            let define = VM::get_arg_string_array(args, "define_variable");
+            if let Some(val) = d.variables.get(&var).filter(|_| define.is_empty()) {
                 return Ok(Object::String(val.clone()));
             }
-            // Try running pkg-config
-            if let Some(output) = crate::dependencies::pkgconfig_command(vm)
-                .and_then(|command| crate::dependencies::run_pkgconfig(&command, &["--variable", &var, &d.name]))
+            if d.kind == "pkgconfig"
+                && let Some(tool) = crate::dependencies::PkgConfig::find(vm, false)
             {
-                if output.status.success() {
-                    let val = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                    return Ok(Object::String(val));
+                match tool.variable(&d.name, &var, &define) {
+                    Some(value) => return Ok(Object::String(value)),
+                    // A variable that isn't there is empty here.
+                    None if VM::get_arg_value(args, "default").is_none() => return Ok(Object::String(String::new())),
+                    None => {}
                 }
             }
         }
