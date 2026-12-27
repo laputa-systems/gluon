@@ -170,6 +170,10 @@ pub fn register(vm: &mut VM) {
         ("build_tgt".to_string(), "path".to_string()),
         target_full_path,
     );
+    vm.method_registry.insert(
+        ("build_tgt".to_string(), "outdir".to_string()),
+        target_outdir,
+    );
     vm.method_registry
         .insert(("build_tgt".to_string(), "name".to_string()), target_name);
     vm.method_registry
@@ -462,10 +466,6 @@ pub fn register(vm: &mut VM) {
     vm.method_registry.insert(
         ("both_libs".to_string(), "get_static_lib".to_string()),
         both_libs_static,
-    );
-    vm.method_registry.insert(
-        ("both_libs".to_string(), "name".to_string()),
-        both_libs_name,
     );
 
     // File methods
@@ -1395,18 +1395,39 @@ fn dep_as_system(_vm: &mut VM, obj: &Object, _args: &[CallArg]) -> Result<Object
 }
 
 fn dep_as_link_whole(_vm: &mut VM, obj: &Object, _args: &[CallArg]) -> Result<Object, String> {
-    Ok(obj.clone())
+    let Object::Dependency(dependency) = obj else {
+        return Err("Not a dependency".to_string());
+    };
+    if !dependency.is_internal {
+        return Err("as_link_whole method is only supported on declare_dependency() objects".to_string());
+    }
+    let mut whole = dependency.clone();
+    let mut libraries = Vec::new();
+    for library in std::mem::take(&mut whole.link_with) {
+        crate::builtins::functions::flatten_objects(&library, &mut libraries);
+    }
+    if libraries.iter().any(|library| matches!(library, Object::BuildTarget(t) if t.target_type == "shared_library")) {
+        return Err("Cannot convert a dependency to link_whole when it contains a SharedLibrary".to_string());
+    }
+    whole.link_whole.extend(libraries);
+    Ok(Object::Dependency(whole))
 }
 
 // ---- Build target methods ----
 
 fn target_full_path(vm: &mut VM, obj: &Object, _args: &[CallArg]) -> Result<Object, String> {
     if let Object::BuildTarget(t) = obj {
-        Ok(Object::String(format!(
-            "{}/{}",
-            vm.build_root,
-            t.outputs.first().unwrap_or(&t.name)
-        )))
+        let output = t.outputs.first().unwrap_or(&t.name);
+        Ok(Object::String(target_output_path(&vm.build_root, &t.subdir, output)))
+    } else {
+        Err("Not a build target".to_string())
+    }
+}
+
+/// The target's directory, relative to the build directory.
+fn target_outdir(_vm: &mut VM, obj: &Object, _args: &[CallArg]) -> Result<Object, String> {
+    if let Object::BuildTarget(t) = obj {
+        Ok(Object::String(t.subdir.clone()))
     } else {
         Err("Not a build target".to_string())
     }
@@ -1510,7 +1531,7 @@ fn target_private_dir_include(
 fn custom_target_full_path(vm: &mut VM, obj: &Object, _args: &[CallArg]) -> Result<Object, String> {
     if let Object::CustomTarget(t) = obj {
         let output = t.outputs.first().cloned().unwrap_or_default();
-        Ok(Object::String(format!("{}/{}", vm.build_root, output)))
+        Ok(Object::String(target_output_path(&vm.build_root, &t.subdir, &output)))
     } else {
         Err("Not a custom target".to_string())
     }
@@ -1537,18 +1558,10 @@ fn custom_target_found(_vm: &mut VM, _obj: &Object, _args: &[CallArg]) -> Result
 // ---- Custom target index methods ----
 
 fn custom_idx_full_path(vm: &mut VM, obj: &Object, _args: &[CallArg]) -> Result<Object, String> {
-    if let Object::CustomTargetIndex(ct_ref, idx) = obj {
-        if *idx < ct_ref.outputs.len() {
-            Ok(Object::String(format!(
-                "{}/{}",
-                vm.build_root, ct_ref.outputs[*idx]
-            )))
-        } else {
-            Ok(Object::String(format!(
-                "{}/{}_output_{}",
-                vm.build_root, ct_ref.name, idx
-            )))
-        }
+    if let Object::CustomTargetIndex(t, index) = obj {
+        let output = t.outputs.get(*index)
+            .ok_or_else(|| format!("Custom target {} has no output {index}", t.name))?;
+        Ok(Object::String(target_output_path(&vm.build_root, &t.subdir, output)))
     } else {
         Err("full_path() called on non-custom-target-index".to_string())
     }
@@ -2651,18 +2664,6 @@ fn both_libs_shared(_vm: &mut VM, obj: &Object, _args: &[CallArg]) -> Result<Obj
 fn both_libs_static(_vm: &mut VM, obj: &Object, _args: &[CallArg]) -> Result<Object, String> {
     if let Object::BothLibraries(_, static_lib) = obj {
         Ok(*static_lib.clone())
-    } else {
-        Err("Not both_libraries".to_string())
-    }
-}
-
-fn both_libs_name(_vm: &mut VM, obj: &Object, _args: &[CallArg]) -> Result<Object, String> {
-    if let Object::BothLibraries(shared, _) = obj {
-        if let Object::BuildTarget(t) = shared.as_ref() {
-            Ok(Object::String(t.name.clone()))
-        } else {
-            Ok(Object::String(String::new()))
-        }
     } else {
         Err("Not both_libraries".to_string())
     }
