@@ -706,72 +706,30 @@ impl NinjaBackend {
         };
         let inputs: Vec<String> = ct.input.iter().map(source_path).collect();
 
-        let mut command_parts = Vec::new();
+        let private_dir = outputs.first().map(|output| format!("{output}.p"));
+        let mut command = Vec::new();
         for part in &ct.command {
-            match part.as_str() {
-                "@INPUT@" => {
-                    command_parts.extend(inputs.iter().cloned());
-                    continue;
-                }
-                "@OUTPUT@" => {
-                    command_parts.extend(outputs.iter().cloned());
-                    continue;
-                }
-                _ => {}
-            }
-            let substituted = part
-                .replace("@INPUT@", &inputs.join(" "))
-                .replace("@OUTPUT@", &outputs.join(" "))
+            let mut part = part
                 .replace("@SOURCE_ROOT@", &self.build_to_source)
                 .replace("@BUILD_ROOT@", ".")
-                .replace(
-                    "@CURRENT_SOURCE_DIR@",
-                    &format!("{}/{}", self.build_to_source, ct.subdir),
-                )
-                .replace(
-                    "@DEPFILE@",
-                    &format!(
-                        "{}{}",
-                        target_dir,
-                        ct.depfile.clone().unwrap_or_else(|| format!("{}.d", ct.name))
-                    ),
-                )
-                .replace(
-                    "@PLAINNAME@",
-                    &ct.input
-                        .first()
-                        .map(|i| {
-                            Path::new(i)
-                                .file_name()
-                                .unwrap_or_default()
-                                .to_string_lossy()
-                                .to_string()
-                        })
-                        .unwrap_or_default(),
-                )
-                .replace(
-                    "@BASENAME@",
-                    &ct.input
-                        .first()
-                        .map(|i| {
-                            Path::new(i)
-                                .file_stem()
-                                .unwrap_or_default()
-                                .to_string_lossy()
-                                .to_string()
-                        })
-                        .unwrap_or_default(),
-                );
-
-            let mut s = substituted;
-            for (i, input) in inputs.iter().enumerate() {
-                s = s.replace(&format!("@INPUT{}@", i), input);
+                .replace("@CURRENT_SOURCE_DIR@", &format!("{}/{}", self.build_to_source, ct.subdir));
+            if part.contains("@DEPFILE@") {
+                let depfile = ct.depfile.as_ref().ok_or_else(|| {
+                    format!("Custom target '{}' has @DEPFILE@ but no depfile keyword argument.", ct.name)
+                })?;
+                part = part.replace("@DEPFILE@", &format!("{target_dir}{depfile}"));
             }
-            for (i, output) in outputs.iter().enumerate() {
-                s = s.replace(&format!("@OUTPUT{}@", i), output);
+            if let Some(private_dir) = private_dir.as_ref().filter(|_| part.contains("@PRIVATE_DIR@")) {
+                let path = Path::new(&self.build_root).join(private_dir);
+                std::fs::create_dir_all(&path).map_err(|error| format!("Cannot make {}: {error}", path.display()))?;
+                part = part.replace("@PRIVATE_DIR@", private_dir);
             }
-            command_parts.push(s);
+            command.push(part);
         }
+        // The output of a run target is only its name.
+        let name = [ct.name.clone()];
+        let files = if ct.output.is_empty() { &name } else { outputs };
+        let command_parts = crate::templates::substitute(&command, &inputs, files)?;
 
         let rule = if ct.depfile.is_some() {
             "CUSTOM_COMMAND_DEP"

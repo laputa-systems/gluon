@@ -45,6 +45,20 @@ pub fn call_args(names: Vec<Option<String>>, values: Vec<Object>) -> Result<Vec<
     Ok(args)
 }
 
+/// What stands for both_libraries() where one library is meant: the shared one.
+fn one_library(value: Object) -> Object {
+    match value {
+        Object::BothLibraries(shared, _) => *shared,
+        Object::Array(items) => Object::Array(items.into_iter().map(one_library).collect()),
+        Object::Dict(entries) => Object::Dict(entries.into_iter().map(|(key, value)| (key, one_library(value))).collect()),
+        other => other,
+    }
+}
+
+fn one_library_each(args: Vec<CallArg>) -> Vec<CallArg> {
+    args.into_iter().map(|arg| CallArg { value: one_library(arg.value), ..arg }).collect()
+}
+
 /// Iterator state for foreach loops
 #[derive(Debug, Clone)]
 pub enum IterState {
@@ -1067,8 +1081,8 @@ impl VM {
                 let names: Vec<Option<String>> = self.arg_names.drain(names_start..).collect();
                 let values_start = self.stack.len() - nargs;
                 let values: Vec<Object> = self.stack.drain(values_start..).collect();
-                let args = call_args(names, values)?;
-                let obj = self.stack.pop().ok_or("Stack underflow on method call")?;
+                let args = one_library_each(call_args(names, values)?);
+                let mut obj = self.stack.pop().ok_or("Stack underflow on method call")?;
                 if matches!(obj, Object::Disabler) {
                     if method == "found" {
                         self.stack.push(Object::Bool(false));
@@ -1077,12 +1091,12 @@ impl VM {
                     }
                     return Ok(StepResult::Next);
                 }
-                // Both libraries together answer as their shared one, but for the two methods that
-                // choose one.
-                let obj = match obj {
-                    Object::BothLibraries(shared, _) if method != "get_shared_lib" && method != "get_static_lib" => *shared,
-                    other => other,
-                };
+                // Only a few methods are about both libraries. The others are those of a library.
+                if matches!(obj, Object::BothLibraries(..))
+                    && !self.method_registry.contains_key(&(obj.type_name().to_string(), method.clone()))
+                {
+                    obj = one_library(obj);
+                }
                 let type_name = obj.type_name();
                 // For modules, try the qualified method name first (e.g., "python.find_python")
                 let key = if let Object::Module(ref module_name) = obj {
@@ -1093,6 +1107,7 @@ impl VM {
                 };
                 if let Some(f) = self.method_registry.get(&key) {
                     let f = *f;
+                    crate::keywords::check_method(&key.0, &key.1, &args)?;
                     let result = f(self, &obj, &args)?;
                     self.stack.push(result);
                 } else {
@@ -1109,7 +1124,10 @@ impl VM {
                             let result = f(self, &obj, &args)?;
                             self.stack.push(result);
                         } else {
-                            return Err(format!("No method '{}' on type '{}'", method, type_name));
+                            return Err(match &obj {
+                                Object::Module(module) => format!("Gluon does not support {module}.{method}() yet"),
+                                _ => format!("No method '{method}' on type '{type_name}'"),
+                            });
                         }
                     }
                 }

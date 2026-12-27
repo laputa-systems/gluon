@@ -1,5 +1,5 @@
-/// Python module: find_installation, extension_module.
-use crate::builtins::functions::resolved_file_path;
+/// Python module: find_installation, and extension_module of the old python3 module.
+use crate::builtins::functions::builtin_shared_module;
 use crate::objects::*;
 use crate::vm::*;
 
@@ -25,14 +25,9 @@ pub fn register(vm: &mut VM) {
         ("module".to_string(), "python3.find_python".to_string()),
         python_find_installation,
     );
-    // extension_module for both module names
-    vm.method_registry.insert(
-        ("module".to_string(), "python.extension_module".to_string()),
-        python_extension_module,
-    );
     vm.method_registry.insert(
         ("module".to_string(), "python3.extension_module".to_string()),
-        python_extension_module,
+        python3_extension_module,
     );
 }
 
@@ -44,6 +39,7 @@ fn python_find_installation(
     let name = VM::get_arg_str(args, "name", 0).unwrap_or("python3");
     let required = VM::get_arg_bool(args, "required", true);
     let modules = VM::get_arg_string_array(args, "modules");
+    let disabler = VM::get_arg_bool(args, "disabler", false);
 
     // Try to find python
     let candidates = if name.is_empty() || name == "python3" {
@@ -87,12 +83,7 @@ fn python_find_installation(
                                 missing.join(", ")
                             ));
                         }
-                        return Ok(Object::ExternalProgram(ExternalProgramData {
-                            name: candidate.to_string(),
-                            path: String::new(),
-                            found: false,
-                            version: None,
-                        }));
+                        return Ok(not_found(candidate, disabler));
                     }
                 }
 
@@ -113,118 +104,22 @@ fn python_find_installation(
     if required {
         Err(format!("Python installation '{}' not found", name))
     } else {
-        Ok(Object::ExternalProgram(ExternalProgramData {
-            name: name.to_string(),
-            path: String::new(),
-            found: false,
-            version: None,
-        }))
+        Ok(not_found(name, disabler))
     }
 }
 
-fn python_extension_module(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, String> {
-    let positional = VM::get_positional_args(args);
+fn not_found(name: &str, disabler: bool) -> Object {
+    if disabler {
+        return Object::Disabler;
+    }
+    Object::ExternalProgram(ExternalProgramData { name: name.to_string(), path: String::new(), found: false, version: None })
+}
 
-    let name = match positional.first() {
-        Some(Object::String(s)) => s.clone(),
-        _ => {
-            return Err(
-                "python.extension_module: first argument must be a module name".to_string(),
-            );
-        }
-    };
-
-    // Collect sources from remaining positional args
-    let sources: Vec<String> = positional
-        .iter()
-        .skip(1)
-        .filter_map(|o| match o {
-            Object::String(s) => Some(s.clone()),
-            Object::File(f) => Some(resolved_file_path(vm, f)),
-            _ => None,
-        })
-        .collect();
-
-    let dependencies: Vec<Object> = match VM::get_arg_value(args, "dependencies") {
-        Some(Object::Array(arr)) => arr.clone(),
-        Some(dep) => vec![dep.clone()],
-        None => Vec::new(),
-    };
-
-    let install = VM::get_arg_bool(args, "install", false);
-    let install_dir = VM::get_arg_str(args, "install_dir", 99).map(|s| s.to_string());
-    let subdir = VM::get_arg_str(args, "subdir", 99)
-        .unwrap_or("")
-        .to_string();
-
-    let id = format!("python_ext_{}", name);
-    let output_name = format!("{}.so", name);
-
-    let target = BuildTarget {
-        name: name.clone(),
-        id: id.clone(),
-        target_type: TargetType::SharedModule,
-        sources,
-        objects: Vec::new(),
-        dependencies,
-        include_dirs: Vec::new(),
-        include_dir_system: None,
-        pkgconfig_include_dirs: None,
-        link_with: Vec::new(),
-        link_whole: Vec::new(),
-        link_args: Vec::new(),
-        link_depends: Vec::new(),
-        c_args: Vec::new(),
-        cpp_args: Vec::new(),
-        objc_args: Vec::new(),
-        objcpp_args: Vec::new(),
-        rust_args: Vec::new(),
-        install,
-        install_dir,
-        install_mode: None,
-        install_tag: None,
-        install_rpath: String::new(),
-        build_rpath: String::new(),
-        pic: Some(true),
-        pie: None,
-        override_options: Vec::new(),
-        gnu_symbol_visibility: "hidden".to_string(),
-        native: false,
-        extra_files: Vec::new(),
-        implicit_include_directories: true,
-        win_subsystem: "console".to_string(),
-        name_prefix: Some(String::new()),
-        name_suffix: Some("so".to_string()),
-        rust_crate_type: None,
-        build_by_default: true,
-        subdir: if subdir.is_empty() {
-            vm.current_subdir.clone()
-        } else {
-            subdir
-        },
-        output_name,
-        project_name: vm
-            .project
-            .as_ref()
-            .map(|p| p.name.clone())
-            .unwrap_or_default(),
-        ltversion: None,
-        soversion: None,
-        darwin_versions: None,
-        shared_library_only: false,
-        extra: Default::default(),
-        subproject: vm.subproject_name.clone(),
-    };
-
-    let target_ref = BuildTargetRef {
-        name: name.clone(),
-        id,
-        target_type: "shared_module".to_string(),
-        subdir: vm.current_subdir.clone(),
-        outputs: vec![target.output_name.clone()],
-    };
-
-    vm.build_data.targets.push(target);
-
-    Ok(Object::BuildTarget(target_ref))
+/// A shared module with the file name that Python looks for.
+fn python3_extension_module(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, String> {
+    let mut call = args.to_vec();
+    for (name, value) in [("name_prefix", ""), ("name_suffix", "so")] {
+        call.push(CallArg { name: Some(name.to_string()), value: Object::String(value.to_string()) });
+    }
+    builtin_shared_module(vm, &call)
 }

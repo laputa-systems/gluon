@@ -1,5 +1,5 @@
 /// CMake integration module: write_basic_package_version_file,
-/// configure_package_config_file, subproject.
+/// configure_package_config_file.
 use crate::builtins::functions::resolved_file_path;
 use crate::configure::{self, Format, Template, Values};
 use crate::modules::fs::relative_path;
@@ -22,10 +22,6 @@ pub fn register(vm: &mut VM) {
             "cmake.configure_package_config_file".to_string(),
         ),
         cmake_configure_package_config_file,
-    );
-    vm.method_registry.insert(
-        ("module".to_string(), "cmake.subproject".to_string()),
-        cmake_subproject,
     );
 }
 
@@ -218,53 +214,6 @@ fn cmake_configure_package_config_file(
     });
 
     Ok(Object::None)
-}
-
-fn cmake_subproject(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, String> {
-    let positional = VM::get_positional_args(args);
-    let name = match positional.first() {
-        Some(Object::String(s)) => s.clone(),
-        _ => return Err("cmake.subproject: first arg must be subproject name".to_string()),
-    };
-
-    let required = VM::get_arg_bool(args, "required", true);
-    let _options = VM::get_arg_value(args, "options").cloned();
-    let _cmake_options = VM::get_arg_string_array(args, "cmake_options");
-
-    // Check if subproject directory exists
-    let subproject_dir = vm
-        .project
-        .as_ref()
-        .map(|p| p.subproject_dir.clone())
-        .unwrap_or_else(|| "subprojects".to_string());
-
-    let subproject_path = std::path::Path::new(&vm.project_source_dir())
-        .join(&subproject_dir)
-        .join(&name);
-
-    let cmake_lists = subproject_path.join("CMakeLists.txt");
-
-    if cmake_lists.exists() {
-        Ok(Object::Subproject(SubprojectData {
-            name: name.clone(),
-            version: String::new(),
-            found: true,
-            variables: std::collections::HashMap::new(),
-        }))
-    } else if required {
-        Err(format!(
-            "cmake.subproject: CMake project '{}' not found at '{}'",
-            name,
-            subproject_path.display()
-        ))
-    } else {
-        Ok(Object::Subproject(SubprojectData {
-            name,
-            version: String::new(),
-            found: false,
-            variables: std::collections::HashMap::new(),
-        }))
-    }
 }
 
 fn pointer_size(vm: &VM) -> Result<i64, String> {

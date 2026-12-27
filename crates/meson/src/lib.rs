@@ -31,6 +31,7 @@ pub mod options;
 pub mod parser;
 mod symbol_extractor;
 mod target_options;
+mod templates;
 pub mod vm;
 pub mod wrap;
 

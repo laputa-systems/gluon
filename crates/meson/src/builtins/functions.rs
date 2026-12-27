@@ -1358,7 +1358,7 @@ fn builtin_executable(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
     build_target_common(vm, args, TargetType::Executable, false)
 }
 
-fn builtin_static_library(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
+pub(crate) fn builtin_static_library(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
     build_target_common(vm, args, TargetType::StaticLibrary, false)
 }
 
@@ -1395,7 +1395,7 @@ fn builtin_both_libraries(vm: &mut VM, args: &[CallArg]) -> Result<Object, Strin
     ))
 }
 
-fn builtin_shared_module(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
+pub(crate) fn builtin_shared_module(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
     build_target_common(vm, args, TargetType::SharedModule, false)
 }
 
@@ -2467,7 +2467,7 @@ fn program_not_found(name: &str, required: bool, args: &[CallArg]) -> Result<Obj
     }))
 }
 
-fn builtin_custom_target(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
+pub(crate) fn builtin_custom_target(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
     // Disabler propagation: if any argument is a Disabler, return Disabler
     for arg in args {
         if matches!(arg.value, Object::Disabler) {
@@ -2914,138 +2914,11 @@ fn builtin_configure_file(vm: &mut VM, args: &[CallArg]) -> Result<Object, Strin
     }))
 }
 
-fn template_token_name(template: &str, start: usize) -> Option<(usize, &str)> {
-    let tail = &template[start + 1..];
-    let end = tail.find('@')?;
-    let name = &tail[..end];
-    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric()) {
-        return None;
-    }
-    Some((end + 2, name))
-}
-
-fn template_tokens(template: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
-    let mut offset = 0;
-    while let Some(found) = template[offset..].find('@') {
-        let start = offset + found;
-        if let Some((len, name)) = template_token_name(template, start) {
-            tokens.push(format!("@{name}@"));
-            offset = start + len;
-        } else {
-            offset = start + 1;
-        }
-    }
-    tokens
-}
-
-fn numbered_template_index(token: &str, prefix: &str) -> Option<Option<usize>> {
-    let name = token.strip_prefix('@')?.strip_suffix('@')?;
-    let rest = name.strip_prefix(prefix)?;
-    if rest.is_empty() {
-        return Some(None);
-    }
-    if rest.bytes().all(|b| b.is_ascii_digit()) {
-        return rest.parse::<usize>().ok().map(Some);
-    }
-    None
-}
-
 fn substitute_filename_templates(template: &str, inputs: &[String]) -> Result<String, String> {
     if inputs.is_empty() {
         return Ok(template.to_string());
     }
-    let tokens = template_tokens(template);
-    if inputs.len() > 1 {
-        for wanted in ["@PLAINNAME@", "@BASENAME@"] {
-            if tokens.iter().any(|token| token == wanted) {
-                return Err(format!(
-                    "Command cannot have '{wanted}' when there is more than one input file"
-                ));
-            }
-        }
-    }
-    for token in &tokens {
-        if let Some(Some(index)) = numbered_template_index(token, "INPUT") {
-            if index >= inputs.len() {
-                return Err(format!(
-                    "Command cannot have '{token}' since there are only {} inputs",
-                    inputs.len()
-                ));
-            }
-        }
-    }
-    let output_token = tokens
-        .iter()
-        .find(|token| {
-            numbered_template_index(token, "OUTPUT").is_some()
-        })
-        .or_else(|| tokens.iter().find(|token| token.as_str() == "@OUTDIR@"));
-    if let Some(token) = output_token {
-        return Err(format!(
-            "Command cannot have '{token}' since there are no outputs"
-        ));
-    }
-    if inputs.len() > 1 && tokens.iter().any(|token| token == "@INPUT@") {
-        return Err(
-            "Command has '@INPUT@' as part of a string and more than one input file".to_string(),
-        );
-    }
-
-    let mut result = String::with_capacity(template.len());
-    let mut offset = 0;
-    while offset < template.len() {
-        let Some(found) = template[offset..].find('@') else {
-            result.push_str(&template[offset..]);
-            break;
-        };
-        let start = offset + found;
-        result.push_str(&template[offset..start]);
-        let Some((len, name)) = template_token_name(template, start) else {
-            result.push('@');
-            offset = start + 1;
-            continue;
-        };
-        let token = format!("@{name}@");
-        let value = if name == "INPUT" {
-            Some(inputs[0].clone())
-        } else if let Some(Some(index)) = numbered_template_index(&token, "INPUT") {
-            inputs.get(index).cloned()
-        } else if name == "PLAINNAME" {
-            Some(file_name_of(&inputs[0]))
-        } else if name == "BASENAME" {
-            Some(file_stem_of(&inputs[0]))
-        } else if let Some(Some(index)) = numbered_template_index(&token, "PLAINNAME") {
-            inputs.get(index).map(|input| file_name_of(input))
-        } else if let Some(Some(index)) = numbered_template_index(&token, "BASENAME") {
-            inputs.get(index).map(|input| file_stem_of(input))
-        } else {
-            None
-        };
-        match value {
-            Some(value) => result.push_str(&value),
-            None => result.push_str(&template[start..start + len]),
-        }
-        offset = start + len;
-    }
-    Ok(result)
-}
-
-fn file_name_of(path: &str) -> String {
-    Path::new(path)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(path)
-        .to_string()
-}
-
-fn file_stem_of(path: &str) -> String {
-    let name = file_name_of(path);
-    Path::new(&name)
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .unwrap_or(&name)
-        .to_string()
+    crate::templates::fill(template, inputs, &[])
 }
 
 fn builtin_vcs_tag(vm: &mut VM, args: &[CallArg]) -> Result<Object, String> {
