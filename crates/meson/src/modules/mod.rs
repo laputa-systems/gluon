@@ -1,9 +1,10 @@
 pub mod cmake;
 pub mod cuda;
 pub mod dlang;
+pub mod external_project;
 /// Meson modules: fs, pkgconfig, python, gnome, cmake, rust,
 /// i18n, qt, sourceset, keyval, wayland, cuda, hotdoc, java, dlang,
-/// icestorm.
+/// external_project, icestorm.
 pub mod fs;
 pub mod gnome;
 pub mod hotdoc;
@@ -39,6 +40,7 @@ pub fn register_methods(vm: &mut VM) {
     hotdoc::register(vm);
     java::register(vm);
     dlang::register(vm);
+    external_project::register(vm);
     icestorm::register(vm);
     modtest::register(vm);
     simd::register(vm);

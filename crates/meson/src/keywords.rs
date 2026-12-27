@@ -35,8 +35,23 @@ pub(crate) fn check<'a>(function: &str, given: impl Iterator<Item = &'a str>) ->
     refuse(function, given.filter(|name| !takes(function, name)))
 }
 
-/// The same for the method of an object, or of a module as `module.method`.
+/// Modules that no package of the fleet uses. What they are given is not checked.
+const UNCHECKED_MODULES: &[&str] = &[
+    "cmake", "cuda", "dlang", "external_project", "hotdoc", "icestorm", "java", "keyval", "qt4", "qt5", "qt6", "simd",
+    "sourceset",
+];
+
+/// Whether the method belongs to one of these, or to an object that one of them makes.
+fn is_unchecked(object: &str, method: &str) -> bool {
+    let module = method.split('.').next().unwrap_or(method);
+    matches!(object, "source_set" | "source_set_result") || object == "module" && UNCHECKED_MODULES.contains(&module)
+}
+
+/// Refuse a keyword that the method of an object doesn't take. Those of a module are named `module.method`.
 pub(crate) fn check_method(object: &str, method: &str, args: &[CallArg]) -> Result<(), String> {
+    if is_unchecked(object, method) {
+        return Ok(());
+    }
     let given = || args.iter().filter_map(|arg| arg.name.as_deref());
     refuse(method, given().filter(|name| !takes_in_method(object, method, name)))?;
     let has_effect = |arg: &&CallArg| match &arg.value {
@@ -55,9 +70,6 @@ pub(crate) fn check_method(object: &str, method: &str, args: &[CallArg]) -> Resu
 fn unsupported_in_method(object: &str, method: &str) -> &'static [&'static str] {
     match (object, method) {
         ("module", "fs.copyfile") => &["build_subdir"],
-        ("module", "hotdoc.generate_doc") => {
-            &["depends", "extra_extension_paths", "gi_c_source_roots", "html_extra_theme", "subprojects"]
-        }
         ("module", "pkgconfig.generate") => &["d_module_versions"],
         ("module", "rust.bindgen") => &["bindgen_version", "language", "output_inline_wrapper"],
         ("module", "rust.proc_macro") => &[
@@ -65,13 +77,6 @@ fn unsupported_in_method(object: &str, method: &str) -> &'static [&'static str] 
             "sources",
         ],
         ("module", "rust.test") => &["dependencies", "link_whole", "link_with", "rust_args"],
-        ("module", _) if method.starts_with("qt") => match method.rsplit('.').next() {
-            Some("compile_moc") => &["output_json"],
-            Some("compile_translations") => &["qresource"],
-            Some("has_tools") => &["tools", "version"],
-            Some("preprocess") => &["moc_output_json", "preserve_paths", "sources"],
-            _ => &[],
-        },
         _ => &[],
     }
 }
@@ -184,9 +189,6 @@ fn takes_in_method(object: &str, method: &str, name: &str) -> bool {
         ("generator", "process") => &["depends", "env", "extra_args", "preserve_path_from"],
         ("int", "to_string") => &["fill", "format"],
         ("list", "slice") => &["step"],
-        ("source_set", "add") => &["if_false", "if_true", "when"],
-        ("source_set", "add_all") => &["if_true", "when"],
-        ("source_set", "apply") => &["strict"],
 
         ("compiler", "alignment") => &["args", "dependencies", "prefix"],
         ("compiler", "compiles" | "links" | "run") => return probe(&["name", "required", "werror"]),
@@ -217,13 +219,6 @@ fn takes_in_method(object: &str, method: &str, name: &str) -> bool {
         ) => &["native"],
         ("meson", "override_dependency") => &["native", "static"],
 
-        ("module", "cmake.configure_package_config_file") => &["configuration", "input", "install_dir", "name"],
-        ("module", "cmake.write_basic_package_version_file") => {
-            &["arch_independent", "compatibility", "install_dir", "name", "version"]
-        }
-        ("module", "cuda.nvcc_arch_flags" | "cuda.nvcc_arch_readable") => &["detected"],
-        // Each keyword goes into the file.
-        ("module", "dlang.generate_dub_file") => return true,
         ("module", "fs.copyfile") => &["build_subdir", "install", "install_dir", "install_mode", "install_tag"],
         ("module", "fs.read") => &["encoding"],
         ("module", "gnome.compile_resources") => &[
@@ -252,8 +247,6 @@ fn takes_in_method(object: &str, method: &str, name: &str) -> bool {
             "gio_querymodules", "glib_compile_schemas", "gtk_update_icon_cache", "update_desktop_database",
             "update_mime_database",
         ],
-        // The others become options of hotdoc.
-        ("module", "hotdoc.generate_doc") => return true,
         ("module", "i18n.gettext") => {
             &["args", "data_dirs", "install", "install_dir", "languages", "msgfmt_args", "preset"]
         }
@@ -261,8 +254,6 @@ fn takes_in_method(object: &str, method: &str, name: &str) -> bool {
             "args", "build_by_default", "data_dirs", "input", "install", "install_dir", "install_tag", "output",
             "po_dir", "type",
         ],
-        ("module", "icestorm.project") => &["constraint_file", "sources"],
-        ("module", "java.generate_native_headers" | "java.native_headers") => &["classes", "package"],
         ("module", "pkgconfig.generate") => &[
             "cflags_private", "conflicts", "d_module_versions", "dataonly", "description", "extra_cflags",
             "filebase", "install_dir", "libraries", "libraries_private", "license", "name", "requires",
@@ -285,45 +276,11 @@ fn takes_in_method(object: &str, method: &str, name: &str) -> bool {
             return TEST.contains(&name)
                 || matches!(name, "dependencies" | "is_parallel" | "link_whole" | "link_with" | "rust_args");
         }
-        ("module", "simd.check") => {
-            const SETS: &[&str] =
-                &["avx", "avx2", "compiler", "mmx", "neon", "sse", "sse2", "sse3", "sse41", "sse42", "ssse3"];
-            return SETS.contains(&name) || name != "sources" && takes("static_library", name);
-        }
         ("module", "wayland.find_protocol") => &["state", "version"],
         ("module", "wayland.scan_xml") => &["client", "include_core_only", "public", "server"],
-        ("module", _) if method.starts_with("qt") => return takes_in_qt(method, name),
         _ => &[],
     };
     names.contains(&name)
-}
-
-fn takes_in_qt(method: &str, name: &str) -> bool {
-    let names: &[&str] = match method.rsplit('.').next().unwrap_or(method) {
-        "compile_moc" => {
-            &["dependencies", "extra_args", "headers", "include_directories", "output_json", "preserve_paths", "sources"]
-        }
-        "compile_resources" => &["extra_args", "name", "sources"],
-        "compile_translations" => {
-            &["build_by_default", "install", "install_dir", "qresource", "rcc_extra_arguments", "ts_files"]
-        }
-        "compile_ui" => &["extra_args", "preserve_paths", "sources"],
-        "has_tools" => &["required", "tools", "version"],
-        "preprocess" => &[
-            "dependencies", "include_directories", "moc_extra_arguments", "moc_headers", "moc_output_json",
-            "moc_sources", "preserve_paths", "qresources", "rcc_extra_arguments", "sources", "ui_files",
-            "uic_extra_arguments",
-        ],
-        "qml_module" => &[
-            "cachegen", "default_imports", "dependencies", "depends_imports", "designer_supported",
-            "generate_qmldir", "generate_qmltype", "imports", "include_directories", "install", "install_dir",
-            "moc_extra_arguments", "moc_headers", "namespace", "optional_imports", "preserve_paths", "qml_internals",
-            "qml_singletons", "qml_sources", "qmlcachegen_extra_arguments", "qmltyperegistrar_extra_arguments",
-            "rcc_extra_arguments", "resources_prefix", "typeinfo", "version",
-        ],
-        _ => return false,
-    };
-    name == "method" || names.contains(&name)
 }
 
 #[cfg(test)]
@@ -356,6 +313,9 @@ mod tests {
         let mut wrong = Vec::new();
         for (object, name) in functions.chain(methods) {
             let key = format!("{object} {name}");
+            if is_unchecked(object, name) {
+                continue;
+            }
             let Some(wanted) = reference.get(key.as_str()) else {
                 assert!(NOT_IN_MESON.contains(&key.as_str()), "{key} is not in the reference");
                 continue;

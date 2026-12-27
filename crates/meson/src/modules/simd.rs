@@ -1,20 +1,6 @@
-/// SIMD module: a static library for each instruction set that the compiler knows.
-use crate::builtins::functions::builtin_static_library;
+/// SIMD module: check method for detecting SIMD instruction set support.
 use crate::objects::*;
 use crate::vm::*;
-
-const SETS: &[(&str, &str)] = &[
-    ("mmx", "-mmmx"),
-    ("sse", "-msse"),
-    ("sse2", "-msse2"),
-    ("sse3", "-msse3"),
-    ("ssse3", "-mssse3"),
-    ("sse41", "-msse4.1"),
-    ("sse42", "-msse4.2"),
-    ("avx", "-mavx"),
-    ("avx2", "-mavx2"),
-    ("neon", "-mfpu=neon"),
-];
 
 pub fn register(vm: &mut VM) {
     vm.method_registry
@@ -22,42 +8,132 @@ pub fn register(vm: &mut VM) {
 }
 
 fn simd_check(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, String> {
-    let name = match VM::get_positional_args(args).first() {
-        Some(Object::String(name)) => name.clone(),
-        _ => return Err("simd.check: the first argument must be a name".to_string()),
-    };
-    let Some(Object::Compiler(compiler)) = VM::get_arg_value(args, "compiler") else {
-        return Err("simd.check: \"compiler\" is required".to_string());
-    };
-    let language_args = format!("{}_args", compiler.language);
-    let is_set = |name: &str| SETS.iter().any(|(set, _)| *set == name);
-    // The others are those of static_library().
-    let common: Vec<CallArg> = args
-        .iter()
-        .filter(|arg| arg.name.as_deref().is_some_and(|name| !is_set(name) && name != "compiler" && name != language_args))
-        .cloned()
-        .collect();
-    let given = VM::get_arg_string_array(args, &language_args);
+    let positional = VM::get_positional_args(args);
+    let name = positional
+        .first()
+        .and_then(|v| {
+            if let Object::String(s) = v {
+                Some(s.clone())
+            } else {
+                None
+            }
+        })
+        .unwrap_or_default();
 
-    let mut libraries = Vec::new();
-    let found = ConfigData::new();
-    for (set, flag) in SETS {
-        let Some(sources) = VM::get_arg_value(args, set) else {
-            continue;
-        };
-        if !crate::compilers::has_arguments(compiler, &[flag.to_string()]) {
-            continue;
+    // Get the compiler keyword arg
+    let compiler = args
+        .iter()
+        .find(|a| a.name.as_deref() == Some("compiler"))
+        .map(|a| a.value.clone());
+
+    // SIMD instruction sets to check, in order
+    let simd_sets: &[(&str, &str)] = &[
+        ("mmx", "-mmmx"),
+        ("sse", "-msse"),
+        ("sse2", "-msse2"),
+        ("sse3", "-msse3"),
+        ("ssse3", "-mssse3"),
+        ("sse41", "-msse4.1"),
+        ("sse42", "-msse4.2"),
+        ("avx", "-mavx"),
+        ("avx2", "-mavx2"),
+        ("neon", "-mfpu=neon"),
+    ];
+
+    let mut libs = Vec::new();
+    let cfg = ConfigData::new();
+
+    for (set_name, flag) in simd_sets {
+        // Check if this SIMD set was provided as a keyword argument
+        let source = VM::get_arg_str(args, set_name, usize::MAX);
+        if let Some(source_file) = source {
+            // Check if the compiler supports this flag
+            let supported = if let Some(Object::Compiler(ref c)) = compiler {
+                crate::compilers::has_arguments(c, &[flag.to_string()])
+            } else {
+                false
+            };
+
+            if supported {
+                let define_name = format!("HAVE_{}", set_name.to_uppercase());
+                cfg.values.borrow_mut().insert(
+                    define_name,
+                    (Object::Int(1), Some("SIMD support".to_string())),
+                );
+
+                let target_name = format!("{}_{}", name, set_name);
+                let target_id = format!("{}_{}", name, set_name);
+                let output = format!("lib{}.a", target_name);
+
+                let target = BuildTarget {
+                    name: target_name.clone(),
+                    id: target_id,
+                    target_type: TargetType::StaticLibrary,
+                    sources: vec![source_file.to_string()],
+                    objects: Vec::new(),
+                    dependencies: Vec::new(),
+                    include_dirs: Vec::new(),
+                    include_dir_system: None,
+                    pkgconfig_include_dirs: None,
+                    link_with: Vec::new(),
+                    link_whole: Vec::new(),
+                    link_args: Vec::new(),
+                    link_depends: Vec::new(),
+                    c_args: vec![flag.to_string()],
+                    cpp_args: Vec::new(),
+                    objc_args: Vec::new(),
+                    objcpp_args: Vec::new(),
+                    rust_args: Vec::new(),
+                    install: false,
+                    install_dir: None,
+                    install_mode: None,
+                    install_tag: None,
+                    install_rpath: String::new(),
+                    build_rpath: String::new(),
+                    pic: None,
+                    pie: None,
+                    override_options: Vec::new(),
+                    gnu_symbol_visibility: String::new(),
+                    native: false,
+                    extra_files: Vec::new(),
+                    implicit_include_directories: true,
+                    win_subsystem: String::new(),
+                    name_prefix: None,
+                    name_suffix: None,
+                    rust_crate_type: None,
+                    build_by_default: true,
+                    subdir: vm.current_subdir.clone(),
+                    output_name: target_name.clone(),
+                    project_name: vm
+                        .project
+                        .as_ref()
+                        .map(|p| p.name.clone())
+                        .unwrap_or_default(),
+                    ltversion: None,
+                    soversion: None,
+                    darwin_versions: None,
+                    shared_library_only: false,
+                    extra: Default::default(),
+                    subproject: vm.subproject_name.clone(),
+                };
+
+                let target_ref = BuildTargetRef {
+                    name: target_name,
+                    id: target.id.clone(),
+                    target_type: "static_library".to_string(),
+                    subdir: vm.current_subdir.clone(),
+                    outputs: vec![output],
+                };
+
+                vm.build_data.targets.push(target);
+                libs.push(Object::BuildTarget(target_ref));
+            }
         }
-        found
-            .values
-            .borrow_mut()
-            .insert(format!("HAVE_{}", set.to_uppercase()), (Object::Int(1), Some(format!("Compiler supports {set}."))));
-        let flags = given.iter().cloned().chain([flag.to_string()]).map(Object::String).collect();
-        let mut call = vec![CallArg { name: None, value: Object::String(format!("{name}_{set}")) }];
-        call.extend(common.iter().cloned());
-        call.push(CallArg { name: Some("sources".to_string()), value: sources.clone() });
-        call.push(CallArg { name: Some(language_args.clone()), value: Object::Array(flags) });
-        libraries.push(builtin_static_library(vm, &call)?);
     }
-    Ok(Object::Array(vec![Object::Array(libraries), Object::ConfigurationData(found)]))
+
+    // Return [libs, config_data]
+    Ok(Object::Array(vec![
+        Object::Array(libs),
+        Object::ConfigurationData(cfg),
+    ]))
 }

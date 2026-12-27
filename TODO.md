@@ -1,5 +1,5 @@
 Prefix: GLU
-Next: 84
+Next: 79
 
 ### GLU-68 · P2 · CC_LD and CXX_LD are ignored
 
@@ -161,55 +161,5 @@ Next: 84
 - **Problem:** Meson 1.12.1 compiles the sources of both_libraries() once and makes the static library from the shared library's objects, unless the static one isn't position-independent, uses Rust or has arguments of its own kind. Gluon compiles them for each.
 - **Recommendation:** Give the static library the extracted objects of the shared one under the same conditions, and link it with the compiler that those objects need.
 - **Acceptance:** A fixture with both_libraries() has as many compile commands as with Meson.
-- **Fix with:** reference-parity
-- **Effort:** S
-
-### GLU-79 · P2 · gnome.generate_gir and three others are not supported
-
-- **Area:** meson
-- **Where:** crates/meson/src/modules/gnome.rs
-- **Problem:** generate_gir(), generate_vapi(), gtkdoc() and yelp() stop the setup with an error that names them. Most libraries of GNOME call generate_gir() unless an option turns introspection off.
-- **Recommendation:** Build the scanner and compiler targets as Meson 1.12 does, with generate_gir() first.
-- **Acceptance:** A differential fixture with a small GObject library installs the same .gir and .typelib as with Meson.
-- **Fix with:** reference-parity
-- **Effort:** L
-
-### GLU-80 · P2 · Python extension modules are not supported
-
-- **Area:** meson
-- **Where:** crates/meson/src/modules/python.rs
-- **Problem:** The object of find_installation() has no extension_module(), dependency(), install_sources() or get_install_dir(). The setup stops at the first of them.
-- **Recommendation:** Ask the interpreter for its paths and suffix, and give the object a type of its own.
-- **Acceptance:** A differential fixture with a C extension and pure sources installs the same files as with Meson, also with limited_api and subdir.
-- **Fix with:** reference-parity
-- **Effort:** M
-
-### GLU-81 · P3 · meson introspect leaves most of its output out
-
-- **Area:** meson
-- **Where:** crates/meson/src/cli.rs (cmd_introspect)
-- **Problem:** --buildoptions prints an empty list. --install-plan, --machines, --compilers, --scan-dependencies, --ast and --buildsystem-files print nothing and succeed. The files of the last ones are missing from meson-info too.
-- **Recommendation:** Write these files at setup and print them. Until then fail for what is missing.
-- **Acceptance:** A differential fixture compares each kind for a project with a program, a library and options.
-- **Fix with:** reference-parity
-- **Effort:** M
-
-### GLU-82 · P3 · meson devenv sets no variables
-
-- **Area:** meson
-- **Where:** crates/meson/src/cli.rs (cmd_devenv)
-- **Problem:** The command runs with the environment of the caller. Those of add_devenv() and the paths of the build (PATH, LD_LIBRARY_PATH, PKG_CONFIG_PATH and others) are not set, and nothing says so.
-- **Recommendation:** Keep the changes in the build directory and apply them, with --dump and --workdir.
-- **Acceptance:** `meson devenv env` prints the same variables as Meson for a project with a program, a library and add_devenv().
-- **Fix with:** reference-parity
-- **Effort:** M
-
-### GLU-83 · P3 · include_type leaves the directories in compile_args as they are
-
-- **Area:** meson
-- **Where:** crates/meson/src/objects.rs (`converted_pkgconfig_args`)
-- **Problem:** With `include_type: 'system'` or `as_system()`, Meson 1.12 also turns `-I` into `-isystem` in the compile_args of declare_dependency() and of dependencies from CMake or a config tool. Gluon does it for pkg-config and for include_directories.
-- **Recommendation:** Convert the words of compile_args in the same way when there are no arguments of pkg-config.
-- **Acceptance:** declare_dependency(compile_args: '-I/x').as_system() gives `-isystem/x`, as with Meson.
 - **Fix with:** reference-parity
 - **Effort:** S
