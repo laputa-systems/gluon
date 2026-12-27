@@ -6,7 +6,7 @@ type Ran = {code: Int, output: Str}
 
 const build_file = """project('small', 'c')
 install_data('data.txt', install_dir: 'share')
-executable('small', 'main.c', install: true)
+test('small', executable('small', 'main.c', install: true))
 """
 
 proc write_program(file: Path, text: Str) -> Result[Unit, Error] {
@@ -15,10 +15,10 @@ proc write_program(file: Path, text: Str) -> Result[Unit, Error] {
   Ok()
 }
 
-# A `meson` that runs the reference and then `after`, with the installed tree in $DESTDIR.
-proc altered_tools(dir: Path, meson: Path, ninja: Path, after: Str) -> Result[Unit, Error] {
+# A `meson` that runs the reference and, after `command`, `after`. $DESTDIR is the installed tree.
+proc altered_tools(dir: Path, meson: Path, ninja: Path, command: Str, after: Str) -> Result[Unit, Error] {
   dir.mkdir(parents: true)?
-  write_program(fp"{dir}/meson", f"#!/bin/sh\n{meson} \"$@\" || exit $?\nif [ \"$1\" = install ]; then :; {after}; fi\n")?
+  write_program(fp"{dir}/meson", f"#!/bin/sh\n{meson} \"$@\" || exit $?\nif [ \"$1\" = {command} ]; then :; {after}; fi\n")?
   write_program(fp"{dir}/ninja", f"#!/bin/sh\nexec {ninja} \"$@\"\n")
 }
 
@@ -39,12 +39,14 @@ proc controls(xsh: Path, meson: Path, ninja: Path, work: Path) -> Result[Unit, E
   let digest = hash.sha256(packed)?.hex()
   let empty = fp"{work}/empty"
   empty.mkdir()?
+  let other_result = "sed -i s/OK/FAIL/ \"$3/meson-logs/testlog.json\""
   let cases = [
-    {name: "same", after: ":", sha256: digest, options: "", archives: archives, code: 0, says: "PASS small 1: "},
+    {name: "same", after: ":", sha256: digest, options: "", archives: archives, code: 0, says: "PASS small 1: 6 installed paths, 1 tests"},
     {name: "changed content", after: "echo other > \"$DESTDIR/usr/share/data.txt\"", sha256: digest, options: "", archives: archives, code: 1, says: "differs: usr/share/data.txt"},
     {name: "changed mode", after: "chmod 600 \"$DESTDIR/usr/share/data.txt\"", sha256: digest, options: "", archives: archives, code: 1, says: "differs: usr/share/data.txt"},
     {name: "missing file", after: "rm \"$DESTDIR/usr/bin/small\"", sha256: digest, options: "", archives: archives, code: 1, says: "missing: usr/bin/small"},
-    {name: "added file", after: "touch \"$DESTDIR/usr/more\"", sha256: digest, options: "", archives: archives, code: 1, says: "not in Meson's install: usr/more"},
+    {name: "added file", after: "touch \"$DESTDIR/usr/more\"", sha256: digest, options: "", archives: archives, code: 1, says: "only with Gluon: usr/more"},
+    {name: "other test result", after: other_result, sha256: digest, options: "", archives: archives, code: 1, says: "differs: test small"},
     {name: "failed install", after: "exit 3", sha256: digest, options: "", archives: archives, code: 1, says: "Meson: installed; Gluon: install"},
     {name: "missing archive", after: ":", sha256: digest, options: "", archives: empty, code: 2, says: "NOT RUN small 1: "},
     {name: "other archive", after: ":", sha256: "0", options: "", archives: archives, code: 2, says: "NOT RUN small 1: "},
@@ -53,7 +55,7 @@ proc controls(xsh: Path, meson: Path, ninja: Path, work: Path) -> Result[Unit, E
   for case in cases {
     let tools = fp"{work}/tools"
     tools.remove()?
-    altered_tools(tools, meson, ninja, case.after)?
+    altered_tools(tools, meson, ninja, if case.after == other_result { "test" } else { "install" }, case.after)?
     let projects = fp"{work}/projects.json"
     projects.write(manifest(case.sha256, case.options))?
     let kept = case.archives

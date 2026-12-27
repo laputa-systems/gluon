@@ -7,7 +7,8 @@ type Project = {name: Str, version: Str, url: Str, sha256: Str, options: List[St
 type Tools = {label: Str, meson: Path, ninja: Path}
 type Step = {ok: Bool, code: Int, log: Path}
 # `stage` is the first step that failed, or "installed".
-type Outcome = {stage: Str, code: Int, log: Path}
+type Outcome = {stage: Str, code: Int, log: Path, tests: Map[Str]}
+type TestResult = {name: Str, result: Str}
 type Verdict = {result: Str, detail: List[Str]}
 
 const setup_limit = 600s
@@ -54,6 +55,23 @@ proc step(tools: Tools, program: Path, argv: List[Str], cwd: Path, log: Path, li
   }
 }
 
+# The result of each test by name. Tests that share a name are numbered.
+proc test_results(log: Path) -> Result[Map[Str], Error] {
+  var results: Map[Str] = {}
+  if !log.exists()? { return Ok(results) }
+  for line in log.read_text()?.lines() {
+    let ran = json.decode(line)?.require(TestResult)?
+    var name = f"test {ran.name}"
+    var number = 1
+    while name in results {
+      number += 1
+      name = f"test {ran.name} #{number}"
+    }
+    results[name] = ran.result
+  }
+  Ok(results)
+}
+
 # Both pairs of tools use the same build directory in turn, so that a path that a project
 # writes into a generated file is the same in both.
 proc install(tools: Tools, project: Project, source: Path, area: Path) -> Result[Outcome, Error] {
@@ -65,13 +83,16 @@ proc install(tools: Tools, project: Project, source: Path, area: Path) -> Result
   let setup_argv = ["setup", "--prefix=/usr", "--libdir=lib", "--sysconfdir=/etc", "--wrap-mode=nodownload"] +
     project.options + [build.display(), source.display()]
   let configured = step(tools, tools.meson, setup_argv, area, fp"{logs}/{tools.label}-setup.log", setup_limit)?
-  return Ok(Outcome(stage: "setup", code: configured.code, log: configured.log)) if !configured.ok
+  return Ok(Outcome(stage: "setup", code: configured.code, log: configured.log, tests: {})) if !configured.ok
   let built = step(tools, tools.ninja, ["-C", build.display()], area, fp"{logs}/{tools.label}-build.log", build_limit)?
-  return Ok(Outcome(stage: "build", code: built.code, log: built.log)) if !built.ok
+  return Ok(Outcome(stage: "build", code: built.code, log: built.log, tests: {})) if !built.ok
   let placed = step(tools, tools.meson, ["install", "-C", build.display(), "--no-rebuild"], area,
                     fp"{logs}/{tools.label}-install.log", setup_limit, destination: root.display())?
-  return Ok(Outcome(stage: "install", code: placed.code, log: placed.log)) if !placed.ok
-  Ok(Outcome(stage: "installed", code: 0, log: placed.log))
+  return Ok(Outcome(stage: "install", code: placed.code, log: placed.log, tests: {})) if !placed.ok
+  # A project's tests may fail here with either tool, so their results are compared, not the status.
+  let _ = step(tools, tools.meson, ["test", "-C", build.display(), "--no-rebuild"], area,
+               fp"{logs}/{tools.label}-test.log", build_limit)?
+  Ok(Outcome(stage: "installed", code: 0, log: placed.log, tests: test_results(fp"{build}/meson-logs/testlog.json")?))
 }
 
 # What is compared for one installed path. Compiled files hold object names and build paths
@@ -111,7 +132,7 @@ pure differences(reference: Map[Str], gluon: Map[Str]) -> List[Str] {
       }
     }
     for {key} in gluon {
-      yield f"not in Meson's install: {key}" when key not in reference
+      yield f"only with Gluon: {key}" when key not in reference
     }
   }
 }
@@ -179,9 +200,9 @@ proc check(project: Project, reference: Tools, gluon: Tools, here: Path, archive
   }
   let wanted = snapshot(fp"{area}/{reference.label}")?
   if wanted.len() == 0 { return Ok(not_run("the pinned Meson installs nothing")) }
-  let found = differences(wanted, snapshot(fp"{area}/{gluon.label}")?)
-  if found.len() > 0 { return Ok(Verdict(result: "FAIL", detail: [f"{found.len()} differences in {wanted.len()} installed paths"] + shortened(found, 20))) }
-  Ok(Verdict(result: "PASS", detail: [f"{wanted.len()} installed paths"]))
+  let found = differences(wanted, snapshot(fp"{area}/{gluon.label}")?) + differences(expected.tests, actual.tests)
+  if found.len() > 0 { return Ok(Verdict(result: "FAIL", detail: [f"{found.len()} differences in {wanted.len()} installed paths and {expected.tests.len()} tests"] + shortened(found, 20))) }
+  Ok(Verdict(result: "PASS", detail: [f"{wanted.len()} installed paths, {expected.tests.len()} tests"]))
 }
 
 proc pinned(pins: Str, name: Str) -> Result[Str, Error] {

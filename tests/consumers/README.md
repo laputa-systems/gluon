@@ -6,7 +6,8 @@ Gluon's `meson` and `ninja`, and compares the results:
 - whether setup, build and installation succeed;
 - the installed paths, with their kinds, modes and symbolic link targets;
 - the contents of installed text and data files, such as headers, `.pc` files and translations;
-- for ELF files the soname, the needed libraries and the run paths.
+- for ELF files the soname, the needed libraries and the run paths;
+- the result of each of the project's tests.
 
 Every build starts in a new directory, so a fault that a second run of `ninja` hides still fails.
 
@@ -25,7 +26,7 @@ each step are in `.work/consumers/work/PROJECT/logs`.
 
 | Result | Meaning |
 | --- | --- |
-| `PASS` | Both succeed and install the same. |
+| `PASS` | Both succeed, install the same and give the same test results. |
 | `FAIL` | The results differ, or only one of the two succeeds. |
 | `NOT RUN` | The archive is missing or has another checksum, or the reference tools fail at the same step, for example because a library is not installed here. |
 
