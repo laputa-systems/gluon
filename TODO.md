@@ -1,5 +1,5 @@
 Prefix: GLU
-Next: 78
+Next: 79
 
 ### GLU-54 · P2 · edges do not wait for what a dyndep file written in the same build adds
 
@@ -39,6 +39,16 @@ Next: 78
 - **Acceptance:** A differential fixture runs a built program with generator(), uses preserve_path_from with two inputs of one name, and gives one list to two targets.
 - **Fix with:** reference-parity
 - **Effort:** M
+
+### GLU-78 · P2 · Two build steps for one file are accepted
+
+- **Area:** ninja
+- **Where:** crates/ninja/src/manifest.rs, crates/meson/src/backend.rs
+- **Problem:** Ninja 1.13.2 stops with "multiple rules generate a" when two build lines of build.ninja name the same output. Gluon's ninja runs only one of them and reports success. Only outputs that are added while building are checked. Meson 1.12.1 refuses such a project at setup: Multiple producers for Ninja target "libx.a". Please rename your targets. Gluon's meson writes both steps, for example for static_library('x', name_suffix: 'a') next to static_library('x').
+- **Recommendation:** Refuse the second build line when the manifest is loaded, with Ninja's message and line, and refuse the second producer when build.ninja is written.
+- **Acceptance:** A ninja fixture with two build lines for one output fails to build with both, and a meson fixture with the two libraries fails at setup with both.
+- **Fix with:** reference-parity
+- **Effort:** S
 
 ### GLU-22 · P3 · install does not rewrite dependent load paths
 
