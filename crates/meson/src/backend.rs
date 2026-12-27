@@ -1556,7 +1556,8 @@ impl NinjaBackend {
             if linked.target_type == TargetType::StaticLibrary {
                 continue;
             }
-            let entry = format!("$ORIGIN/{}", relative_subdir(&target.subdir, &linked.subdir));
+            let origin = if cfg!(target_os = "macos") { "@loader_path" } else { "$ORIGIN" };
+            let entry = format!("{origin}/{}", relative_subdir(&target.subdir, &linked.subdir));
             if !paths.contains(&entry) {
                 paths.push(entry);
             }
@@ -1570,7 +1571,19 @@ impl NinjaBackend {
         if paths.is_empty() {
             return Vec::new();
         }
-        vec![format!("-Wl,-rpath,{}", paths.join(":"))]
+        let paths = paths.join(":");
+        if !cfg!(target_os = "macos") {
+            return vec![format!("-Wl,-rpath,{paths}")];
+        }
+        // The linker of macOS takes one path at a time, and warns about a second copy.
+        let mut args: Vec<String> = Vec::new();
+        for path in paths.split(':') {
+            let arg = format!("-Wl,-rpath,{path}");
+            if !args.contains(&arg) {
+                args.push(arg);
+            }
+        }
+        args
     }
 
     fn dependency_link_arguments<'a>(

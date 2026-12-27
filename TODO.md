@@ -44,8 +44,8 @@ Next: 77
 
 - **Area:** meson
 - **Where:** `crates/meson/src/install.rs`
-- **Problem:** ELF RPATH/RUNPATH is rewritten in process and `install_name_tool -id` is applied to installed dylibs, but Meson also runs `install_name_tool -change` from `get_link_deps_mapping()` for build targets the library links. A macOS library that links another target of the same project keeps the build-tree install name after install.
-- **Recommendation:** Pass the linked targets' install-name mappings to `install_name_tool`.
+- **Problem:** ELF RPATH/RUNPATH is rewritten in process and `install_name_tool -id` is applied to installed dylibs, but Meson also runs `install_name_tool -change` from `get_link_deps_mapping()` for build targets the library links. A macOS library that links another target of the same project keeps the build-tree install name after install. Installed programs and libraries also keep the `@loader_path` entries of the build directory, which Meson removes with `-delete_rpath`.
+- **Recommendation:** Pass the linked targets' install-name mappings, and the load paths to add and delete, to `install_name_tool`.
 - **Fix with:** reference-parity
 - **Effort:** M
 
