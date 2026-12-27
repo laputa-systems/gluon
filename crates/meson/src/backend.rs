@@ -633,7 +633,13 @@ impl NinjaBackend {
                     writeln!(out, "  LINK_ARGS = {}", ninja_command(&link_args)).unwrap();
                 }
                 writeln!(out).unwrap();
-                writeln!(out, "build {}: SHSYM {}", Self::link_dependency_path(target), output_path).unwrap();
+                writeln!(
+                    out,
+                    "build {}: SHSYM {}",
+                    escape_build_path(&Self::link_dependency_path(target)),
+                    escape_build_path(&output_path)
+                )
+                .unwrap();
                 writeln!(out).unwrap();
             }
             _ => {}
@@ -1332,6 +1338,7 @@ impl NinjaBackend {
             "c".to_string()
         }
     }
+
     /// The file that the link of whatever uses `target` depends on. For a shared library that is
     /// the list of its symbols, so a change that leaves its interface alone links nothing again.
     fn link_dependency_path(target: &BuildTarget) -> String {
