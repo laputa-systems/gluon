@@ -136,6 +136,7 @@ fn special_dependency(vm: &VM, name: &str, method: &str) -> Option<Object> {
             version_reqs: Vec::new(),
             is_internal: false,
             kind: "system".to_string(),
+            include_type: IncludeType::Preserve,
             config_tool: None,
         })
     };
@@ -308,6 +309,7 @@ pub fn find_dependency(vm: &mut VM, name: &str, args: &[CallArg]) -> Option<Obje
             version_reqs: Vec::new(),
             is_internal: false,
             kind: String::new(),
+            include_type: IncludeType::Preserve,
 
                 link_with: Vec::new(),
                 link_whole: Vec::new(),
@@ -467,6 +469,7 @@ fn find_pkgconfig(vm: &VM, name: &str, version_reqs: &[String], is_static: bool,
         version_reqs: version_reqs.to_vec(),
         is_internal: false,
         kind: "pkgconfig".to_string(),
+        include_type: IncludeType::Preserve,
 
             link_with: Vec::new(),
             link_whole: Vec::new(),
@@ -575,6 +578,7 @@ fn find_cmake(
         version_reqs: Vec::new(),
         is_internal: false,
         kind: String::new(),
+        include_type: IncludeType::Preserve,
 
             link_with: Vec::new(),
             link_whole: Vec::new(),
@@ -635,6 +639,7 @@ fn find_config_tool(name: &str, version_reqs: &[String]) -> Option<Object> {
         version_reqs: Vec::new(),
         is_internal: false,
         kind: String::new(),
+        include_type: IncludeType::Preserve,
         link_with: Vec::new(),
         link_whole: Vec::new(),
         config_tool: Some(config_tool),
@@ -771,6 +776,7 @@ fn find_llvm_config_tool(vm: &VM, args: &[CallArg], version_reqs: &[String]) -> 
         version_reqs: Vec::new(),
         is_internal: false,
         kind: "config-tool".to_string(),
+        include_type: IncludeType::Preserve,
         config_tool: Some(tool),
     }))
 }
