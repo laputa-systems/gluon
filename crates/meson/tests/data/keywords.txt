@@ -74,6 +74,7 @@ build_tgt extract_objects:
 build_tgt found:
 build_tgt full_path:
 build_tgt name:
+build_tgt outdir:
 build_tgt path:
 build_tgt private_dir_include:
 cfg_data get:

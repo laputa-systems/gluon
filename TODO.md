@@ -1,5 +1,5 @@
 Prefix: GLU
-Next: 82
+Next: 83
 
 ### GLU-68 · P2 · CC_LD and CXX_LD are ignored
 
@@ -233,3 +233,13 @@ Next: 82
 - **Acceptance:** `meson devenv env` prints the same variables as Meson for a project with a program, a library and add_devenv().
 - **Fix with:** reference-parity
 - **Effort:** M
+
+### GLU-82 · P3 · include_type leaves the directories in compile_args as they are
+
+- **Area:** meson
+- **Where:** crates/meson/src/objects.rs (`converted_pkgconfig_args`)
+- **Problem:** With `include_type: 'system'` or `as_system()`, Meson 1.12 also turns `-I` into `-isystem` in the compile_args of declare_dependency() and of dependencies from CMake or a config tool. Gluon does it for pkg-config and for include_directories.
+- **Recommendation:** Convert the words of compile_args in the same way when there are no arguments of pkg-config.
+- **Acceptance:** declare_dependency(compile_args: '-I/x').as_system() gives `-isystem/x`, as with Meson.
+- **Fix with:** reference-parity
+- **Effort:** S
