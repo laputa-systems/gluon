@@ -1,7 +1,11 @@
 .PHONY: lint clean test test-ci coverage bench bench-check bench-list
 
+# Builds use Forge when it is on PATH (the buildlib forge tool installs it),
+# and plain cargo otherwise.
+CARGO ?= $(if $(shell command -v forge 2>/dev/null),forge,cargo)
+
 lint:
-	CARGO_BUILD_WARNINGS=deny cargo check --workspace --all-targets
+	CARGO_BUILD_WARNINGS=deny $(CARGO) check --workspace --all-targets
 
 test: test-ci
 
@@ -10,7 +14,7 @@ test-ci:
 	bash tests/differential/test-references.sh
 	bash tests/differential/test-symbols.sh
 	bash tests/differential/test-ninja-observables.sh
-	cargo test --profile dist --locked
+	$(CARGO) test --profile dist --locked
 
 coverage:
 	cargo llvm-cov --workspace --locked --branch --summary-only
