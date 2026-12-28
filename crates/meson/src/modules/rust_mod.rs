@@ -179,6 +179,7 @@ fn rust_proc_macro(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Objec
         soversion: None,
         darwin_versions: None,
         shared_library_only: false,
+        extra: Default::default(),
         subproject: vm.subproject_name.clone(),
     };
 

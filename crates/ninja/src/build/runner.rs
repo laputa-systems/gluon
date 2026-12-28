@@ -16,14 +16,14 @@
 
 use super::depfile::{self, canonical_path};
 use super::deps_log::DepsLog;
-use super::dyndep;
+use super::dyndep::{self, Dyndeps};
 use super::command::{INTERRUPTED, exit_code};
 use super::expand::{edge_binding, expand_in_edge, is_generator, lookup_either};
 use super::interrupt::Watch;
 use super::jobserver::{self, Slot};
 use super::files::{FileId, Files, PerFile, read_mtime};
 use super::log;
-use super::plan::{build_plan_with_producers, resolve_targets};
+use super::plan::{build_plan_with_recorded, resolve_targets};
 use super::start_time::StartTimes;
 use crate::cli::Options;
 use crate::graph::{Edge, Rule, State};
@@ -99,7 +99,7 @@ pub(crate) fn run_selection(
         }
     }
 
-    let plan = validate_plan(state, &targets, DepsLog::load(".ninja_deps"))?;
+    let plan = validate_plan(state, &targets, DepsLog::load(&state.record_path(".ninja_deps")))?;
     if plan.edges.order.is_empty() {
         if !opts.quiet && announce_no_work {
             println!("ninja: no work to do.");
@@ -107,12 +107,12 @@ pub(crate) fn run_selection(
         return Ok((0, false));
     }
 
-    let real_count = plan.edges.order.iter().filter(|&&i| !state.edges[i].is_phony()).count();
+    let real_count = command_count(state, &plan.edges.order);
     let mode = Mode::detect();
     let mut status = Status::new(mode, opts.quiet, opts.verbose, real_count);
     schedule(
-        state,
         opts,
+        &targets,
         plan,
         &mut status,
         announce_no_work,
@@ -120,8 +120,10 @@ pub(crate) fn run_selection(
 }
 
 struct BuildPlan<'a> {
+    /// The manifest with every dyndep file loaded so far.
+    state: Cow<'a, State>,
+    dyndeps: Dyndeps,
     edges: PlannedEdges,
-    producers: Cow<'a, HashMap<String, usize>>,
     /// What `deps = gcc` and `deps = msvc` edges reported in earlier builds.
     /// Their depfiles are removed once recorded here.
     deps_log: DepsLog,
@@ -147,19 +149,25 @@ struct Recorded {
 fn plan_recorded(
     state: &State,
     targets: &[String],
-    producers: &HashMap<String, usize>,
+    dyndeps: &Dyndeps,
     deps_log: &DepsLog,
     files: &mut Files,
 ) -> Result<PlannedEdges, String> {
     let mut makers = PerFile::new();
     let mut recorded = HashMap::new();
-    let order = build_plan_with_producers(state, targets, producers, |index| {
+    let order = build_plan_with_recorded(state, targets, |index| {
         let edge = &state.edges[index];
         files.read_edge(edge);
-        let inputs = load_discovered(state, edge, deps_log, files)?;
+        // A dyndep file still to load may add an output that the depfile names.
+        // Dispatch looks again once it is loaded.
+        let pending = edge.dyndep.as_deref().is_some_and(|path| !dyndeps.is_loaded(path));
+        let inputs = match load_discovered(state, edge, deps_log, files) {
+            Err(_) if pending => None,
+            inputs => inputs?,
+        };
         let (outputs, edges) = inputs.iter().flatten()
             .filter_map(|&input| makers.get_or_insert_with(input, || {
-                let (output, &producer) = producers.get_key_value(files.path(input).to_str()?)?;
+                let (output, &producer) = state.producers.get_key_value(files.path(input).to_str()?)?;
                 Some((output.as_str(), producer))
             }))
             .unzip();
@@ -172,86 +180,92 @@ fn plan_recorded(
 
 fn validate_plan<'a>(state: &'a State, targets: &[String], deps_log: DepsLog) -> Result<BuildPlan<'a>, String> {
     let mut files = Files::default();
-    let mut plan = plan_recorded(state, targets, &state.producers, &deps_log, &mut files)?;
-    let mut producers = Cow::Borrowed(&state.producers);
-    let mut inspected_dyndeps = HashSet::new();
+    let mut dyndeps = Dyndeps::new(state);
+    let mut state = Cow::Borrowed(state);
+    let mut inspected = HashSet::new();
     let mut previous_log = None;
     loop {
-        let consumed = plan.order.iter().flat_map(|&index| {
-            let edge = &state.edges[index];
-            edge.inputs
-                .iter()
-                .chain(&edge.implicit_inputs)
-                .chain(&edge.order_only_inputs)
-                .chain(&edge.dyndep)
-                .map(move |input| (input.as_str(), edge.outputs.first()))
-        });
-        let requested = targets.iter().map(|target| (target.as_str(), None));
-        let mut missing = None;
-        for (input, owner) in requested.chain(consumed) {
-            if producers.contains_key(input) || files.mtime_of(input).is_some() {
-                continue;
-            }
-            match std::fs::metadata(input) {
-                Ok(_) => {}
-                Err(error)
-                    if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) =>
-                {
-                    missing = Some((input, owner));
+        let plan = plan_recorded(&state, targets, &dyndeps, &deps_log, &mut files)?;
+        let mut planned = vec![false; state.edges.len()];
+        for &index in &plan.order {
+            planned[index] = true;
+        }
+        // A dyndep file that no edge makes says what it says before the build.
+        let given = dyndeps.pending(|index| planned[index])
+            .find(|path| !state.producers.contains_key(*path) && is_file(path))
+            .map(str::to_string);
+        if let Some(path) = given {
+            dyndeps.load(&mut state, &path)?;
+            continue;
+        }
+        let missing = missing_input(&state, targets, &plan.order, &dyndeps, &mut files)?;
+        let Some((input, owner)) = missing else {
+            return Ok(BuildPlan { state, dyndeps, edges: plan, deps_log, files });
+        };
+        // A file that an earlier build made may say which edge makes the input.
+        let mut ready = None;
+        for path in dyndeps.pending(|index| planned[index]) {
+            if inspected.insert(path.to_string()) && is_file(path) {
+                let build_log = previous_log.get_or_insert_with(|| log::load(&state.record_path(".ninja_log")));
+                if producer_is_ready(&state, path, &dyndeps, build_log, &deps_log, &mut files, &mut HashSet::new())? {
+                    ready = Some(path.to_string());
                     break;
                 }
-                Err(error) => return Err(format!("error: stat '{input}': {error}")),
             }
         }
-        let Some((input, owner)) = missing else {
-            return Ok(BuildPlan { edges: plan, producers, deps_log, files });
-        };
-
-        let previous_count = producers.len();
-        for path in plan
-            .order
-            .iter()
-            .filter_map(|&index| state.edges[index].dyndep.as_deref())
-        {
-            if !inspected_dyndeps.insert(path) || !std::path::Path::new(path).is_file() {
-                continue;
-            }
-            if state.producers.contains_key(path) {
-                let build_log = previous_log.get_or_insert_with(|| log::load(".ninja_log"));
-                if !producer_is_ready(state, path, build_log, &deps_log, &mut files, &mut HashSet::new())? {
-                    continue;
-                }
-            }
-            let dyndep = read_dyndep(path)?;
-            let mut inspected_edges = HashSet::new();
-            for output in dyndep.entries.keys() {
-                let Some(&index) = state.producers.get(output) else {
-                    continue;
-                };
-                let edge = &state.edges[index];
-                if edge.dyndep.as_deref() == Some(path)
-                    && inspected_edges.insert(index)
-                    && let Some(entry) = dyndep.entry_for(&edge.outputs)
-                {
-                    for implicit in &entry.implicit_outputs {
-                        if producers.to_mut().insert(implicit.clone(), index).is_some() {
-                            return Err(format!("multiple rules generate {implicit}"));
-                        }
-                    }
-                }
-            }
-        }
-        if producers.len() == previous_count {
+        let Some(path) = ready else {
             let context = owner.map_or_else(String::new, |out| format!(", needed by '{out}',"));
             return Err(format!("error: '{input}'{context} missing and no known rule to make it"));
-        }
-        plan = plan_recorded(state, targets, &producers, &deps_log, &mut files)?;
+        };
+        dyndeps.load(&mut state, &path)?;
     }
+}
+
+fn command_count(state: &State, order: &[usize]) -> usize {
+    order.iter().filter(|&&index| !state.edges[index].is_phony()).count()
+}
+
+fn is_file(path: &str) -> bool {
+    std::path::Path::new(path).is_file()
+}
+
+/// The first input that the manifest names, that no edge makes and that does
+/// not exist, with an output of the edge that reads it.
+fn missing_input(
+    state: &State,
+    targets: &[String],
+    order: &[usize],
+    dyndeps: &Dyndeps,
+    files: &mut Files,
+) -> Result<Option<(String, Option<String>)>, String> {
+    let consumed = order.iter().flat_map(|&index| {
+        let edge = &state.edges[index];
+        edge.inputs
+            .iter()
+            .chain(dyndeps.manifest_inputs(index, edge))
+            .chain(&edge.order_only_inputs)
+            .chain(&edge.dyndep)
+            .map(move |input| (input, edge.outputs.first()))
+    });
+    for (input, owner) in targets.iter().map(|target| (target, None)).chain(consumed) {
+        if state.producers.contains_key(input) || files.mtime_of(input).is_some() {
+            continue;
+        }
+        match std::fs::metadata(input) {
+            Ok(_) => {}
+            Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+                return Ok(Some((input.clone(), owner.cloned())));
+            }
+            Err(error) => return Err(format!("error: stat '{input}': {error}")),
+        }
+    }
+    Ok(None)
 }
 
 fn producer_is_ready(
     state: &State,
     path: &str,
+    dyndeps: &Dyndeps,
     build_log: &log::BuildLog,
     deps_log: &DepsLog,
     files: &mut Files,
@@ -260,7 +274,7 @@ fn producer_is_ready(
     if !checking.insert(path.to_string()) {
         return Err(format!("error: dependency cycle through '{path}'"));
     }
-    let plan = plan_recorded(state, &[path.to_string()], &state.producers, deps_log, files)?;
+    let plan = plan_recorded(state, &[path.to_string()], dyndeps, deps_log, files)?;
     let mut phony_mtimes = HashMap::new();
     let mut dirty = HashSet::new();
     for (index, recorded) in plan.order.into_iter().zip(plan.recorded) {
@@ -269,7 +283,7 @@ fn producer_is_ready(
             if !std::path::Path::new(path).is_file() {
                 return Ok(false);
             }
-            let file = read_dyndep(path)?;
+            let file = dyndep::read(path)?;
             if let Some(entry) = file.entry_for(&edge.outputs) {
                 for input in &entry.implicit_inputs {
                     let producer = if state.producers.contains_key(input) {
@@ -283,7 +297,7 @@ fn producer_is_ready(
                         })
                     };
                     if let Some(producer) = producer
-                        && !producer_is_ready(state, producer, build_log, deps_log, files, checking)?
+                        && !producer_is_ready(state, producer, dyndeps, build_log, deps_log, files, checking)?
                     {
                         return Ok(false);
                     }
@@ -350,13 +364,14 @@ fn producer_is_ready(
 /// keeps up to `-j N` edges in flight at once. Phony edges complete
 /// instantly without spawning a subprocess.
 fn schedule(
-    state: &State,
     opts: &Options,
+    targets: &[String],
     plan: BuildPlan<'_>,
     status: &mut Status,
     announce_no_work: bool,
 ) -> Result<(u8, bool), String> {
-    let BuildPlan { edges: PlannedEdges { order: plan, recorded }, producers: planned_producers, mut deps_log, mut files } = plan;
+    let BuildPlan { mut state, mut dyndeps, edges: mut plan, mut deps_log, mut files } = plan;
+    let edge_count = state.edges.len();
     let jobs = opts.jobs_count().max(1);
     let explain = opts.explain();
 
@@ -383,43 +398,18 @@ fn schedule(
     } else {
         jobs
     };
-    // Held tokens, indexed by plan slot. The implicit slot is taken
-    // first; explicit slots are written back to the FIFO on release.
-    let mut held_slots: Vec<Option<Slot>> = (0..plan.len()).map(|_| None).collect();
+    // Everything below is indexed by edge, because loading a dyndep file can
+    // change the plan while edges run. The implicit token is taken first;
+    // explicit ones are written back to the FIFO on release.
+    let mut held_slots: Vec<Option<Slot>> = (0..edge_count).map(|_| None).collect();
+    let mut done = vec![false; edge_count];
+    let mut started = vec![false; edge_count];
+    // Edges whose command ran, or would have run in a dry run.
+    let mut ran = vec![false; edge_count];
+    let mut blocked = vec![false; edge_count];
+    let mut failed = Vec::new();
+    let Wiring { mut dependents, mut remaining, mut position } = wire(&state, &plan, &done);
 
-    let in_plan: HashSet<usize> = plan.iter().copied().collect();
-    let mut dependents = vec![Vec::new(); plan.len()];
-    let mut remaining = vec![0; plan.len()];
-    let mut idx_in_plan = std::collections::HashMap::with_capacity(plan.len());
-    for (slot, &edge_idx) in plan.iter().enumerate() {
-        idx_in_plan.insert(edge_idx, slot);
-    }
-    for (slot, &edge_idx) in plan.iter().enumerate() {
-        let edge = &state.edges[edge_idx];
-        let dyndep_iter = edge.dyndep.iter();
-        let mut seen_dep = HashSet::new();
-        for &prod in edge
-            .inputs
-            .iter()
-            .chain(&edge.implicit_inputs)
-            .chain(&edge.order_only_inputs)
-            .chain(dyndep_iter)
-            .filter_map(|input| planned_producers.get(input))
-            .chain(&recorded[slot].producers)
-        {
-            if in_plan.contains(&prod)
-                && let Some(&dep_slot) = idx_in_plan.get(&prod)
-                && seen_dep.insert(dep_slot)
-            {
-                dependents[dep_slot].push(slot);
-                remaining[slot] += 1;
-            }
-        }
-    }
-
-    let mut done = vec![false; plan.len()];
-    let mut started = vec![false; plan.len()];
-    let mut blocked = vec![false; plan.len()];
     let mut in_flight = 0usize;
     let (tx, rx) = mpsc::channel::<Event>();
     let mut watch: Option<Watch> = None;
@@ -436,92 +426,33 @@ fn schedule(
     // sets `pool = name` may not start while `pool_in_flight[name] >=
     // pools[name]`. The implicit `console` pool has depth 1.
     let mut pool_in_flight: HashMap<String, usize> = HashMap::new();
-    let pool_depths: &HashMap<String, usize> = &state.pools;
     // Tracks whether we actually dispatched any subprocess work. If
     // every edge in the plan was skipped (clean / phony) we still owe
     // the user the canonical "ninja: no work to do." message.
     let mut any_real_work = false;
     let mut preview = Vec::new();
     let mut preview_failure = None;
-    // Per-edge mutable copies so dyndep merges (extra outputs/inputs)
-    // can land on the right edge before dispatch.
-    let mut edges: Vec<Edge> = state.edges.to_vec();
-    // Authoritative output → producing-edge map. Seeded from the
-    // manifest, then extended as dyndep files are loaded. A duplicate
-    // insert is the "multiple rules generate X" error.
-    let mut producers: HashMap<String, usize> = state.producers.clone();
-    // Cache of parsed dyndep files keyed by path so we only read each
-    // one once even if multiple edges reference the same file.
-    let mut dyndep_cache: HashMap<String, dyndep::DyndepFile> = HashMap::new();
     let mut dyndep_failure: Option<String> = None;
     let mut deps_failure: Option<String> = None;
-    // Edge indices whose dyndep file has already been merged in. Without
-    // this we'd re-merge (and re-collide-against-self) every loop turn.
-    let mut dyndep_loaded: HashSet<usize> = HashSet::new();
 
     // Cross-invocation persistence via `.ninja_log`. We load whatever the
     // last run wrote so a header touch (or command change) two builds ago
     // still triggers a rebuild today, then keep a writer open to append
     // fresh entries as edges complete.
-    let prev_log = log::load(".ninja_log");
-    let mut log_writer = (!opts.dry_run).then(|| log::Writer::new(".ninja_log"));
-
-    // Per-edge expanded command (used for both hashing and dispatch). We
-    // compute it up front so we can both seed cross-invocation dirtiness
-    // and avoid re-expanding the same command at completion time.
-    let mut command_hashes: Vec<u64> = vec![0; plan.len()];
-    for (slot, &edge_idx) in plan.iter().enumerate() {
-        let edge = &edges[edge_idx];
-        if edge.is_phony() {
-            continue;
-        }
-        let Some(rule) = state.rules.get(&edge.rule) else {
-            continue;
-        };
-        let raw = rule
-            .bindings
-            .get("command")
-            .map(|s| s.as_str())
-            .unwrap_or("");
-        let cmd = expand_in_edge(state, edge, raw);
-        command_hashes[slot] = log::hash_command(&cmd);
+    let log_path = state.record_path(".ninja_log");
+    if !opts.dry_run {
+        ensure_parent_dir(&log_path);
     }
+    let prev_log = log::load(&log_path);
+    let mut log_writer = (!opts.dry_run).then(|| log::Writer::new(&log_path));
 
-    // Initial node dirtiness — kept deliberately minimal:
-    //   - phony edges with no inputs are dirty only when an output is
-    //     missing ('.FORCE'-style nodes); existing outputs alias real files;
-    //   - everything else starts clean and the dispatch-time
-    //      check (combined with each completed edge's
-    //     dirty-output update) decides whether downstream work fires.
+    // Nodes start clean, apart from the few that `mark_dirty` finds. The check
+    // at dispatch, after the dyndep file has supplied any `restat` binding and
+    // more inputs, decides whether an edge runs.
+    let mut command_hashes: Vec<Option<u64>> = vec![None; edge_count];
     let mut dirty: HashSet<String> = HashSet::new();
     let mut phony_mtimes = HashMap::new();
-    for &edge_idx in plan.iter() {
-        let edge = &edges[edge_idx];
-        if is_zero_input_phony(edge) && phony_output_missing(edge, &mut files) {
-            for o in edge.outputs.iter().chain(&edge.implicit_outputs) {
-                dirty.insert(o.clone());
-            }
-        }
-    }
-
-    // Compare output times at dispatch, after the dyndep file has supplied
-    // any restat binding and additional inputs for the edge.
-    for (slot, &edge_idx) in plan.iter().enumerate() {
-        let edge = &edges[edge_idx];
-        if edge.is_phony() || is_generator(state, edge) {
-            continue;
-        }
-        let new_hash = command_hashes[slot];
-        for out in edge.outputs.iter().chain(&edge.implicit_outputs) {
-            if !prev_log
-                .entries
-                .get(out)
-                .is_some_and(|entry| entry.command_hash == new_hash)
-            {
-                dirty.insert(out.clone());
-            }
-        }
-    }
+    mark_dirty(&state, &plan.order, &prev_log, &ran, &mut command_hashes, &mut dirty, &mut files);
 
     loop {
         // Dispatch every ready edge up to the parallelism cap. We stop
@@ -529,97 +460,81 @@ fn schedule(
         // — let in-flight jobs drain so their output is preserved.
         let stop_dispatching =
             failure_count >= failure_limit || interrupted || dyndep_failure.is_some() || deps_failure.is_some();
-        let mut dyndep_producer_completed_inline = false;
+        let mut progressed = false;
+        let mut load_again = false;
         if !stop_dispatching {
-            // Eagerly merge every loadable dyndep file before deciding
-            // which edges to dispatch. Loading them up-front means a
-            // "multiple rules generate X" collision is detected as
-            // soon as the producing files exist on disk, and *before*
-            // either consumer commits to running.
-            for (slot, &edge_idx) in plan.iter().enumerate() {
-                if blocked[slot] {
-                    continue;
-                }
-                if let Some(dd_path) = edges[edge_idx].dyndep.clone()
-                    && !dyndep_loaded.contains(&edge_idx)
-                    && state
-                        .producers
-                        .get(&dd_path)
-                        .and_then(|producer| idx_in_plan.get(producer))
-                        .is_none_or(|&slot| done[slot])
-                    && std::path::Path::new(&dd_path).exists()
-                {
-                    match merge_dyndep(
-                        &mut edges,
-                        edge_idx,
-                        &dd_path,
-                        &mut producers,
-                        &mut dyndep_cache,
-                    ) {
-                        Ok(()) => {
-                            files.read_edge(&edges[edge_idx]);
-                            dyndep_loaded.insert(edge_idx);
-                        }
-                        Err(e) => {
-                            dyndep_failure = Some(e);
-                            break;
-                        }
+            // Load every dyndep file that is ready before deciding which edges
+            // to dispatch, as each may add to what the others wait for.
+            let ready: Vec<String> = dyndeps.pending(|index| position[index].is_some())
+                .filter(|path| state.producers.get(*path).is_none_or(|&producer| done[producer]) && is_file(path))
+                .map(str::to_string)
+                .collect();
+            let mut changed = false;
+            for path in ready {
+                match dyndeps.load(&mut state, &path) {
+                    Ok(added) => changed |= added,
+                    Err(error) => {
+                        dyndep_failure = Some(error);
+                        break;
                     }
+                }
+            }
+            if changed && dyndep_failure.is_none() {
+                match plan_recorded(&state, targets, &dyndeps, &deps_log, &mut files) {
+                    Ok(updated) => {
+                        // An edge that was up to date may read a file that is
+                        // now known to be made in this build. Check it again.
+                        for &index in &plan.order {
+                            if started[index] && !ran[index] {
+                                started[index] = false;
+                                done[index] = false;
+                            }
+                        }
+                        let known = command_count(&state, &plan.order);
+                        plan = updated;
+                        Wiring { dependents, remaining, position } = wire(&state, &plan, &done);
+                        for &index in &failed {
+                            block(index, &dependents, &mut blocked);
+                        }
+                        mark_dirty(&state, &plan.order, &prev_log, &ran, &mut command_hashes, &mut dirty, &mut files);
+                        status.total += command_count(&state, &plan.order) - known;
+                    }
+                    Err(error) => dyndep_failure = Some(error),
                 }
             }
             if dyndep_failure.is_some() {
                 continue;
             }
-            // Detect dyndep collisions before dispatching ordinary consumers.
-            // A producer with its own dyndep must be able to run once that
-            // dependency is ready.
-            let pending_dyndep_producers: HashSet<usize> = edges
-                .iter()
-                .filter_map(|e| e.dyndep.as_deref())
-                .filter_map(|p| state.producers.get(p))
-                .copied()
-                .filter(|prod| {
-                    in_plan.contains(prod)
-                        && idx_in_plan.get(prod).is_some_and(|s| !done[*s] && !blocked[*s])
-                })
-                .collect();
-
-            for slot in 0..plan.len() {
-                if started[slot] || blocked[slot] || remaining[slot] > 0 {
+            for slot in 0..plan.order.len() {
+                let edge_idx = plan.order[slot];
+                if started[edge_idx] || blocked[edge_idx] || remaining[edge_idx] > 0 {
                     continue;
                 }
                 if in_flight >= jobs {
                     break;
                 }
-                let edge_idx = plan[slot];
-                if let Some(path) = &edges[edge_idx].dyndep {
-                    let waiting_for_metadata = state
-                        .producers
-                        .get(path)
-                        .is_some_and(|producer| pending_dyndep_producers.contains(producer));
-                    if waiting_for_metadata
-                        || (!pending_dyndep_producers.is_empty()
-                            && !pending_dyndep_producers.contains(&edge_idx))
-                    {
-                        continue;
+                if let Some(path) = &state.edges[edge_idx].dyndep
+                    && !dyndeps.is_loaded(path)
+                {
+                    if is_file(path) {
+                        // Its producer was up to date, and this pass passed it.
+                        load_again = true;
+                        break;
                     }
-                    if !dyndep_loaded.contains(&edge_idx) {
-                        if opts.dry_run {
-                            preview_failure.get_or_insert_with(|| (preview.len(), path.clone()));
-                        } else {
-                            dyndep_failure =
-                                Some(format!("error: loading '{path}': dyndep file is missing"));
-                            break;
-                        }
+                    if opts.dry_run {
+                        preview_failure.get_or_insert_with(|| (preview.len(), path.clone()));
+                    } else {
+                        dyndep_failure = Some(format!("error: loading '{path}': dyndep file is missing"));
+                        break;
                     }
                 }
                 // Pool capacity check. Only real (non-phony) edges
                 // count against a pool — phonies don't spawn work.
-                let pool_name = pool_for_edge(state, &edges[edge_idx]);
+                let pool_name = pool_for_edge(&state, &state.edges[edge_idx]);
                 if let Some(name) = pool_name.as_deref()
-                    && !edges[edge_idx].is_phony()
+                    && !state.edges[edge_idx].is_phony()
                 {
-                    let cap = pool_depths.get(name).copied().unwrap_or(if name == "console" {
+                    let cap = state.pools.get(name).copied().unwrap_or(if name == "console" {
                         1
                     } else {
                         usize::MAX
@@ -636,14 +551,14 @@ fn schedule(
                 // console is locked (defensive — synchronous console
                 // execution makes this unreachable in practice).
                 let is_console_now =
-                    !edges[edge_idx].is_phony() && is_console_edge(state, &edges[edge_idx]);
+                    !state.edges[edge_idx].is_phony() && is_console_edge(&state, &state.edges[edge_idx]);
                 if is_console_now && in_flight > 0 {
                     continue;
                 }
-                if !is_console_now && !edges[edge_idx].is_phony() && status.console_locked() {
+                if !is_console_now && !state.edges[edge_idx].is_phony() && status.console_locked() {
                     continue;
                 }
-                let edge = edges[edge_idx].clone();
+                let edge = state.edges[edge_idx].clone();
                 if edge.is_phony() {
                     let newest_input = newest_input_mtime(&edge, &phony_mtimes, &mut files);
                     let input_dirty = edge
@@ -659,19 +574,23 @@ fn schedule(
                     }
                     // Phony "completes" instantly; mark done inline so we
                     // can dispatch its dependents on this same loop turn.
-                    started[slot] = true;
-                    dyndep_producer_completed_inline |= pending_dyndep_producers.contains(&edge_idx);
-                    complete_slot(slot, &dependents, &mut done, &mut remaining);
+                    started[edge_idx] = true;
+                    progressed = true;
+                    complete(edge_idx, &dependents, &mut done, &mut remaining);
                     continue;
                 }
-                let restat = rule_has_restat(state, &edge);
-                let needs = edge_needs_run(state, &edge, recorded[slot].inputs.as_deref(), &mut files, &dirty, &phony_mtimes, &prev_log, restat);
+                let restat = rule_has_restat(&state, &edge);
+                if edge.dyndep.is_some() && plan.recorded[slot].inputs.is_none() {
+                    plan.recorded[slot].inputs = load_discovered(&state, &edge, &deps_log, &mut files)?;
+                }
+                let needs = edge_needs_run(&state, &edge, plan.recorded[slot].inputs.as_deref(), &mut files, &dirty, &phony_mtimes, &prev_log, restat);
                 if !needs || opts.dry_run {
                     if needs {
-                        let (_, shown) = describe_command(state, &edge, opts)?;
+                        let (_, shown) = describe_command(&state, &edge, opts)?;
                         preview.push(shown);
                     }
-                    started[slot] = true;
+                    started[edge_idx] = true;
+                    ran[edge_idx] = needs;
                     for o in edge.outputs.iter().chain(&edge.implicit_outputs) {
                         if needs {
                             dirty.insert(o.clone());
@@ -679,8 +598,8 @@ fn schedule(
                             dirty.remove(o);
                         }
                     }
-                    dyndep_producer_completed_inline |= pending_dyndep_producers.contains(&edge_idx);
-                    complete_slot(slot, &dependents, &mut done, &mut remaining);
+                    progressed = true;
+                    complete(edge_idx, &dependents, &mut done, &mut remaining);
                     continue;
                 }
                 if watch.is_none() {
@@ -700,14 +619,15 @@ fn schedule(
                 } else {
                     None
                 };
-                started[slot] = true;
-                held_slots[slot] = acquired_slot;
+                started[edge_idx] = true;
+                ran[edge_idx] = true;
+                held_slots[edge_idx] = acquired_slot;
                 in_flight += 1;
                 any_real_work = true;
                 if let Some(name) = pool_name.as_deref() {
                     *pool_in_flight.entry(name.to_string()).or_insert(0) += 1;
                 }
-                let prepared = prepare(state, &edge, opts)?;
+                let prepared = prepare(&state, &edge, opts)?;
                 // Capture explain lines for dirty inputs of this edge.
                 let explain_lines: Vec<String> = if explain {
                     let mut seen = HashSet::new();
@@ -728,18 +648,18 @@ fn schedule(
                     .chain(&edge.implicit_outputs)
                     .map(|path| OutputBeforeRun { path: path.clone(), mtime: files.mtime_of(path) })
                     .collect();
-                running.insert(slot, RunningEdge { outputs, restat, depfile: prepared.depfile.clone(), started: start_times.now() });
+                running.insert(edge_idx, RunningEdge { outputs, restat, depfile: prepared.depfile.clone(), started: start_times.now() });
                 if is_console_now {
                     status.build_started_console(&prepared.shown);
                 } else {
                     status.build_started(&prepared.shown);
                 }
                 let tx = tx.clone();
-                let cmd_hash = command_hashes[slot];
+                let cmd_hash = command_hashes[edge_idx].unwrap_or_default();
                 let send_outcome = move |run_command: fn(&Prepared) -> OutcomeKind| {
                     let kind = run_command(&prepared);
                     let outcome = EdgeOutcome {
-                        slot,
+                        edge: edge_idx,
                         shown: prepared.shown,
                         kind,
                         explain: explain_lines,
@@ -765,9 +685,12 @@ fn schedule(
             }
         }
 
+        if load_again {
+            continue;
+        }
         if in_flight == 0 {
-            let unstarted = started.iter().any(|s| !*s);
-            if unstarted && dyndep_producer_completed_inline {
+            let unstarted = plan.order.iter().any(|&index| !started[index]);
+            if unstarted && progressed && dyndep_failure.is_none() {
                 continue;
             }
             if unstarted && held_slots.iter().any(|s| s.is_some()) {
@@ -802,19 +725,19 @@ fn schedule(
         if watch.as_ref().is_some_and(Watch::interrupted) {
             break;
         }
-        // Sort batched completions by plan slot so output ordering is
+        // Sort batched completions by plan position so output ordering is
         // deterministic when several short edges finish nearly
         // simultaneously. Edges that finish in a different batch
         // i.e. distinct rx.recv() blocks still appear in completion
         // order, preserving the interleaving asserted by test_issue_1418.
-        batch.sort_by_key(|outcome| outcome.slot);
+        batch.sort_by_key(|outcome| position[outcome.edge]);
         for outcome in batch {
             in_flight -= 1;
-            let slot = outcome.slot;
-            let edge_run = running.remove(&slot).expect("a finished edge was running");
+            let edge_idx = outcome.edge;
+            let edge_run = running.remove(&edge_idx).expect("a finished edge was running");
             // Release the pool slot this edge held, if any.
-            if let Some(name) = pool_for_edge(state, &edges[plan[slot]])
-                && !edges[plan[slot]].is_phony()
+            if let Some(name) = pool_for_edge(&state, &state.edges[edge_idx])
+                && !state.edges[edge_idx].is_phony()
                 && let Some(c) = pool_in_flight.get_mut(&name)
             {
                 *c = c.saturating_sub(1);
@@ -823,7 +746,7 @@ fn schedule(
             // next batch — other clients (or our own next dispatch
             // pass) can then claim it.
             if let (Some(c), Some(slot_token)) =
-                (jobserver_client.as_mut(), held_slots[slot].take())
+                (jobserver_client.as_mut(), held_slots[edge_idx].take())
             {
                 c.release(slot_token);
             }
@@ -853,10 +776,10 @@ fn schedule(
                 println!("{line}");
             }
             let edge_was_console =
-                is_console_edge(state, &edges[plan[slot]]) && !edges[plan[slot]].is_phony();
+                is_console_edge(&state, &state.edges[edge_idx]) && !state.edges[edge_idx].is_phony();
             match outcome.kind {
                 OutcomeKind::Ok { combined } => {
-                    complete_slot(slot, &dependents, &mut done, &mut remaining);
+                    complete(edge_idx, &dependents, &mut done, &mut remaining);
                     if edge_was_console {
                         status.build_finished_console(&outcome.shown);
                     } else {
@@ -866,7 +789,7 @@ fn schedule(
                     let entry = log::LogEntry {
                         start_ms: (log::mtime_to_ns(edge_run.started.or(Some(finished))) / 1_000_000) as u64,
                         end_ms: (log::mtime_to_ns(Some(finished)) / 1_000_000) as u64,
-                        mtime_ns: log::mtime_to_ns(edge_run.recorded_mtime(is_generator(state, &edges[plan[slot]]), &mut files)),
+                        mtime_ns: log::mtime_to_ns(edge_run.recorded_mtime(is_generator(&state, &state.edges[edge_idx]), &mut files)),
                         command_hash: outcome.command_hash,
                     };
                     if let Some(writer) = &mut log_writer {
@@ -874,7 +797,7 @@ fn schedule(
                             writer.record(std::slice::from_ref(&output.path), &entry);
                         }
                     }
-                    if let Err(error) = record_cached_deps(state, &edges[plan[slot]], &mut deps_log, &mut files) {
+                    if let Err(error) = record_cached_deps(&state, &state.edges[edge_idx], &mut deps_log, &mut files) {
                         deps_failure.get_or_insert(error);
                     }
                 }
@@ -885,13 +808,8 @@ fn schedule(
                     // A failed edge never releases its dependents. Mark the
                     // subtree as blocked as well, so blocked dyndep producers
                     // do not prevent independent metadata from being loaded.
-                    let mut pending = vec![slot];
-                    while let Some(failed) = pending.pop() {
-                        if !blocked[failed] {
-                            blocked[failed] = true;
-                            pending.extend(&dependents[failed]);
-                        }
-                    }
+                    failed.push(edge_idx);
+                    block(edge_idx, &dependents, &mut blocked);
                     if edge_was_console {
                         // The child wrote any failure detail directly
                         // to the terminal; we still emit the
@@ -914,7 +832,6 @@ fn schedule(
                 OutcomeKind::Interrupted => {
                     interrupted = true;
                 }
-                OutcomeKind::SpawnError(e) => return Err(e),
             }
         }
     }
@@ -965,6 +882,9 @@ fn schedule(
         eprintln!("ninja: build stopped: subcommand failed.");
         return Ok((code, any_real_work));
     }
+    if plan.order.iter().any(|&index| !started[index]) {
+        return Err("error: build stopped: stuck [this is a bug]".to_string());
+    }
     if !any_real_work && !opts.quiet && announce_no_work {
         // Every edge in the plan was either phony or skipped because
         // its outputs were already up to date — match reference ninja
@@ -974,9 +894,98 @@ fn schedule(
     Ok((0, any_real_work))
 }
 
-fn complete_slot(slot: usize, dependents: &[Vec<usize>], done: &mut [bool], remaining: &mut [usize]) {
-    done[slot] = true;
-    for &dependent in &dependents[slot] {
+/// How the planned edges wait for each other, by edge index.
+struct Wiring {
+    dependents: Vec<Vec<usize>>,
+    /// How many edges that are not done each edge waits for.
+    remaining: Vec<usize>,
+    /// Where each planned edge stands in the plan.
+    position: Vec<Option<usize>>,
+}
+
+fn wire(state: &State, plan: &PlannedEdges, done: &[bool]) -> Wiring {
+    let mut dependents = vec![Vec::new(); state.edges.len()];
+    let mut remaining = vec![0; state.edges.len()];
+    let mut position = vec![None; state.edges.len()];
+    for (slot, &index) in plan.order.iter().enumerate() {
+        position[index] = Some(slot);
+    }
+    for (&index, recorded) in plan.order.iter().zip(&plan.recorded) {
+        let edge = &state.edges[index];
+        let mut seen = HashSet::new();
+        for &producer in edge
+            .inputs
+            .iter()
+            .chain(&edge.implicit_inputs)
+            .chain(&edge.order_only_inputs)
+            .chain(&edge.dyndep)
+            .filter_map(|input| state.producers.get(input))
+            .chain(&recorded.producers)
+        {
+            if position[producer].is_some() && seen.insert(producer) {
+                dependents[producer].push(index);
+                remaining[index] += usize::from(!done[producer]);
+            }
+        }
+    }
+    Wiring { dependents, remaining, position }
+}
+
+/// Mark what is known to be out of date before anything runs: outputs whose
+/// logged command differs, and phony edges with no inputs and a missing output
+/// ('.FORCE'-style nodes). An edge that ran has settled its outputs already.
+fn mark_dirty(
+    state: &State,
+    order: &[usize],
+    previous_log: &log::BuildLog,
+    ran: &[bool],
+    command_hashes: &mut [Option<u64>],
+    dirty: &mut HashSet<String>,
+    files: &mut Files,
+) {
+    for &index in order {
+        if ran[index] {
+            continue;
+        }
+        let edge = &state.edges[index];
+        let hash = *command_hashes[index].get_or_insert_with(|| {
+            let command = state.rules.get(&edge.rule).and_then(|rule| rule.bindings.get("command"));
+            match command {
+                Some(command) if !edge.is_phony() => log::hash_command(&expand_in_edge(state, edge, command)),
+                _ => 0,
+            }
+        });
+        if edge.is_phony() {
+            if is_zero_input_phony(edge) && phony_output_missing(edge, files) {
+                dirty.extend(edge.outputs.iter().chain(&edge.implicit_outputs).cloned());
+            }
+        } else if !is_generator(state, edge) {
+            dirty.extend(
+                edge.outputs
+                    .iter()
+                    .chain(&edge.implicit_outputs)
+                    .filter(|output| previous_log.entries.get(*output).is_none_or(|entry| entry.command_hash != hash))
+                    .cloned(),
+            );
+        }
+    }
+}
+
+/// Keep `index` and everything that waits for it from running.
+fn block(index: usize, dependents: &[Vec<usize>], blocked: &mut [bool]) {
+    let mut pending = vec![index];
+    let mut seen = HashSet::new();
+    while let Some(index) = pending.pop() {
+        if seen.insert(index) {
+            blocked[index] = true;
+            pending.extend(&dependents[index]);
+        }
+    }
+}
+
+fn complete(index: usize, dependents: &[Vec<usize>], done: &mut [bool], remaining: &mut [usize]) {
+    done[index] = true;
+    for &dependent in &dependents[index] {
         if !done[dependent] {
             remaining[dependent] -= 1;
         }
@@ -1004,7 +1013,7 @@ fn edge_needs_run(
         .inputs
         .iter()
         .chain(&edge.implicit_inputs)
-        .any(|input| dirty.contains(input))
+        .any(|input| dirty.contains(input) || (files.mtime_of(input).is_none() && !state.producers.contains_key(input)))
     {
         return true;
     }
@@ -1219,48 +1228,6 @@ fn is_console_edge(state: &State, edge: &Edge) -> bool {
     pool_for_edge(state, edge).as_deref() == Some("console")
 }
 
-/// Load (or fetch from cache) the dyndep file at `path`, locate the
-/// entry whose explicit output matches one of `edges[idx]`'s outputs,
-/// and merge the discovered implicit outputs + inputs into the edge.
-/// On a duplicate output a "multiple rules generate X" string is
-/// returned so the scheduler can short-circuit.
-fn merge_dyndep(
-    edges: &mut [Edge],
-    idx: usize,
-    path: &str,
-    producers: &mut HashMap<String, usize>,
-    cache: &mut HashMap<String, dyndep::DyndepFile>,
-) -> Result<(), String> {
-    if !cache.contains_key(path) {
-        cache.insert(path.to_string(), read_dyndep(path)?);
-    }
-    let ddf = &cache[path];
-    let edge = &mut edges[idx];
-    let Some(entry) = ddf.entry_for(&edge.outputs) else {
-        return Ok(());
-    };
-    for new_out in &entry.implicit_outputs {
-        if producers.contains_key(new_out) {
-            return Err(format!("multiple rules generate {new_out}"));
-        }
-        producers.insert(new_out.clone(), idx);
-        edge.implicit_outputs.push(new_out.clone());
-    }
-    for new_in in &entry.implicit_inputs {
-        edge.implicit_inputs.push(new_in.clone());
-    }
-    if entry.restat {
-        edge.bindings.insert("restat".to_string(), "1".to_string());
-    }
-    Ok(())
-}
-
-fn read_dyndep(path: &str) -> Result<dyndep::DyndepFile, String> {
-    let source =
-        std::fs::read_to_string(path).map_err(|e| format!("loading dyndep '{path}': {e}"))?;
-    dyndep::parse(&source).map_err(|e| format!("dyndep '{path}': {e}"))
-}
-
 /// Everything needed to run an edge in a worker thread, pre-resolved on
 /// the main thread so the worker does no graph access.
 struct Prepared {
@@ -1394,7 +1361,7 @@ enum Event {
 }
 
 struct EdgeOutcome {
-    slot: usize,
+    edge: usize,
     shown: String,
     kind: OutcomeKind,
     explain: Vec<String>,
@@ -1407,7 +1374,6 @@ enum OutcomeKind {
     Ok { combined: Vec<u8> },
     Failed { code: u8, combined: Vec<u8> },
     Interrupted,
-    SpawnError(String),
 }
 
 /// Worker-side: write the rspfile, spawn the command, capture output,
@@ -1417,7 +1383,7 @@ fn execute(p: &Prepared) -> OutcomeKind {
     if let Some((path, content)) = &p.rspfile {
         ensure_parent_dir(path);
         if let Err(e) = std::fs::write(path, content) {
-            return OutcomeKind::SpawnError(format!("rspfile '{path}': {e}"));
+            return not_started(p, &format!("rspfile '{path}': {e}"));
         }
     }
 
@@ -1429,7 +1395,7 @@ fn execute(p: &Prepared) -> OutcomeKind {
 
     let output = match result {
         Ok(o) => o,
-        Err(e) => return OutcomeKind::SpawnError(format!("failed to spawn: {e}")),
+        Err(e) => return not_started(p, &format!("failed to spawn: {e}")),
     };
 
     let mut combined = output.stdout;
@@ -1456,6 +1422,12 @@ fn execute(p: &Prepared) -> OutcomeKind {
     OutcomeKind::Failed { code, combined: buf }
 }
 
+/// A command that never ran is a failed one, so that the build waits for the others.
+fn not_started(p: &Prepared, reason: &str) -> OutcomeKind {
+    let combined = format!("FAILED: [code=1] {} \n{}\nninja: {reason}\n", p.outputs, p.command).into_bytes();
+    OutcomeKind::Failed { code: 1, combined }
+}
+
 /// Console-pool variant of `execute`: spawns the subprocess with
 /// stdin/stdout/stderr inherited from ninja so the child owns the
 /// terminal. Returns an `OutcomeKind` with empty `combined` on success
@@ -1466,7 +1438,7 @@ fn execute_console(p: &Prepared) -> OutcomeKind {
     if let Some((path, content)) = &p.rspfile {
         ensure_parent_dir(path);
         if let Err(e) = std::fs::write(path, content) {
-            return OutcomeKind::SpawnError(format!("rspfile '{path}': {e}"));
+            return not_started(p, &format!("rspfile '{path}': {e}"));
         }
     }
 
@@ -1478,7 +1450,7 @@ fn execute_console(p: &Prepared) -> OutcomeKind {
 
     let status = match result {
         Ok(s) => s,
-        Err(e) => return OutcomeKind::SpawnError(format!("failed to spawn: {e}")),
+        Err(e) => return not_started(p, &format!("failed to spawn: {e}")),
     };
 
     if status.success() {

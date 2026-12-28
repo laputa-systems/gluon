@@ -3,9 +3,10 @@
 //! upgrade in place (target: `test_issue_2048`).
 
 use crate::build::log::{self, BuildLog};
+use crate::graph::State;
 
-pub(super) fn run() -> Result<u8, String> {
-    let log_path = ".ninja_log";
+pub(super) fn run(state: &State) -> Result<u8, String> {
+    let log_path = &state.record_path(".ninja_log");
     let log: BuildLog = log::load(log_path);
     if log.too_old {
         // Reference ninja deletes the unreadable log so the next build

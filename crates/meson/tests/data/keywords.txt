@@ -1,0 +1,241 @@
+# The keyword arguments of each function and method that Gluon has, as Meson 1.12.1 declares them
+# (typed_kwargs, permittedKwargs and noKwargs). "*" stands for any. Update it with tests/upstream/PINS.
+function add_global_arguments: language native
+function add_global_link_arguments: language native
+function add_languages: native required
+function add_project_arguments: language native
+function add_project_dependencies: language native
+function add_project_link_arguments: language native
+function add_test_setup: env exclude_suites exe_wrapper gdb is_default timeout_multiplier
+function alias_target:
+function assert:
+function benchmark: args depends env expected_exitcode expected_fail priority protocol should_fail suite timeout verbose workdir
+function both_libraries: build_by_default build_rpath build_subdir c_args c_pch c_shared_args c_static_args cpp_args cpp_pch cpp_shared_args cpp_static_args cs_args cs_shared_args cs_static_args cuda_args cuda_shared_args cuda_static_args cython_args cython_shared_args cython_static_args d_args d_debug d_import_dirs d_module_versions d_shared_args d_static_args d_unittest darwin_versions dependencies extra_files fortran_args fortran_shared_args fortran_static_args gnu_symbol_visibility implicit_include_directories include_directories install install_dir install_mode install_rpath install_tag install_vala_gir install_vala_header install_vala_vapi java_args linearasm_args linearasm_shared_args linearasm_static_args link_args link_depends link_early_args link_language link_whole link_with masm_args masm_shared_args masm_static_args name_prefix name_suffix nasm_args nasm_shared_args nasm_static_args native objc_args objc_shared_args objc_static_args objcpp_args objcpp_shared_args objcpp_static_args objects override_options pic prelink resources rust_abi rust_args rust_crate_type rust_dependency_map rust_shared_args rust_static_args shortname sources soversion swift_args swift_interoperability_mode swift_module_name swift_shared_args swift_static_args vala_args vala_gir vala_header vala_shared_args vala_static_args vala_vapi version vs_module_defs win_subsystem
+function build_target: android_exe_type build_by_default build_rpath build_subdir c_args c_pch c_shared_args c_static_args cpp_args cpp_pch cpp_shared_args cpp_static_args cs_args cs_shared_args cs_static_args cuda_args cuda_shared_args cuda_static_args cython_args cython_shared_args cython_static_args d_args d_debug d_import_dirs d_module_versions d_shared_args d_static_args d_unittest darwin_versions dependencies export_dynamic extra_files fortran_args fortran_shared_args fortran_static_args gnu_symbol_visibility gui_app implib implicit_include_directories include_directories install install_dir install_mode install_rpath install_tag install_vala_gir install_vala_header install_vala_vapi java_args java_resources linearasm_args linearasm_shared_args linearasm_static_args link_args link_depends link_early_args link_language link_whole link_with main_class masm_args masm_shared_args masm_static_args name_prefix name_suffix nasm_args nasm_shared_args nasm_static_args native objc_args objc_shared_args objc_static_args objcpp_args objcpp_shared_args objcpp_static_args objects override_options pic pie prelink resources rust_abi rust_args rust_crate_type rust_dependency_map rust_shared_args rust_static_args shortname sources soversion swift_args swift_interoperability_mode swift_module_name swift_shared_args swift_static_args target_type vala_args vala_gir vala_header vala_shared_args vala_static_args vala_vapi version vs_module_defs win_subsystem
+function configuration_data:
+function configure_file: build_subdir capture command configuration copy depfile encoding format input install install_dir install_mode install_tag macro_name output output_format
+function custom_target: build_always build_always_stale build_by_default build_subdir capture command console depend_files depends depfile env feed input install install_dir install_mode install_tag output
+function debug:
+function declare_dependency: compile_args d_import_dirs d_module_versions dependencies extra_files include_directories link_args link_whole link_with objects sources variables version
+function dependency: allow_fallback cmake_args cmake_module_path cmake_package_version components default_options disabler fallback include_type language main method modules native not_found_message optional_modules private_headers required static version
+function disabler:
+function environment: method separator
+function error:
+function executable: android_exe_type build_by_default build_rpath build_subdir c_args c_pch cpp_args cpp_pch cs_args cuda_args cython_args d_args d_debug d_import_dirs d_module_versions d_unittest dependencies export_dynamic extra_files fortran_args gnu_symbol_visibility gui_app implib implicit_include_directories include_directories install install_dir install_mode install_rpath install_tag install_vala_gir install_vala_header install_vala_vapi java_args linearasm_args link_args link_depends link_early_args link_language link_whole link_with masm_args name_prefix name_suffix nasm_args native objc_args objcpp_args objects override_options pie resources rust_args rust_crate_type rust_dependency_map sources swift_args swift_interoperability_mode swift_module_name vala_args vala_gir vala_header vala_vapi vs_module_defs win_subsystem
+function files:
+function find_program: default_options dirs disabler native required version version_argument
+function generator: arguments capture depends depfile output
+function get_option:
+function get_variable:
+function import: disabler required
+function include_directories: is_system
+function install_data: follow_symlinks install_dir install_mode install_tag preserve_path rename sources
+function install_emptydir: install_mode install_tag
+function install_headers: follow_symlinks install_dir install_mode install_tag preserve_path subdir
+function install_man: install_dir install_mode install_tag locale
+function install_subdir: exclude_directories exclude_files follow_symlinks install_dir install_mode install_tag strip_directory
+function install_symlink: install_dir install_tag pointing_to
+function is_disabler:
+function is_variable:
+function jar: build_by_default build_subdir c_args cpp_args cs_args cuda_args cython_args d_args dependencies extra_files fortran_args implicit_include_directories include_directories install install_dir install_mode install_tag java_args java_resources linearasm_args link_with main_class masm_args nasm_args native objc_args objcpp_args objects override_options resources rust_args sources swift_args vala_args
+function join_paths:
+function library: build_by_default build_rpath build_subdir c_args c_pch c_shared_args c_static_args cpp_args cpp_pch cpp_shared_args cpp_static_args cs_args cs_shared_args cs_static_args cuda_args cuda_shared_args cuda_static_args cython_args cython_shared_args cython_static_args d_args d_debug d_import_dirs d_module_versions d_shared_args d_static_args d_unittest darwin_versions dependencies extra_files fortran_args fortran_shared_args fortran_static_args gnu_symbol_visibility implicit_include_directories include_directories install install_dir install_mode install_rpath install_tag install_vala_gir install_vala_header install_vala_vapi java_args linearasm_args linearasm_shared_args linearasm_static_args link_args link_depends link_early_args link_language link_whole link_with masm_args masm_shared_args masm_static_args name_prefix name_suffix nasm_args nasm_shared_args nasm_static_args native objc_args objc_shared_args objc_static_args objcpp_args objcpp_shared_args objcpp_static_args objects override_options pic prelink resources rust_abi rust_args rust_crate_type rust_dependency_map rust_shared_args rust_static_args shortname sources soversion swift_args swift_interoperability_mode swift_module_name swift_shared_args swift_static_args vala_args vala_gir vala_header vala_shared_args vala_static_args vala_vapi version vs_module_defs win_subsystem
+function message:
+function project: default_options license license_files meson_version subproject_dir version
+function range:
+function run_command: capture check console env
+function run_target: command depends env
+function set_variable:
+function shared_library: build_by_default build_rpath build_subdir c_args c_pch cpp_args cpp_pch cs_args cuda_args cython_args d_args d_debug d_import_dirs d_module_versions d_unittest darwin_versions dependencies extra_files fortran_args gnu_symbol_visibility implicit_include_directories include_directories install install_dir install_mode install_rpath install_tag install_vala_gir install_vala_header install_vala_vapi java_args linearasm_args link_args link_depends link_early_args link_language link_whole link_with masm_args name_prefix name_suffix nasm_args native objc_args objcpp_args objects override_options resources rust_abi rust_args rust_crate_type rust_dependency_map shortname sources soversion swift_args swift_interoperability_mode swift_module_name vala_args vala_gir vala_header vala_vapi version vs_module_defs win_subsystem
+function shared_module: build_by_default build_rpath build_subdir c_args c_pch cpp_args cpp_pch cs_args cuda_args cython_args d_args d_debug d_import_dirs d_module_versions d_unittest dependencies extra_files fortran_args gnu_symbol_visibility implicit_include_directories include_directories install install_dir install_mode install_rpath install_tag install_vala_gir install_vala_header install_vala_vapi java_args linearasm_args link_args link_depends link_early_args link_language link_whole link_with masm_args name_prefix name_suffix nasm_args native objc_args objcpp_args objects override_options resources rust_abi rust_args rust_crate_type rust_dependency_map sources swift_args swift_interoperability_mode swift_module_name vala_args vala_gir vala_header vala_vapi vs_module_defs win_subsystem
+function static_library: build_by_default build_rpath build_subdir c_args c_pch cpp_args cpp_pch cs_args cuda_args cython_args d_args d_debug d_import_dirs d_module_versions d_unittest dependencies extra_files fortran_args gnu_symbol_visibility implicit_include_directories include_directories install install_dir install_mode install_rpath install_tag install_vala_gir install_vala_header install_vala_vapi java_args linearasm_args link_args link_depends link_early_args link_language link_whole link_with masm_args name_prefix name_suffix nasm_args native objc_args objcpp_args objects override_options pic prelink resources rust_abi rust_args rust_crate_type rust_dependency_map sources swift_args swift_interoperability_mode swift_module_name vala_args vala_gir vala_header vala_vapi
+function structured_sources:
+function subdir: if_found
+function subdir_done:
+function subproject: default_options native required version
+function summary: bool_yn list_sep section
+function test: args depends env expected_exitcode expected_fail is_parallel priority protocol should_fail suite timeout verbose workdir
+function unset_variable:
+function vcs_tag: command fallback input install install_dir install_mode install_tag output replace_string
+function warning:
+bool to_int:
+bool to_string:
+both_libs get_shared_lib:
+both_libs get_static_lib:
+both_libs name:
+build_machine cpu:
+build_machine cpu_family:
+build_machine endian:
+build_machine kernel:
+build_machine subsystem:
+build_machine system:
+build_tgt extract_all_objects: recursive
+build_tgt extract_objects:
+build_tgt found:
+build_tgt full_path:
+build_tgt name:
+build_tgt outdir:
+build_tgt path:
+build_tgt private_dir_include:
+cfg_data get:
+cfg_data get_unquoted:
+cfg_data has:
+cfg_data keys:
+cfg_data merge_from:
+cfg_data set: description
+cfg_data set10: description
+cfg_data set_quoted: description
+compiler alignment: args dependencies prefix
+compiler check_header: args dependencies include_directories no_builtin_args prefix required
+compiler cmd_array:
+compiler compiles: args dependencies include_directories name no_builtin_args required werror
+compiler compute_int: args dependencies guess high include_directories low no_builtin_args prefix
+compiler find_library: dirs disabler has_headers header_args header_dependencies header_include_directories header_no_builtin_args header_prefix header_required required static
+compiler first_supported_argument:
+compiler first_supported_link_argument:
+compiler get_argument_syntax:
+compiler get_define: args dependencies include_directories no_builtin_args prefix
+compiler get_id:
+compiler get_linker_id:
+compiler get_supported_arguments: checked
+compiler get_supported_function_attributes:
+compiler get_supported_link_arguments:
+compiler has_argument: required
+compiler has_define: args dependencies include_directories no_builtin_args prefix
+compiler has_function: args dependencies include_directories no_builtin_args prefix required
+compiler has_function_attribute: required
+compiler has_header: args dependencies include_directories no_builtin_args prefix required
+compiler has_header_symbol: args dependencies include_directories no_builtin_args prefix required
+compiler has_link_argument: required
+compiler has_member: args dependencies include_directories no_builtin_args prefix required
+compiler has_members: args dependencies include_directories no_builtin_args prefix required
+compiler has_multi_arguments: required
+compiler has_multi_link_arguments: required
+compiler has_type: args dependencies include_directories no_builtin_args prefix required
+compiler links: args dependencies include_directories name no_builtin_args required werror
+compiler preprocess: compile_args dependencies depends include_directories output
+compiler run: args dependencies include_directories name no_builtin_args required werror
+compiler sizeof: args dependencies include_directories no_builtin_args prefix
+compiler symbols_have_underscore_prefix:
+compiler version:
+custom_idx full_path:
+custom_tgt full_path:
+custom_tgt to_list:
+dep as_link_whole:
+dep as_system:
+dep found:
+dep get_configtool_variable:
+dep get_pkgconfig_variable: default define_variable
+dep get_variable: cmake configtool default_value internal pkgconfig pkgconfig_define system
+dep include_type:
+dep name:
+dep partial_dependency: compile_args includes link_args links sources
+dep type_name:
+dep version:
+dict get:
+dict has_key:
+dict keys:
+dict values:
+env append: separator
+env prepend: separator
+env set: separator
+env unset:
+external_program found:
+external_program full_path:
+external_program path:
+external_program version:
+feature allowed:
+feature auto:
+feature disable_auto_if:
+feature disable_if: error_message
+feature disabled:
+feature enable_auto_if:
+feature enable_if: error_message
+feature enabled:
+feature require: error_message
+file full_path:
+generator process: depends env extra_args preserve_path_from
+int is_even:
+int is_odd:
+int to_string: fill format
+list contains:
+list flatten:
+list get:
+list length:
+meson add_devenv: method separator
+meson add_dist_script:
+meson add_install_script: dry_run install_tag skip_if_destdir
+meson add_postconf_script:
+meson backend:
+meson build_root:
+meson can_run_host_binaries:
+meson current_build_dir:
+meson current_source_dir:
+meson get_compiler: native
+meson get_cross_property:
+meson get_external_property: native
+meson global_build_root:
+meson global_source_root:
+meson has_external_property: native
+meson install_dependency_manifest:
+meson is_cross_build:
+meson is_subproject:
+meson is_unity:
+meson override_dependency: native static
+meson override_find_program: native
+meson project_build_root:
+meson project_license:
+meson project_license_files:
+meson project_name:
+meson project_source_root:
+meson project_version:
+meson source_root:
+meson version:
+module fs.as_posix:
+module fs.copyfile: build_subdir install install_dir install_mode install_tag
+module fs.exists:
+module fs.expanduser:
+module fs.hash:
+module fs.is_absolute:
+module fs.is_dir:
+module fs.is_file:
+module fs.is_samepath:
+module fs.is_symlink:
+module fs.name:
+module fs.parent:
+module fs.read: encoding
+module fs.relative_to:
+module fs.replace_suffix:
+module fs.size:
+module fs.stem:
+module fs.suffix:
+module i18n.gettext: args data_dirs install install_dir languages msgfmt_args preset
+module i18n.merge_file: args build_by_default data_dirs input install install_dir install_tag output po_dir type
+module pkgconfig.generate: cflags_private conflicts d_module_versions dataonly description extra_cflags filebase install_dir libraries libraries_private license name requires requires_private subdirs unescaped_uninstalled_variables unescaped_variables uninstalled_variables url variables version
+module python.find_installation: disabler modules pure required
+module rust.bindgen: args bindgen_version c_args dependencies include_directories input language output output_inline_wrapper
+module rust.proc_macro: dependencies extra_files link_args link_depends link_with override_options rust_args rust_dependency_map sources
+module rust.test: args dependencies depends env expected_exitcode expected_fail is_parallel link_whole link_with priority protocol rust_args should_fail suite timeout verbose workdir
+module wayland.find_protocol: state version
+module wayland.scan_xml: client include_core_only public server
+runresult compiled:
+runresult returncode:
+runresult stderr:
+runresult stdout:
+str contains:
+str endswith:
+str format:
+str join:
+str replace:
+str split:
+str splitlines:
+str startswith:
+str strip:
+str substring:
+str to_int:
+str to_lower:
+str to_upper:
+str underscorify:
+str version_compare:
+subproject found:
+subproject get_variable:

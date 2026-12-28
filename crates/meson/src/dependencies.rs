@@ -4,63 +4,109 @@ use crate::objects::*;
 use crate::vm::*;
 /// Dependency detection: pkg-config, cmake, config-tool, system library.
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::process::Command;
 
-/// Resolve the pkg-config command, honoring meson.override_find_program('pkg-config', ...).
-fn pkgconfig_command(vm: &VM) -> String {
-    if let Some(Object::ExternalProgram(p)) = vm.build_data.find_program_overrides.get("pkg-config")
-    {
-        if p.found && !p.path.is_empty() {
-            return p.path.clone();
-        }
-    }
-    "pkg-config".to_string()
+/// How to ask pkg-config: the command and the variables that it gets.
+pub(crate) struct PkgConfig {
+    command: Vec<String>,
+    environment: Vec<(&'static str, String)>,
 }
 
-/// Run a pkg-config invocation, working around missing shebang interpreters (e.g. in
-/// hermetic build sandboxes where `/usr/bin/env` is absent).
-fn run_pkgconfig(cmd: &str, args: &[&str]) -> Option<std::process::Output> {
-    match Command::new(cmd).args(args).output() {
-        Ok(o) => Some(o),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            // Likely a script with a shebang we cannot resolve. Read the shebang
-            // and re-exec via the named interpreter found on PATH.
-            let mut buf = [0u8; 256];
-            use std::io::Read;
-            let mut f = std::fs::File::open(cmd).ok()?;
-            let n = f.read(&mut buf).ok()?;
-            let head = std::str::from_utf8(&buf[..n]).ok()?;
-            if !head.starts_with("#!") {
-                return None;
-            }
-            let line = head.lines().next()?.trim_start_matches("#!").trim();
-            // Examples:  /usr/bin/env python3   |   /usr/bin/python3   |   /bin/sh -e
-            let mut parts = line.split_whitespace();
-            let interp_path = parts.next()?;
-            let mut argv: Vec<String> = Vec::new();
-            // Strip /usr/bin/env wrapper - it's the most common reason this path fails.
-            if interp_path.ends_with("/env") {
-                if let Some(real) = parts.next() {
-                    argv.push(real.to_string());
-                }
-            } else {
-                let basename = std::path::Path::new(interp_path)
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or(interp_path);
-                argv.push(basename.to_string());
-            }
-            for extra in parts {
-                argv.push(extra.to_string());
-            }
-            let interp = argv.remove(0);
-            argv.push(cmd.to_string());
-            for a in args {
-                argv.push((*a).to_string());
-            }
-            Command::new(&interp).args(&argv).output().ok()
+impl PkgConfig {
+    /// None if there is none for the machine that the result runs on.
+    pub(crate) fn find(vm: &VM, native: bool) -> Option<Self> {
+        let command = match vm.build_data.find_program_overrides.get("pkg-config") {
+            Some(Object::ExternalProgram(p)) if p.found && !p.path.is_empty() => vec![p.path.clone()],
+            _ => vm.machines.tool(native, "pkg-config", "PKG_CONFIG")?,
+        };
+        let mut environment = Vec::new();
+        // The option starts out as the variable, and replaces it.
+        if vm.options.contains_key("pkg_config_path") {
+            environment.push(("PKG_CONFIG_PATH", crate::backend::option_string_array(&vm.options, "pkg_config_path").join(":")));
         }
-        Err(_) => None,
+        let property = |name: &str| match vm.machines.of(native).get("properties", name)? {
+            Object::Array(items) => Some(items.iter().map(Object::to_string_value).collect::<Vec<_>>().join(":")),
+            value => Some(value.to_string_value()),
+        };
+        environment.extend(property("sys_root").map(|dir| ("PKG_CONFIG_SYSROOT_DIR", dir)));
+        environment.extend(property("pkg_config_libdir").map(|dirs| ("PKG_CONFIG_LIBDIR", dirs)));
+        Some(Self { command, environment })
+    }
+
+    fn run(&self, args: &[&str]) -> Option<String> {
+        let output = self.output(args)?;
+        output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+    }
+
+    fn words(&self, args: &[&str]) -> Option<Vec<String>> {
+        self.run(args).map(|output| crate::options::split_shell_args(&output))
+    }
+
+    /// The value of a variable, with others defined as in `pkgconfig_define:`.
+    pub(crate) fn variable(&self, package: &str, name: &str, define: &[String]) -> Option<String> {
+        let define: Vec<String> = define.chunks_exact(2).map(|pair| format!("--define-variable={}={}", pair[0], pair[1])).collect();
+        let variable = format!("--variable={name}");
+        let args: Vec<&str> = define.iter().map(String::as_str).chain([variable.as_str(), package]).collect();
+        let value = self.run(&args)?;
+        // An empty one is as good as none, unless the package names it.
+        let is_named = || self.run(&["--print-variables", package]).is_some_and(|names| names.lines().any(|line| line.trim() == name));
+        (!value.is_empty() || is_named()).then_some(value)
+    }
+
+    fn command(&self, program: &str) -> Command {
+        let mut command = Command::new(program);
+        command.envs(self.environment.iter().map(|(name, value)| (name, value)));
+        command
+    }
+
+    /// Run it, working around missing shebang interpreters (e.g. in hermetic
+    /// build sandboxes where `/usr/bin/env` is absent).
+    fn output(&self, args: &[&str]) -> Option<std::process::Output> {
+        let (cmd, first_args) = self.command.split_first()?;
+        let args: Vec<&str> = first_args.iter().map(String::as_str).chain(args.iter().copied()).collect();
+        match self.command(cmd).args(&args).output() {
+            Ok(o) => Some(o),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                // Likely a script with a shebang we cannot resolve. Read the shebang
+                // and re-exec via the named interpreter found on PATH.
+                let mut buf = [0u8; 256];
+                use std::io::Read;
+                let mut f = std::fs::File::open(cmd).ok()?;
+                let n = f.read(&mut buf).ok()?;
+                let head = std::str::from_utf8(&buf[..n]).ok()?;
+                if !head.starts_with("#!") {
+                    return None;
+                }
+                let line = head.lines().next()?.trim_start_matches("#!").trim();
+                // Examples:  /usr/bin/env python3   |   /usr/bin/python3   |   /bin/sh -e
+                let mut parts = line.split_whitespace();
+                let interp_path = parts.next()?;
+                let mut argv: Vec<String> = Vec::new();
+                // Strip /usr/bin/env wrapper - it's the most common reason this path fails.
+                if interp_path.ends_with("/env") {
+                    if let Some(real) = parts.next() {
+                        argv.push(real.to_string());
+                    }
+                } else {
+                    let basename = std::path::Path::new(interp_path)
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or(interp_path);
+                    argv.push(basename.to_string());
+                }
+                for extra in parts {
+                    argv.push(extra.to_string());
+                }
+                let interp = argv.remove(0);
+                argv.push(cmd.to_string());
+                for a in args {
+                    argv.push(a.to_string());
+                }
+                self.command(&interp).args(&argv).output().ok()
+            }
+            Err(_) => None,
+        }
     }
 }
 
@@ -235,7 +281,7 @@ fn special_dependency(vm: &VM, name: &str, method: &str) -> Option<Object> {
 
 pub fn find_dependency(vm: &mut VM, name: &str, args: &[CallArg]) -> Option<Object> {
     let method = VM::get_arg_str(args, "method", usize::MAX).unwrap_or("auto");
-    let version_req = VM::get_arg_str(args, "version", usize::MAX);
+    let version_reqs = VM::get_arg_string_array(args, "version");
     let modules = VM::get_arg_string_array(args, "modules");
     let components = VM::get_arg_string_array(args, "components");
 
@@ -243,7 +289,7 @@ pub fn find_dependency(vm: &mut VM, name: &str, args: &[CallArg]) -> Option<Obje
         return Some(dep);
     }
 
-    if name == "appleframeworks" {
+    if name == "appleframeworks" && cfg!(target_os = "macos") {
         let mut link_args = Vec::new();
         for m in &modules {
             link_args.push("-framework".to_string());
@@ -273,11 +319,6 @@ pub fn find_dependency(vm: &mut VM, name: &str, args: &[CallArg]) -> Option<Obje
             }));
     }
 
-    // Check for internal/declared dependencies first
-    if let Some(dep) = vm.build_data.dependencies.get(name) {
-        return Some(dep.clone());
-    }
-
     // Try subproject fallback
     if let Some(fallback) = VM::get_arg_value(args, "fallback") {
         if let Some(dep) = try_fallback(vm, name, fallback) {
@@ -286,71 +327,122 @@ pub fn find_dependency(vm: &mut VM, name: &str, args: &[CallArg]) -> Option<Obje
     }
 
     if name == "llvm" && matches!(method, "auto" | "config-tool") {
-        return find_llvm_config_tool(vm, args, version_req);
+        return find_llvm_config_tool(vm, args, &version_reqs);
     }
 
+    let find_pkgconfig = |vm: &VM| {
+        let is_static = match VM::get_arg_value(args, "static") {
+            Some(Object::Bool(wanted)) => *wanted,
+            _ => matches!(vm.options.get("prefer_static"), Some(Object::Bool(true))),
+        };
+        find_pkgconfig(vm, name, &version_reqs, is_static, VM::get_arg_bool(args, "native", false))
+    };
     match method {
-        "pkg-config" => find_pkgconfig(vm, name, version_req),
-        "cmake" => find_cmake(vm, name, version_req, &components),
-        "config-tool" => find_config_tool(name, version_req),
-        "system" => find_system_library(name),
-        "auto" | _ => {
+        "pkg-config" => find_pkgconfig(vm),
+        "cmake" => find_cmake(vm, name, &version_reqs, &components),
+        "config-tool" | "cups-config" | "libwmf-config" | "pcap-config" | "sdlconfig" => find_config_tool(name, &version_reqs),
+        "auto" => {
             // Try methods in order
-            find_pkgconfig(vm, name, version_req)
-                .or_else(|| find_cmake(vm, name, version_req, &components))
-                .or_else(|| find_config_tool(name, version_req))
-                .or_else(|| find_system_library(name))
+            find_pkgconfig(vm)
+                .or_else(|| find_cmake(vm, name, &version_reqs, &components))
+                .or_else(|| find_config_tool(name, &version_reqs))
         }
+        // The dependencies that have other methods are special.
+        _ => None,
     }
 }
 
-fn find_pkgconfig(vm: &VM, name: &str, version_req: Option<&str>) -> Option<Object> {
-    let pkg_name = name.to_string();
+/// Give each `-l` the full path of its library, from the directories of the
+/// package first. The path decides between a static and a shared library, and
+/// the program can find it again when it runs. What isn't there stays as it is.
+fn resolve_libraries(vm: &VM, all: &[String], own: &[String], prefer_static: bool) -> Vec<String> {
+    let dirs_of = |args: &[String]| {
+        let mut dirs: Vec<String> = Vec::new();
+        for dir in args.iter().filter_map(|arg| arg.strip_prefix("-L")) {
+            let dir = if dir.starts_with('/') { dir.to_string() } else { format!("{}/{dir}", vm.build_root) };
+            if !dirs.contains(&dir) {
+                dirs.push(dir);
+            }
+        }
+        dirs
+    };
+    let own_dirs = sorted_like(dirs_of(own), &crate::backend::option_string_array(&vm.options, "pkg_config_path"));
+    let mut dirs = own_dirs.clone();
+    dirs.extend(dirs_of(all).into_iter().filter(|dir| !own_dirs.contains(dir)));
 
-    let pkgconfig_cmd = pkgconfig_command(vm);
-    let output = run_pkgconfig(&pkgconfig_cmd, &["--modversion", &pkg_name])?;
+    let compiler = ["c", "cpp", "objc", "objcpp"].iter().find_map(|language| vm.build_data.compilers.get(*language));
+    let mut missing: Vec<&String> = Vec::new();
+    let mut seen: Vec<&String> = Vec::new();
+    let mut link_args = Vec::new();
+    for arg in all.iter().filter(|arg| !arg.starts_with("-L")) {
+        let Some(library) = arg.strip_prefix("-l") else {
+            link_args.push(arg.clone());
+            continue;
+        };
+        if seen.contains(&arg) {
+            continue;
+        }
+        seen.push(arg);
+        let found = match library.strip_prefix(':') {
+            Some(file) => dirs.iter().map(|dir| format!("{dir}/{file}")).find(|path| Path::new(path).exists()),
+            None => compiler.and_then(|compiler| crate::compilers::locate_library(compiler, library, &dirs, prefer_static)),
+        };
+        if found.is_none() {
+            missing.push(arg);
+        }
+        link_args.push(found.unwrap_or(arg.clone()));
+    }
+    if !missing.is_empty() {
+        link_args.splice(0..0, own_dirs.iter().map(|dir| format!("-L{dir}")));
+    }
+    link_args
+}
 
-    if !output.status.success() {
+/// Library directories in the order of the `pkg_config_path` entries that they
+/// share most with, because pkg-config gives them in any order.
+fn sorted_like(mut dirs: Vec<String>, references: &[String]) -> Vec<String> {
+    let shared = |dir: &str, reference: &str| {
+        let common = Path::new(dir).components().zip(Path::new(reference).components()).take_while(|(a, b)| a == b);
+        common.map(|(part, _)| part).collect::<std::path::PathBuf>().as_os_str().len()
+    };
+    dirs.sort_by_key(|dir| {
+        let lengths: Vec<usize> = references.iter().map(|reference| shared(dir, reference)).collect();
+        let longest = lengths.iter().max().copied().unwrap_or_default();
+        let at = lengths.iter().position(|length| *length == longest).unwrap_or_default();
+        (at, references.get(at).map_or(0, String::len) - longest)
+    });
+    dirs
+}
+
+fn find_pkgconfig(vm: &VM, name: &str, version_reqs: &[String], is_static: bool, native: bool) -> Option<Object> {
+    let pkgconfig = PkgConfig::find(vm, native)?;
+    let version = pkgconfig.run(&["--modversion", name])?;
+    if !crate::options::version_compare_many(&version, version_reqs) {
         return None;
     }
 
-    let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
-
-    // Check version requirement
-    if let Some(req) = version_req {
-        if !crate::options::version_compare(&version, req) {
-            return None;
-        }
-    }
-
-    // Get compile flags
+    let flags = |flag: &str| {
+        let args: Vec<&str> = is_static.then_some("--static").into_iter().chain([flag, name]).collect();
+        pkgconfig.words(&args)
+    };
     let mut compile_args = Vec::new();
-    let mut pkgconfig_compile_args = Vec::new();
     let mut include_dirs = Vec::new();
-    if let Some(output) = run_pkgconfig(&pkgconfig_cmd, &["--cflags", &pkg_name]) {
-        if output.status.success() {
-            let flags = String::from_utf8_lossy(&output.stdout);
-            pkgconfig_compile_args = crate::options::split_shell_args(&flags);
-            for flag in flags.split_whitespace() {
-                if flag.starts_with("-I") {
-                    include_dirs.push(flag[2..].to_string());
-                } else {
-                    compile_args.push(flag.to_string());
-                }
-            }
+    let cflags = flags("--cflags")?;
+    let pkgconfig_compile_args = cflags.clone();
+    for flag in cflags {
+        match flag.strip_prefix("-I") {
+            Some(dir) => include_dirs.push(dir.to_string()),
+            None => compile_args.push(flag),
         }
     }
-
-    // Get link flags
-    let mut link_args = Vec::new();
-    if let Some(output) = run_pkgconfig(&pkgconfig_cmd, &["--libs", &pkg_name]) {
-        if output.status.success() {
-            let flags = String::from_utf8_lossy(&output.stdout);
-            for flag in flags.split_whitespace() {
-                link_args.push(flag.to_string());
-            }
-        }
-    }
+    let own_libs = flags("--libs")?;
+    let with_system_dirs = PkgConfig {
+        command: pkgconfig.command.clone(),
+        environment: [&pkgconfig.environment[..], &[("PKG_CONFIG_ALLOW_SYSTEM_LIBS", "1".to_string())]].concat(),
+    };
+    let args: Vec<&str> = is_static.then_some("--static").into_iter().chain(["--libs", name]).collect();
+    let all_libs = with_system_dirs.words(&args)?;
+    let mut link_args = resolve_libraries(vm, &all_libs, &own_libs, is_static);
 
     // Valgrind consumers only use its headers and compile arguments.
     // In particular, its static libraries cannot be linked into shared targets.
@@ -360,24 +452,9 @@ fn find_pkgconfig(vm: &VM, name: &str, version_req: Option<&str>) -> Option<Obje
 
     // Get variables
     let mut variables = HashMap::new();
-    if let Some(output) = run_pkgconfig(&pkgconfig_cmd, &["--print-variables", &pkg_name]) {
-        if output.status.success() {
-            let vars_text = String::from_utf8_lossy(&output.stdout);
-            for var in vars_text.lines() {
-                let var = var.trim();
-                if !var.is_empty() {
-                    if let Some(val_output) =
-                        run_pkgconfig(&pkgconfig_cmd, &["--variable", var, &pkg_name])
-                    {
-                        if val_output.status.success() {
-                            let val = String::from_utf8_lossy(&val_output.stdout)
-                                .trim()
-                                .to_string();
-                            variables.insert(var.to_string(), val);
-                        }
-                    }
-                }
-            }
+    for variable in pkgconfig.run(&["--print-variables", name]).unwrap_or_default().lines() {
+        if let Some(value) = pkgconfig.run(&[&format!("--variable={}", variable.trim()), name]) {
+            variables.insert(variable.trim().to_string(), value);
         }
     }
 
@@ -395,7 +472,7 @@ fn find_pkgconfig(vm: &VM, name: &str, version_req: Option<&str>) -> Option<Obje
         pkgconfig_include_dirs: None,
         dependencies: Vec::new(),
         variables,
-        version_reqs: version_req.map(|req| vec![req.to_string()]).unwrap_or_default(),
+        version_reqs: version_reqs.to_vec(),
         is_internal: false,
         kind: "pkgconfig".to_string(),
 
@@ -408,9 +485,14 @@ fn find_pkgconfig(vm: &VM, name: &str, version_req: Option<&str>) -> Option<Obje
 fn find_cmake(
     vm: &VM,
     name: &str,
-    version_req: Option<&str>,
+    version_reqs: &[String],
     components: &[String],
 ) -> Option<Object> {
+    // This search gives no version, so it can meet no requirement. Another
+    // method still can.
+    if !version_reqs.is_empty() {
+        return None;
+    }
     let probe_dir = std::path::Path::new(&vm.build_root)
         .join("meson-private")
         .join(format!("cmake_{}", name));
@@ -427,7 +509,13 @@ fn find_cmake(
         args.push(format!("-DCOMPONENTS={}", components.join(";")));
     }
 
-    let output = Command::new("cmake")
+    let cmake = vm.machines.tool(false, "cmake", "CMAKE")?;
+    let cmake = || {
+        let mut command = Command::new(&cmake[0]);
+        command.args(&cmake[1..]);
+        command
+    };
+    let output = cmake()
         .args(&args)
         .current_dir(&probe_dir)
         .output()
@@ -437,7 +525,7 @@ fn find_cmake(
     }
 
     // Get compile flags
-    let compile_output = Command::new("cmake")
+    let compile_output = cmake()
         .args([
             "--find-package",
             &format!("-DNAME={}", name),
@@ -459,7 +547,7 @@ fn find_cmake(
     };
 
     // Get link flags
-    let link_output = Command::new("cmake")
+    let link_output = cmake()
         .args([
             "--find-package",
             &format!("-DNAME={}", name),
@@ -504,7 +592,7 @@ fn find_cmake(
         }))
 }
 
-fn find_config_tool(name: &str, version_req: Option<&str>) -> Option<Object> {
+fn find_config_tool(name: &str, version_reqs: &[String]) -> Option<Object> {
     let config_tool = format!("{}-config", name);
     let output = Command::new(&config_tool).arg("--version").output().ok()?;
     if !output.status.success() {
@@ -512,10 +600,8 @@ fn find_config_tool(name: &str, version_req: Option<&str>) -> Option<Object> {
     }
 
     let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if let Some(req) = version_req {
-        if !crate::options::version_compare(&version, req) {
-            return None;
-        }
+    if !crate::options::version_compare_many(&version, version_reqs) {
+        return None;
     }
 
     let compile_args: Vec<String> = Command::new(&config_tool)
@@ -596,15 +682,13 @@ fn llvm_config_words(tool: &str, args: &[&str]) -> Option<Vec<String>> {
     )
 }
 
-fn find_llvm_config_tool(vm: &VM, args: &[CallArg], version_req: Option<&str>) -> Option<Object> {
+fn find_llvm_config_tool(vm: &VM, args: &[CallArg], version_reqs: &[String]) -> Option<Object> {
     let tool = LLVM_CONFIG_SUFFIXES
         .iter()
         .find_map(|suffix| find_on_path(&format!("llvm-config{suffix}")))?;
     let version = llvm_config_words(&tool, &["--version"])?.join(" ");
-    if let Some(req) = version_req {
-        if !crate::options::version_compare(&version, req) {
-            return None;
-        }
+    if !crate::options::version_compare_many(&version, version_reqs) {
+        return None;
     }
 
     let provided: HashSet<String> = llvm_config_words(&tool, &["--components"])?
@@ -703,41 +787,6 @@ fn find_llvm_config_tool(vm: &VM, args: &[CallArg], version_req: Option<&str>) -
         kind: "config-tool".to_string(),
         config_tool: Some(tool),
     }))
-}
-
-fn find_system_library(name: &str) -> Option<Object> {
-    // Try to link with -l<name>
-    let code = "int main(void) { return 0; }";
-    let output = Command::new("cc")
-        .args(["-x", "c", "-", "-o", "/dev/null", &format!("-l{}", name)])
-        .stdin(std::process::Stdio::piped())
-        .output();
-
-    match output {
-        Ok(o) if o.status.success() => Some(Object::Dependency(DependencyData {
-            name: name.to_string(),
-            found: true,
-            version: String::new(),
-            compile_args: Vec::new(),
-            link_args: vec![format!("-l{}", name)],
-            sources: Vec::new(),
-            include_dirs: Vec::new(),
-            include_dir_system: None,
-            include_type: DependencyIncludeType::Preserve,
-            pkgconfig_compile_args: None,
-            pkgconfig_include_dirs: None,
-            dependencies: Vec::new(),
-            variables: HashMap::new(),
-            version_reqs: Vec::new(),
-            is_internal: false,
-            kind: String::new(),
-
-                link_with: Vec::new(),
-                link_whole: Vec::new(),
-                config_tool: None,
-            })),
-        _ => None,
-    }
 }
 
 fn try_fallback(_vm: &mut VM, _name: &str, fallback: &Object) -> Option<Object> {

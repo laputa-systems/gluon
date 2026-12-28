@@ -235,13 +235,6 @@ pub fn register(vm: &mut VM) {
         ),
         program_version,
     );
-    vm.method_registry.insert(
-        (
-            "external_program".to_string(),
-            "install_sources".to_string(),
-        ),
-        program_install_sources,
-    );
 
     // Configuration data methods
     vm.method_registry
@@ -429,10 +422,6 @@ pub fn register(vm: &mut VM) {
         ("subproject".to_string(), "get_variable".to_string()),
         subproject_get_variable,
     );
-    vm.method_registry.insert(
-        ("subproject".to_string(), "dependency".to_string()),
-        subproject_dependency,
-    );
 
     // Run result methods
     vm.method_registry.insert(
@@ -554,8 +543,6 @@ fn str_endswith(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, 
 fn str_format(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, String> {
     let template = obj.to_string_value();
     let positional = VM::get_positional_args(args);
-    // Phase 1: Single-pass replacement of @N@ patterns.
-    // @N@ (where N is digits) takes priority over @@ at each position.
     let mut result = String::new();
     let chars: Vec<char> = template.chars().collect();
     let mut i = 0;
@@ -569,15 +556,12 @@ fn str_format(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, St
             }
             if j > start && j < chars.len() && chars[j] == '@' {
                 // Found @N@ pattern
-                let idx: usize = chars[start..j].iter().collect::<String>().parse().unwrap();
-                if idx < positional.len() {
-                    result.push_str(&positional[idx].to_display_string());
-                } else {
-                    // Index out of range - keep original text
-                    for c in &chars[i..=j] {
-                        result.push(*c);
-                    }
-                }
+                let index: String = chars[start..j].iter().collect();
+                let value = index.parse::<usize>().ok().and_then(|index| positional.get(index));
+                let Some(value) = value else {
+                    return Err(format!("Format placeholder @{index}@ out of range."));
+                };
+                result.push_str(&value.to_display_string());
                 i = j + 1;
             } else {
                 // Not an @N@ pattern, just output @
@@ -589,8 +573,6 @@ fn str_format(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, St
             i += 1;
         }
     }
-    // Phase 2: Replace @@ with literal @
-    let result = result.replace("@@", "@");
     Ok(Object::String(result))
 }
 
@@ -634,6 +616,9 @@ fn str_split(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, Str
     let s = obj.to_string_value();
     let positional = VM::get_positional_args(args);
     let sep = positional.first().map(|v| v.to_string_value());
+    if sep.as_deref() == Some("") {
+        return Err("str.split() delimiter must not be an empty string".to_string());
+    }
     let parts: Vec<Object> = if let Some(sep) = sep {
         s.split(&sep)
             .map(|p| Object::String(p.to_string()))
@@ -647,34 +632,18 @@ fn str_split(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, Str
 }
 
 fn str_splitlines(_vm: &mut VM, obj: &Object, _args: &[CallArg]) -> Result<Object, String> {
-    let s = obj.to_string_value();
-    // Custom splitlines that handles \r\n, \r, and \n as line separators
-    // (Rust's str::lines() does not treat lone \r as a separator)
-    // Trailing line separator does not produce an extra empty line.
+    // What Python takes for the end of a line.
+    let ends_line = |c: char| {
+        matches!(c, '\n' | '\r' | '\x0b' | '\x0c' | '\x1c'..='\x1e' | '\u{85}' | '\u{2028}' | '\u{2029}')
+    };
+    let text = obj.to_string_value();
+    let mut rest = text.as_str();
     let mut lines = Vec::new();
-    let mut current = String::new();
-    let bytes = s.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'\r' {
-            lines.push(Object::String(std::mem::take(&mut current)));
-            // Consume \r\n as a single separator
-            if i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
-                i += 2;
-            } else {
-                i += 1;
-            }
-        } else if bytes[i] == b'\n' {
-            lines.push(Object::String(std::mem::take(&mut current)));
-            i += 1;
-        } else {
-            current.push(bytes[i] as char);
-            i += 1;
-        }
-    }
-    // Only add the last segment if it's non-empty (trailing separator doesn't add empty line)
-    if !current.is_empty() {
-        lines.push(Object::String(current));
+    while !rest.is_empty() {
+        let (line, after) = rest.split_once(ends_line).unwrap_or((rest, ""));
+        let is_crlf = rest[line.len()..].starts_with("\r\n");
+        lines.push(Object::String(line.to_string()));
+        rest = if is_crlf { &after[1..] } else { after };
     }
     Ok(Object::Array(lines))
 }
@@ -905,11 +874,19 @@ fn dict_get(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, Stri
     }
 }
 
+/// In the order of the keys, as `keys()` and `values()` give them. A foreach
+/// keeps the order of the dictionary.
+fn sorted_entries(entries: &[(String, Object)]) -> Vec<&(String, Object)> {
+    let mut entries: Vec<_> = entries.iter().collect();
+    entries.sort_by(|(a, _), (b, _)| a.cmp(b));
+    entries
+}
+
 fn dict_keys(_vm: &mut VM, obj: &Object, _args: &[CallArg]) -> Result<Object, String> {
     if let Object::Dict(entries) = obj {
         Ok(Object::Array(
-            entries
-                .iter()
+            sorted_entries(entries)
+                .into_iter()
                 .map(|(k, _)| Object::String(k.clone()))
                 .collect(),
         ))
@@ -921,7 +898,7 @@ fn dict_keys(_vm: &mut VM, obj: &Object, _args: &[CallArg]) -> Result<Object, St
 fn dict_values(_vm: &mut VM, obj: &Object, _args: &[CallArg]) -> Result<Object, String> {
     if let Object::Dict(entries) = obj {
         Ok(Object::Array(
-            entries.iter().map(|(_, v)| v.clone()).collect(),
+            sorted_entries(entries).into_iter().map(|(_, v)| v.clone()).collect(),
         ))
     } else {
         Err("dict.values() called on non-dict".to_string())
@@ -977,16 +954,21 @@ fn int_is_odd(_vm: &mut VM, obj: &Object, _args: &[CallArg]) -> Result<Object, S
 
 fn int_to_string(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, String> {
     if let Object::Int(n) = obj {
-        let fill = VM::get_arg_int(args, "fill", 0);
-        if fill > 0 {
-            Ok(Object::String(format!(
-                "{:0width$}",
-                n,
-                width = fill as usize
-            )))
-        } else {
-            Ok(Object::String(n.to_string()))
-        }
+        let width = usize::try_from(VM::get_arg_int(args, "fill", 0)).unwrap_or(0);
+        let digits = n.unsigned_abs();
+        let (prefix, digits) = match VM::get_arg_str(args, "format", usize::MAX).unwrap_or("dec") {
+            "dec" => ("", digits.to_string()),
+            "hex" => ("0x", format!("{digits:x}")),
+            "oct" => ("0o", format!("{digits:o}")),
+            "bin" => ("0b", format!("{digits:b}")),
+            other => {
+                return Err(format!("to_string() format must be one of bin, dec, hex, oct, not {other}"));
+            }
+        };
+        let sign = if *n < 0 { "-" } else { "" };
+        // The sign and the prefix count as part of the width.
+        let width = width.saturating_sub(sign.len() + prefix.len());
+        Ok(Object::String(format!("{sign}{prefix}{digits:0>width$}")))
     } else {
         Err("Not an int".to_string())
     }
@@ -1158,13 +1140,14 @@ fn dep_name(_vm: &mut VM, obj: &Object, _args: &[CallArg]) -> Result<Object, Str
 
 fn dep_version(_vm: &mut VM, obj: &Object, _args: &[CallArg]) -> Result<Object, String> {
     if let Object::Dependency(d) = obj {
-        Ok(Object::String(d.version.clone()))
+        let version = if d.version.is_empty() { "unknown" } else { &d.version };
+        Ok(Object::String(version.to_string()))
     } else {
         Err("Not a dependency".to_string())
     }
 }
 
-fn dep_get_variable(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, String> {
+fn dep_get_variable(vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, String> {
     if let Object::Dependency(d) = obj {
         let positional = VM::get_positional_args(args);
 
@@ -1183,20 +1166,17 @@ fn dep_get_variable(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Obje
             // For external deps, try type-specific kwargs, falling back to stored variables
             // Try pkgconfig kwarg
             if let Some(var) = VM::get_arg_str(args, "pkgconfig", usize::MAX) {
-                if let Some(val) = d.variables.get(var) {
+                let define = VM::get_arg_string_array(args, "pkgconfig_define");
+                if define.len() % 2 != 0 {
+                    return Err("pkgconfig_define takes pairs of a name and a value".to_string());
+                }
+                if let Some(val) = d.variables.get(var).filter(|_| define.is_empty()) {
                     return Ok(Object::String(val.clone()));
                 }
-                // Try running pkg-config
-                if let Ok(output) = std::process::Command::new("pkg-config")
-                    .args(["--variable", var, &d.name])
-                    .output()
+                if d.kind == "pkgconfig"
+                    && let Some(value) = crate::dependencies::PkgConfig::find(vm, false).and_then(|tool| tool.variable(&d.name, var, &define))
                 {
-                    if output.status.success() {
-                        let val = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                        if !val.is_empty() {
-                            return Ok(Object::String(val));
-                        }
-                    }
+                    return Ok(Object::String(value));
                 }
             }
             // Try configtool kwarg
@@ -1243,7 +1223,7 @@ fn dep_get_variable(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Obje
 }
 
 pub(crate) fn dep_get_pkgconfig_variable(
-    _vm: &mut VM,
+    vm: &mut VM,
     obj: &Object,
     args: &[CallArg],
 ) -> Result<Object, String> {
@@ -1252,18 +1232,18 @@ pub(crate) fn dep_get_pkgconfig_variable(
         let var_name = positional.first().map(|v| v.to_string_value());
 
         if let Some(var) = var_name {
-            // First check stored variables
-            if let Some(val) = d.variables.get(&var) {
+            let define = VM::get_arg_string_array(args, "define_variable");
+            if let Some(val) = d.variables.get(&var).filter(|_| define.is_empty()) {
                 return Ok(Object::String(val.clone()));
             }
-            // Try running pkg-config
-            if let Ok(output) = std::process::Command::new("pkg-config")
-                .args(["--variable", &var, &d.name])
-                .output()
+            if d.kind == "pkgconfig"
+                && let Some(tool) = crate::dependencies::PkgConfig::find(vm, false)
             {
-                if output.status.success() {
-                    let val = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                    return Ok(Object::String(val));
+                match tool.variable(&d.name, &var, &define) {
+                    Some(value) => return Ok(Object::String(value)),
+                    // A variable that isn't there is empty here.
+                    None if VM::get_arg_value(args, "default").is_none() => return Ok(Object::String(String::new())),
+                    None => {}
                 }
             }
         }
@@ -1609,15 +1589,6 @@ fn program_version(_vm: &mut VM, obj: &Object, _args: &[CallArg]) -> Result<Obje
     }
 }
 
-fn program_install_sources(
-    _vm: &mut VM,
-    _obj: &Object,
-    _args: &[CallArg],
-) -> Result<Object, String> {
-    // This is a Python module method; we accept and ignore it
-    Ok(Object::None)
-}
-
 // ---- Configuration data methods ----
 
 fn cfg_set(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, String> {
@@ -1679,7 +1650,7 @@ fn cfg_set_quoted(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object
         .unwrap_or_default();
     let value = positional
         .get(1)
-        .map(|v| format!("\"{}\"", v.to_string_value()))
+        .map(|v| format!("\"{}\"", v.to_string_value().replace('"', "\\\"")))
         .unwrap_or_default();
     let description = VM::get_arg_str(args, "description", usize::MAX).map(String::from);
 
@@ -1731,15 +1702,19 @@ fn cfg_get_unquoted(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Obje
             .first()
             .map(|v| v.to_string_value())
             .unwrap_or_default();
-        let values = data.values.borrow();
-        match values.get(&key) {
-            Some((Object::String(s), _)) => {
-                let unquoted = s.trim_matches('"').to_string();
-                Ok(Object::String(unquoted))
+        let value = match data.values.borrow().get(&key) {
+            Some((value, _)) => value.clone(),
+            None => match VM::get_positional_args(args).get(1) {
+                Some(default) => (*default).clone(),
+                None => return Err(format!("Key '{}' not found", key)),
+            },
+        };
+        Ok(match value {
+            Object::String(s) if s.len() > 1 && s.starts_with('"') && s.ends_with('"') => {
+                Object::String(s[1..s.len() - 1].to_string())
             }
-            Some((val, _)) => Ok(val.clone()),
-            None => Err(format!("Key '{}' not found", key)),
-        }
+            value => value,
+        })
     } else {
         Err("Not configuration data".to_string())
     }
@@ -2007,8 +1982,8 @@ fn meson_current_build_dir(
     }
 }
 
-fn meson_is_cross_build(_vm: &mut VM, _obj: &Object, _args: &[CallArg]) -> Result<Object, String> {
-    Ok(Object::Bool(false))
+fn meson_is_cross_build(vm: &mut VM, _obj: &Object, _args: &[CallArg]) -> Result<Object, String> {
+    Ok(Object::Bool(vm.machines.cross.is_some()))
 }
 
 fn meson_is_subproject(vm: &mut VM, _obj: &Object, _args: &[CallArg]) -> Result<Object, String> {
@@ -2037,11 +2012,16 @@ fn meson_get_compiler(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Ob
 }
 
 fn meson_get_cross_property(
-    _vm: &mut VM,
+    vm: &mut VM,
     _obj: &Object,
     args: &[CallArg],
 ) -> Result<Object, String> {
     let positional = VM::get_positional_args(args);
+    if let (Some(file), Some(Object::String(name))) = (&vm.machines.cross, positional.first())
+        && let Some(value) = file.get("properties", name)
+    {
+        return Ok(value.clone());
+    }
     positional
         .get(1)
         .cloned()
@@ -2068,8 +2048,7 @@ fn meson_get_external_property(
 
     let fallback = positional.get(1).cloned().cloned();
 
-    // Look up in native properties
-    if let Some(val) = vm.native_properties.get(&name) {
+    if let Some(val) = vm.machines.of(VM::get_arg_bool(args, "native", false)).get("properties", &name) {
         return Ok(val.clone());
     }
 
@@ -2097,15 +2076,17 @@ fn meson_has_external_property(
             }
         })
         .unwrap_or_default();
-    Ok(Object::Bool(vm.native_properties.contains_key(&name)))
+    let file = vm.machines.of(VM::get_arg_bool(args, "native", false));
+    Ok(Object::Bool(file.get("properties", &name).is_some()))
 }
 
 fn meson_can_run_host_binaries(
-    _vm: &mut VM,
+    vm: &mut VM,
     _obj: &Object,
     _args: &[CallArg],
 ) -> Result<Object, String> {
-    Ok(Object::Bool(true))
+    let wrapper = vm.machines.exe_wrapper().filter(|_| vm.machines.cross.is_some());
+    Ok(Object::Bool(wrapper.is_none_or(|words| !words.is_empty())))
 }
 
 fn flatten_script_arg(value: &Object, out: &mut Vec<Object>) {
@@ -2330,7 +2311,13 @@ fn meson_override_find_program(
         .first()
         .map(|v| v.to_string_value())
         .unwrap_or_default();
-    let raw = positional.get(1).cloned().cloned().unwrap_or(Object::None);
+    // files() of one file is a list here.
+    let raw = match positional.get(1) {
+        Some(Object::Array(items)) if items.len() == 1 => items[0].clone(),
+        Some(value) => (*value).clone(),
+        None => Object::None,
+    };
+    let project_version = vm.project.as_ref().map(|p| p.version.clone()).unwrap_or_default();
     let prog = match raw {
         Object::File(ref f) => {
             let path = if f.is_built {
@@ -2350,11 +2337,14 @@ fn meson_override_find_program(
                 name: name.clone(),
                 path,
                 found: true,
-                version: None,
+                version: Some(project_version.clone()),
             })
         }
         other => other,
     };
+    if !matches!(prog, Object::ExternalProgram(_)) {
+        vm.build_data.find_program_override_versions.insert(name.clone(), project_version);
+    }
     vm.build_data.find_program_overrides.insert(name, prog);
     Ok(Object::None)
 }
@@ -2395,6 +2385,9 @@ fn machine_endian(_vm: &mut VM, obj: &Object, _args: &[CallArg]) -> Result<Objec
 
 fn machine_kernel(_vm: &mut VM, obj: &Object, _args: &[CallArg]) -> Result<Object, String> {
     if let Object::MachineInfo(m) = obj {
+        if m.kernel.is_empty() {
+            return Err("Kernel not defined or could not be autodetected.".to_string());
+        }
         Ok(Object::String(m.kernel.clone()))
     } else {
         Err("Not machine info".to_string())
@@ -2403,6 +2396,9 @@ fn machine_kernel(_vm: &mut VM, obj: &Object, _args: &[CallArg]) -> Result<Objec
 
 fn machine_subsystem(_vm: &mut VM, obj: &Object, _args: &[CallArg]) -> Result<Object, String> {
     if let Object::MachineInfo(m) = obj {
+        if m.subsystem.is_empty() {
+            return Err("Subsystem not defined or could not be autodetected.".to_string());
+        }
         Ok(Object::String(m.subsystem.clone()))
     } else {
         Err("Not machine info".to_string())
@@ -2433,78 +2429,6 @@ fn subproject_get_variable(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Resu
                 "Variable '{}' not found in subproject '{}'",
                 name, sp.name
             )),
-        }
-    } else {
-        Err("Not a subproject".to_string())
-    }
-}
-
-fn subproject_dependency(vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, String> {
-    if let Object::Subproject(sp) = obj {
-        let positional = VM::get_positional_args(args);
-        let dep_name = positional
-            .first()
-            .map(|v| v.to_string_value())
-            .unwrap_or_default();
-
-        // Check if the dependency was cached in build_data
-        if let Some(dep) = vm.build_data.dependencies.get(&dep_name) {
-            if matches!(dep, Object::Dependency(d) if d.found) {
-                return Ok(dep.clone());
-            }
-        }
-
-        // Try to get it from subproject variables
-        let var_name = format!("{}_dep", dep_name);
-        if let Some(dep) = sp.variables.get(&var_name) {
-            return Ok(dep.clone());
-        }
-        if let Some(dep) = sp.variables.get(&dep_name) {
-            return Ok(dep.clone());
-        }
-
-        let required = match VM::get_arg_value(args, "required") {
-            Some(Object::Bool(b)) => *b,
-            Some(Object::Feature(state)) => *state == FeatureState::Enabled,
-            _ => true,
-        };
-
-        // External-project subprojects (registered by the
-        // unstable-external_project module) don't expose meson-side variables
-        // for their products. Synthesise a placeholder dep so configure-time
-        // wiring (declare_dependency, executable links, etc.) succeeds.
-        if sp.name.starts_with("external_") {
-            let lib_flag = format!("-l{}", dep_name);
-            return Ok(Object::Dependency(DependencyData {
-                name: dep_name.clone(),
-                found: true,
-                version: String::new(),
-                compile_args: Vec::new(),
-                link_args: vec![lib_flag],
-                link_with: Vec::new(),
-                link_whole: Vec::new(),
-                sources: Vec::new(),
-                include_dirs: Vec::new(),
-                include_dir_system: None,
-                include_type: DependencyIncludeType::Preserve,
-                pkgconfig_compile_args: None,
-                pkgconfig_include_dirs: None,
-                dependencies: Vec::new(),
-                variables: std::collections::HashMap::new(),
-                version_reqs: Vec::new(),
-                is_internal: false,
-                kind: "external_project".to_string(),
-                config_tool: None,
-            }));
-        }
-
-        if required {
-            Err(format!(
-                "Dependency '{}' not found in subproject '{}'",
-                dep_name, sp.name
-            ))
-        } else {
-            Ok(Object::Dependency(DependencyData::not_found(&dep_name)))
         }
     } else {
         Err("Not a subproject".to_string())
@@ -3129,11 +3053,12 @@ fn language_option_args(vm: &VM, compiler: &CompilerData) -> Vec<String> {
         result.extend(crate::options::cpp_rtti_debugstl_args(&compiler.id, &compiler.version, rtti, debugstl));
     }
     let std = match compiler.language.as_str() {
-        "c" => vm.build_data.c_std.as_str(),
-        _ if is_cpp => vm.build_data.cpp_std.as_str(),
+        "c" => vm.options.get("c_std"),
+        _ if is_cpp => vm.options.get("cpp_std"),
         _ => return result,
     };
-    if let Ok(std) = crate::compilers::first_supported_std(compiler, std)
+    if let Some(Object::String(std)) = std
+        && let Ok(std) = crate::compilers::first_supported_std(compiler, std)
         && !std.is_empty()
         && std != "none"
     {
@@ -3360,7 +3285,11 @@ fn compiler_runs(vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, 
                 stderr: String::new(),
             }));
         }
-        let result = crate::compilers::run(c, CheckedCode::new(vm, args).source(), &check_args(vm, c, args)?);
+        let wrapper = vm.machines.exe_wrapper().unwrap_or_default();
+        if vm.machines.exe_wrapper().is_some() && wrapper.is_empty() {
+            return Err("Can not run test applications in this cross environment.".to_string());
+        }
+        let result = crate::compilers::run(c, CheckedCode::new(vm, args).source(), &check_args(vm, c, args)?, &wrapper);
         let required = VM::get_arg_value(args, "required");
         if result.returncode != 0 {
             if matches!(
@@ -3491,6 +3420,30 @@ fn compiler_first_supported_link_argument(
     }
 }
 
+/// The arguments that the compiler takes. `checked:` says what one that it doesn't take is.
+fn supported_arguments(
+    args: &[CallArg],
+    given: Vec<String>,
+    is_supported: impl Fn(&String) -> bool,
+    compiler: &CompilerData,
+) -> Result<Object, String> {
+    let checked = VM::get_arg_str(args, "checked", usize::MAX).unwrap_or("off");
+    let mut supported = Vec::new();
+    for arg in given {
+        if is_supported(&arg) {
+            supported.push(Object::String(arg));
+            continue;
+        }
+        let message = format!("Compiler for {} does not support \"{arg}\"", compiler.language.to_uppercase());
+        match checked {
+            "require" => return Err(message),
+            "warn" => eprintln!("WARNING: {message}"),
+            _ => {}
+        }
+    }
+    Ok(Object::Array(supported))
+}
+
 fn compiler_get_supported_arguments(
     _vm: &mut VM,
     obj: &Object,
@@ -3498,12 +3451,7 @@ fn compiler_get_supported_arguments(
 ) -> Result<Object, String> {
     if let Object::Compiler(c) = obj {
         let test_args = flatten_positional_strings(args);
-        let supported: Vec<Object> = test_args
-            .into_iter()
-            .filter(|a| crate::compilers::has_arguments(c, &[a.clone()]))
-            .map(Object::String)
-            .collect();
-        Ok(Object::Array(supported))
+        supported_arguments(args, test_args, |arg| crate::compilers::has_arguments(c, std::slice::from_ref(arg)), c)
     } else {
         Err("Not a compiler".to_string())
     }
@@ -3516,12 +3464,7 @@ fn compiler_get_supported_link_arguments(
 ) -> Result<Object, String> {
     if let Object::Compiler(c) = obj {
         let test_args = flatten_positional_strings(args);
-        let supported: Vec<Object> = test_args
-            .into_iter()
-            .filter(|a| crate::compilers::has_link_arguments(c, &[a.clone()]))
-            .map(Object::String)
-            .collect();
-        Ok(Object::Array(supported))
+        supported_arguments(args, test_args, |arg| crate::compilers::has_link_arguments(c, std::slice::from_ref(arg)), c)
     } else {
         Err("Not a compiler".to_string())
     }
@@ -3540,7 +3483,7 @@ fn compiler_get_define(vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Ob
     }
 }
 
-fn compiler_find_library(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, String> {
+fn compiler_find_library(vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, String> {
     if let Object::Compiler(c) = obj {
         let name = VM::get_positional_args(args)
             .first()
@@ -3565,7 +3508,21 @@ fn compiler_find_library(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result
             Some(Object::Bool(value)) => Some(*value),
             _ => None,
         };
-        let result = crate::compilers::find_library_with_mode(c, &name, &dirs, static_only);
+        // A header that is missing counts as a missing library.
+        let header_args: Vec<CallArg> = args
+            .iter()
+            .filter_map(|arg| Some(CallArg { name: Some(arg.name.as_deref()?.strip_prefix("header_")?.to_string()), value: arg.value.clone() }))
+            .collect();
+        for header in VM::get_arg_string_array(args, "has_headers") {
+            if !crate::compilers::has_header(c, &header, &check_args(vm, c, &header_args)?) {
+                if required {
+                    return Err(format!("{} header '{header}' not found", c.language.to_uppercase()));
+                }
+                return Ok(Object::Dependency(DependencyData::not_found(&name)));
+            }
+        }
+        let prefer_static = matches!(vm.options.get("prefer_static"), Some(Object::Bool(true)));
+        let result = crate::compilers::find_library_with_mode(c, &name, &dirs, static_only, prefer_static);
         if result.is_none() {
             // Handle disabler: true kwarg
             if VM::get_arg_bool(args, "disabler", false) {
@@ -3856,6 +3813,8 @@ fn compiler_preprocess(vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Ob
 
     vm.build_data.preprocess_targets.push(PreprocessTarget {
         name: name.clone(),
+        project_name: vm.project.as_ref().map(|project| project.name.clone()).unwrap_or_default(),
+        subproject: vm.subproject_name.clone(),
         subdir: subdir.clone(),
         language: compiler.language.clone(),
         command: compiler.cmd.clone(),
@@ -3917,7 +3876,11 @@ fn compiler_run(vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Object, S
                 stderr: String::new(),
             }));
         }
-        let result = crate::compilers::run(c, CheckedCode::new(vm, args).source(), &check_args(vm, c, args)?);
+        let wrapper = vm.machines.exe_wrapper().unwrap_or_default();
+        if vm.machines.exe_wrapper().is_some() && wrapper.is_empty() {
+            return Err("Can not run test applications in this cross environment.".to_string());
+        }
+        let result = crate::compilers::run(c, CheckedCode::new(vm, args).source(), &check_args(vm, c, args)?, &wrapper);
         let required = VM::get_arg_value(args, "required");
         if result.returncode != 0 {
             if matches!(

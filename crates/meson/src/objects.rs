@@ -60,10 +60,6 @@ pub enum Object {
     GeneratedList(GeneratedListData),
     /// Custom target index (one output of a multi-output custom target)
     CustomTargetIndex(CustomTargetRef, usize),
-    /// Source set object from sourceset module
-    SourceSet(SourceSetData),
-    /// Result of source_set.apply()
-    SourceSetResult(SourceSetResultData),
 }
 
 /// Objects compiled for a target and optionally its supplied extracted objects.
@@ -89,7 +85,9 @@ impl PartialEq for Object {
             (Object::Int(a), Object::Int(b)) => a == b,
             (Object::String(a), Object::String(b)) => a == b,
             (Object::Array(a), Object::Array(b)) => a == b,
-            (Object::Dict(a), Object::Dict(b)) => a == b,
+            (Object::Dict(a), Object::Dict(b)) => {
+                a.len() == b.len() && a.iter().all(|entry| b.contains(entry))
+            }
             (Object::Disabler, Object::Disabler) => true,
             (Object::Feature(a), Object::Feature(b)) => a == b,
             (Object::BuildTarget(a), Object::BuildTarget(b)) => a.id == b.id,
@@ -100,7 +98,9 @@ impl PartialEq for Object {
             (Object::Dependency(a), Object::Dependency(b)) => {
                 a.name == b.name && a.found == b.found
             }
-            (Object::File(a), Object::File(b)) => a.path == b.path,
+            (Object::File(a), Object::File(b)) => {
+                a.path == b.path && a.subdir == b.subdir && a.is_built == b.is_built
+            }
             _ => false,
         }
     }
@@ -139,8 +139,6 @@ impl Object {
             Object::BothLibraries(_, _) => "both_libs",
             Object::GeneratedList(_) => "generated_list",
             Object::CustomTargetIndex(_, _) => "custom_idx",
-            Object::SourceSet(_) => "source_set",
-            Object::SourceSetResult(_) => "source_set_result",
         }
     }
 
@@ -192,19 +190,13 @@ impl Object {
             Object::Int(n) => n.to_string(),
             Object::String(s) => s.clone(),
             Object::Array(a) => {
-                let items: Vec<String> = a
-                    .iter()
-                    .map(|v| match v {
-                        Object::String(s) => format!("'{}'", s),
-                        other => other.to_display_string(),
-                    })
-                    .collect();
+                let items: Vec<String> = a.iter().map(Object::to_quoted_string).collect();
                 format!("[{}]", items.join(", "))
             }
             Object::Dict(d) => {
                 let items: Vec<String> = d
                     .iter()
-                    .map(|(k, v)| format!("'{}': {}", k, v.to_display_string()))
+                    .map(|(k, v)| format!("'{}' : {}", k, v.to_quoted_string()))
                     .collect();
                 format!("{{{}}}", items.join(", "))
             }
@@ -217,9 +209,15 @@ impl Object {
             Object::Compiler(c) => format!("<compiler '{}'>", c.id),
             Object::File(f) => f.path.clone(),
             Object::Module(name) => format!("<module '{}'>", name),
-            Object::SourceSet(_) => "<source set>".to_string(),
-            Object::SourceSetResult(_) => "<source set result>".to_string(),
             _ => format!("<{}>", self.type_name()),
+        }
+    }
+
+    /// As in a list or a dictionary, where a string has quotes.
+    fn to_quoted_string(&self) -> String {
+        match self {
+            Object::String(s) => format!("'{s}'"),
+            other => other.to_display_string(),
         }
     }
 
@@ -229,6 +227,21 @@ impl Object {
             other => other.to_display_string(),
         }
     }
+}
+
+/// Join paths as Meson does: an absolute path drops what stands before it, and
+/// nothing is put after an empty one.
+pub fn join_paths<S: AsRef<str>>(parts: &[S]) -> String {
+    let mut path = String::new();
+    for part in parts.iter().map(AsRef::as_ref) {
+        if part.starts_with('/') {
+            path.clear();
+        } else if !path.is_empty() && !path.ends_with('/') {
+            path.push('/');
+        }
+        path.push_str(part);
+    }
+    path.replace('\\', "/")
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -379,6 +392,13 @@ impl DependencyData {
             config_tool: None,
         }
     }
+
+    /// Whether the version meets every requirement. An unknown one meets none.
+    pub fn satisfies(&self, version_reqs: &[String]) -> bool {
+        version_reqs.is_empty()
+            || !matches!(self.version.as_str(), "" | "undefined")
+                && crate::options::version_compare_many(&self.version, version_reqs)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -489,7 +509,7 @@ pub struct RunResultData {
     pub stderr: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MachineInfoData {
     pub system: String,
     pub cpu_family: String,
@@ -520,8 +540,8 @@ impl MachineInfoData {
             cpu_family: cpu_family.to_string(),
             cpu: cpu_family.to_string(),
             endian: endian.to_string(),
-            kernel: system.to_string(),
-            subsystem: String::new(),
+            kernel: if system == "darwin" { "xnu" } else { system }.to_string(),
+            subsystem: if system == "darwin" { "macos" } else { system }.to_string(),
         }
     }
 }
@@ -539,36 +559,4 @@ pub struct FileData {
     pub path: String,
     pub subdir: String,
     pub is_built: bool,
-}
-
-#[derive(Debug, Clone)]
-pub struct SourceSetData {
-    pub rules: Rc<RefCell<Vec<SourceSetRule>>>,
-}
-
-#[derive(Debug, Clone)]
-pub struct SourceSetRule {
-    pub when: Vec<Object>,
-    pub if_true: Vec<Object>,
-    pub if_false: Vec<Object>,
-}
-
-impl SourceSetData {
-    pub fn new() -> Self {
-        Self {
-            rules: Rc::new(RefCell::new(Vec::new())),
-        }
-    }
-}
-
-impl Default for SourceSetData {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct SourceSetResultData {
-    pub sources: Vec<Object>,
-    pub dependencies: Vec<Object>,
 }

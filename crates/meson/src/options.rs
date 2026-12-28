@@ -2,6 +2,7 @@ use crate::ast;
 use crate::objects::{FeatureState, Object};
 /// Options system: parsing meson_options.txt/meson.options, built-in options,
 /// cross/native files, and version comparison.
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -76,6 +77,7 @@ pub(crate) fn builtin_option_kind(key: &str) -> &'static str {
         "debug" | "errorlogs" | "prefer_static" | "stdsplit" | "strip" | "werror" | "vsenv"
         | "os2_emxomf" | "pkgconfig.relocatable" | "python.allow_limited_api" => "bool",
         "unity_size" | "python.bytecompile" => "integer",
+        "auto_features" => "feature",
         "force_fallback_for" | "pkg_config_path" | "build.pkg_config_path"
         | "cmake_prefix_path" | "build.cmake_prefix_path" => "array",
         _ => "string",
@@ -160,13 +162,23 @@ pub fn parse_builtin_option_value(key: &str, value: &str) -> Object {
                 .map(|s| Object::String(s.to_string()))
                 .collect(),
         ),
+        "feature" => parse_option_value(value),
         _ => Object::String(value.to_string()),
     }
 }
 
-/// The value of an option on the command line or in `default_options:`
+/// The value of an option on the command line or in `default_options:`. The key
+/// may name a subproject. A project option stays text here, because only its
+/// definition tells its type; [`OptionDef::admit`] reads it.
 pub fn parse_named_option_value(key: &str, value: &str) -> Object {
-    if is_language_args_option(key) {
+    let key = key.rsplit(':').next().unwrap_or(key);
+    let raw = Object::String(value.to_string());
+    if !is_meson_option(key) {
+        raw
+    } else if let Some((kind, limits)) = meson_option(key) {
+        // Wrong text stays as it is, for `check_meson_options` to refuse.
+        limits.admit(key, kind, &raw).unwrap_or(raw)
+    } else if is_language_args_option(key) {
         parse_language_args(value)
     } else if builtin_option_key(key).is_some() {
         parse_builtin_option_value(key, value)
@@ -175,9 +187,85 @@ pub fn parse_named_option_value(key: &str, value: &str) -> Object {
     }
 }
 
-/// The value of an option in a machine file
-pub fn parse_machine_option_value(key: &str, value: &str) -> Object {
-    if is_language_args_option(key) { parse_language_args(value) } else { parse_option_value(value) }
+/// Whether Meson, a compiler or a module owns the option, not a project.
+pub fn is_meson_option(key: &str) -> bool {
+    builtin_option_key(key).is_some() || is_reserved_option_name(key) || key.contains('.')
+}
+
+/// The type and the limits of those of Meson's own options that take only
+/// some values.
+fn meson_option(key: &str) -> Option<(&'static str, OptionConstraints)> {
+    let choices: &[&str] = match key {
+        "debug" | "errorlogs" | "prefer_static" | "stdsplit" | "strip" | "werror" | "pkgconfig.relocatable"
+        | "python.allow_limited_api" | "b_pch" | "b_lto" | "b_lundef" | "b_asneeded" | "b_coverage"
+        | "b_staticpic" | "b_pie" | "b_thinlto_cache" => return Some(("boolean", OptionConstraints::default())),
+        "b_lto_threads" => return Some(("integer", OptionConstraints::default())),
+        "unity_size" => return Some(("integer", OptionConstraints { min: Some(2), ..Default::default() })),
+        "auto_features" => return Some(("feature", OptionConstraints::default())),
+        "buildtype" => &["plain", "debug", "debugoptimized", "release", "minsize", "custom"],
+        "default_library" => &["shared", "static", "both"],
+        "layout" => &["mirror", "flat"],
+        "optimization" => &["plain", "0", "g", "1", "2", "3", "s"],
+        "unity" => &["on", "off", "subprojects"],
+        "warning_level" => &["0", "1", "2", "3", "everything"],
+        "wrap_mode" => &["default", "nofallback", "nodownload", "forcefallback", "nopromote"],
+        "b_colorout" => &["auto", "always", "never"],
+        "b_ndebug" => &["true", "false", "if-release"],
+        "b_pgo" => &["off", "generate", "use"],
+        "b_lto_mode" => &["default", "thin"],
+        _ => return None,
+    };
+    let choices = choices.iter().map(|choice| choice.to_string()).collect();
+    Some(("combo", OptionConstraints { choices, ..Default::default() }))
+}
+
+/// Read the values of Meson's own options by their type, and refuse one that an
+/// option does not take.
+pub fn check_meson_options(options: &mut HashMap<String, Object>) -> Result<(), String> {
+    let mut entries: Vec<(&String, &mut Object)> = options.iter_mut().collect();
+    entries.sort_by_key(|(key, _)| *key);
+    for (key, value) in entries {
+        if let Some((kind, limits)) = meson_option(key) {
+            *value = limits.admit(key, kind, value)?;
+        }
+    }
+    Ok(())
+}
+
+/// Give `prefix` and the directories the form Meson keeps: no slash at the end
+/// of the prefix, and a directory inside the prefix relative to it.
+pub fn normalize_directories(options: &mut HashMap<String, Object>) -> Result<(), String> {
+    if let Some(Object::String(prefix)) = options.get_mut("prefix") {
+        if !prefix.starts_with('/') {
+            return Err(format!("prefix value '{prefix}' must be an absolute path"));
+        }
+        prefix.truncate(prefix.trim_end_matches('/').len().max(1));
+    }
+    let prefix = builtin_string(options, "prefix");
+    for key in BUILTIN_OPTION_KEYS.iter().filter(|key| key.ends_with("dir") && **key != "licensedir") {
+        if let Some(Object::String(dir)) = options.get_mut(*key)
+            && let Ok(inside) = Path::new(dir.as_str()).strip_prefix(&prefix)
+            && dir.starts_with('/')
+            && !inside.as_os_str().is_empty()
+        {
+            *dir = inside.to_string_lossy().into_owned();
+        }
+    }
+    Ok(())
+}
+
+/// The value of an option in a machine file, where text is as on the command line.
+pub fn machine_option_value(key: &str, value: &Object) -> Object {
+    match value {
+        Object::String(text) => parse_named_option_value(key, text),
+        other => other.clone(),
+    }
+}
+
+/// Whether a cross build has the option for each of the two machines.
+pub fn is_per_machine_option(key: &str) -> bool {
+    let is_builtin = BUILTIN_OPTION_KEYS.contains(&key) && !matches!(key, "pkg_config_path" | "cmake_prefix_path");
+    !is_builtin && !key.starts_with("b_") && is_meson_option(key)
 }
 
 /// Whether the option holds compiler or linker arguments, like `c_args` and `cpp_link_args`
@@ -254,6 +342,17 @@ pub fn effective_debug(options: &HashMap<String, Object>) -> bool {
         }
     }
     true
+}
+
+/// The sanitizers that a value of `b_sanitize` names, none for `none`.
+pub(crate) fn sanitizers(value: &Object) -> Vec<String> {
+    let names = match value {
+        Object::Array(items) => items.iter().map(|item| item.to_string_value()).collect(),
+        Object::String(text) => parse_string_array(text)
+            .unwrap_or_else(|| text.split(',').map(|name| name.trim().to_string()).collect()),
+        _ => Vec::new(),
+    };
+    names.into_iter().filter(|name| !name.is_empty() && name != "none").collect()
 }
 
 pub fn split_shell_args(value: &str) -> Vec<String> {
@@ -436,6 +535,82 @@ impl OptionConstraints {
     }
 }
 
+impl OptionConstraints {
+    /// Read a value that came as text, and check it as Meson does.
+    fn admit(&self, name: &str, kind: &str, value: &Object) -> Result<Object, String> {
+        let text = match value {
+            Object::String(text) => text.as_str(),
+            _ => "",
+        };
+        let choices = || self.choices.join(", ");
+        let value = match (kind, value) {
+            ("boolean", Object::String(_)) => match text.to_lowercase().as_str() {
+                "true" => Object::Bool(true),
+                "false" => Object::Bool(false),
+                _ => return Err(format!("Option \"{name}\" value {text} is not boolean (true or false).")),
+            },
+            ("integer", Object::String(_)) => text.trim().parse().map(Object::Int).map_err(|_| {
+                format!("Value string \"{text}\" for option \"{name}\" is not convertible to an integer.")
+            })?,
+            ("feature", Object::String(_)) => match text {
+                "auto" => Object::Feature(FeatureState::Auto),
+                "enabled" => Object::Feature(FeatureState::Enabled),
+                "disabled" => Object::Feature(FeatureState::Disabled),
+                _ => return Err(format!("Value \"{text}\" for option \"{name}\" is not one of the choices. Possible choices are: enabled, disabled, auto.")),
+            },
+            ("array", Object::String(_)) => {
+                let items = if text.starts_with('[') {
+                    string_array(text)?
+                } else if text.is_empty() {
+                    Vec::new()
+                } else {
+                    text.split(',').map(|item| item.trim().to_string()).collect()
+                };
+                Object::Array(items.into_iter().map(Object::String).collect())
+            }
+            ("string" | "combo", Object::Bool(_) | Object::Int(_) | Object::Feature(_)) => {
+                Object::String(value.to_display_string())
+            }
+            _ => value.clone(),
+        };
+        if self.accepts(kind, &value) {
+            return Ok(value);
+        }
+        let shown = value.to_display_string();
+        Err(match (&value, self.min, self.max) {
+            (Object::Int(n), Some(min), _) if *n < min => {
+                format!("Value {n} for option \"{name}\" is less than minimum value {min}.")
+            }
+            (Object::Int(n), _, Some(max)) if *n > max => {
+                format!("Value {n} for option \"{name}\" is more than maximum value {max}.")
+            }
+            _ if self.choices.is_empty() => format!("Value \"{shown}\" for option \"{name}\" is not of the type {kind}."),
+            _ => format!("Value \"{shown}\" for option \"{name}\" is not in allowed choices: \"{}\"", choices()),
+        })
+    }
+}
+
+impl OptionDef {
+    /// The value of this option when a user or a project sets it to `value`.
+    pub fn admit(&self, value: &Object) -> Result<Object, String> {
+        let Some(DeprecatedInfo::ValueMap(renamed)) = &self.deprecated else {
+            return self.constraints.admit(&self.name, &self.opt_type, value);
+        };
+        let new_name = |value: &Object| {
+            renamed.get(&value.to_string_value()).map_or_else(|| value.clone(), |new| Object::String(new.clone()))
+        };
+        let value = if self.opt_type == "array" {
+            match OptionConstraints::default().admit(&self.name, "array", value)? {
+                Object::Array(items) => Object::Array(items.iter().map(new_name).collect()),
+                other => other,
+            }
+        } else {
+            new_name(value)
+        };
+        self.constraints.admit(&self.name, &self.opt_type, &value)
+    }
+}
+
 /// A typed, successful configured value, with the constraints that admitted it.
 #[derive(Debug, Clone)]
 pub(crate) struct ConfiguredProjectOption {
@@ -466,24 +641,7 @@ impl ConfiguredProjectOption {
             return Ok(None);
         }
         let value = if let Some(raw) = fresh {
-            let parsed = match self.kind.as_str() {
-                "string" | "combo" => Object::String(raw.to_string()),
-                // The shared named parser handles scalar values. Strings and
-                // combo choices remain literal, and project-array literals use
-                // the existing option-file string-array parser below.
-                "boolean" | "integer" | "feature" => parse_named_option_value(&def.name, raw),
-                "array" => {
-                    let items = if raw.starts_with('[') { string_array(raw)? }
-                    else if raw.is_empty() { Vec::new() }
-                    else { raw.split(',').map(|s| s.trim().to_string()).collect() };
-                    Object::Array(items.into_iter().map(Object::String).collect())
-                }
-                _ => Object::None,
-            };
-            if !self.constraints.accepts(&self.kind, &parsed) {
-                return Err(format!("Value {raw:?} is not valid for the configured option {:?}", def.name));
-            }
-            parsed
+            self.constraints.admit(&def.name, &self.kind, &Object::String(raw.to_string()))?
         } else {
             self.value.clone()
         };
@@ -893,101 +1051,60 @@ pub(crate) fn cpp_rtti_debugstl_args(compiler_id: &str, version: &str, rtti: boo
     args
 }
 
-/// Compare a version string against a constraint like ">=1.0", "<2.0", "==1.5"
+/// Whether `version` meets every constraint, as Meson's `version_compare_many`.
+pub fn version_compare_many(version: &str, constraints: &[String]) -> bool {
+    constraints.iter().all(|constraint| version_compare(version, constraint))
+}
+
+/// Compare a version with a constraint like `>=1.0`, `<2.0` or `==1.5`. A
+/// constraint with no operator means equal.
 pub fn version_compare(version: &str, constraint: &str) -> bool {
-    let constraint = constraint.trim();
-    if constraint.is_empty() {
-        return true;
-    }
-
-    let (op, required) = if constraint.starts_with(">=") {
-        (">=", &constraint[2..])
-    } else if constraint.starts_with("<=") {
-        ("<=", &constraint[2..])
-    } else if constraint.starts_with("!=") {
-        ("!=", &constraint[2..])
-    } else if constraint.starts_with("==") {
-        ("==", &constraint[2..])
-    } else if constraint.starts_with('>') {
-        (">", &constraint[1..])
-    } else if constraint.starts_with('<') {
-        ("<", &constraint[1..])
-    } else {
-        // No operator means >=
-        (">=", constraint)
-    };
-
-    let required = required.trim();
-    let cmp = compare_versions(version, required);
-
-    match op {
-        ">=" => cmp >= 0,
-        "<=" => cmp <= 0,
-        ">" => cmp > 0,
-        "<" => cmp < 0,
-        "==" => cmp == 0,
-        "!=" => cmp != 0,
-        _ => false,
-    }
+    const OPERATORS: [(&str, fn(Ordering) -> bool); 7] = [
+        (">=", Ordering::is_ge),
+        ("<=", Ordering::is_le),
+        ("!=", Ordering::is_ne),
+        ("==", Ordering::is_eq),
+        ("=", Ordering::is_eq),
+        (">", Ordering::is_gt),
+        ("<", Ordering::is_lt),
+    ];
+    let (accepts, required) = OPERATORS
+        .iter()
+        .find_map(|(operator, accepts)| Some((*accepts, constraint.strip_prefix(operator)?)))
+        .unwrap_or((Ordering::is_eq, constraint));
+    accepts(compare_versions(version, required))
 }
 
-/// Compare two version strings. Returns -1, 0, or 1.
-fn compare_versions(a: &str, b: &str) -> i32 {
-    let a_parts: Vec<&str> = a.split('.').collect();
-    let b_parts: Vec<&str> = b.split('.').collect();
-    let max_len = a_parts.len().max(b_parts.len());
-
-    for i in 0..max_len {
-        let a_part = a_parts.get(i).unwrap_or(&"0");
-        let b_part = b_parts.get(i).unwrap_or(&"0");
-
-        let a_num = a_part.parse::<i64>().unwrap_or(0);
-        let b_num = b_part.parse::<i64>().unwrap_or(0);
-
-        if a_num < b_num {
-            return -1;
-        } else if a_num > b_num {
-            return 1;
+/// Compare the runs of digits and of letters, as Meson's `Version` does. Every
+/// other character only separates them, so `1.2.3-4` is `1`, `2`, `3`, `4`.
+fn compare_versions(a: &str, b: &str) -> Ordering {
+    let (a, b) = (version_parts(a), version_parts(b));
+    for (ours, theirs) in a.iter().zip(&b) {
+        let is_number = |part: &str| part.as_bytes()[0].is_ascii_digit();
+        let order = match (is_number(ours), is_number(theirs)) {
+            (true, true) => {
+                let (ours, theirs) = (ours.trim_start_matches('0'), theirs.trim_start_matches('0'));
+                ours.len().cmp(&theirs.len()).then(ours.cmp(theirs))
+            }
+            (false, false) => ours.cmp(theirs),
+            // Letters sort before a number.
+            (ours, theirs) => ours.cmp(&theirs),
+        };
+        if order.is_ne() {
+            return order;
         }
     }
-    0
+    a.len().cmp(&b.len())
 }
 
-/// Parse a cross/native file (INI-like format)
-pub fn parse_machine_file(path: &str) -> HashMap<String, HashMap<String, String>> {
-    let mut sections: HashMap<String, HashMap<String, String>> = HashMap::new();
-    let content = match std::fs::read_to_string(path) {
-        Ok(c) => c,
-        Err(_) => return sections,
-    };
-
-    let mut current_section = String::new();
-
-    for line in content.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
-            continue;
-        }
-        if line.starts_with('[') && line.ends_with(']') {
-            current_section = line[1..line.len() - 1].to_string();
-            sections.entry(current_section.clone()).or_default();
-        } else if let Some(eq_pos) = line.find('=') {
-            let key = line[..eq_pos].trim().to_string();
-            let value = line[eq_pos + 1..]
-                .trim()
-                .trim_matches('\'')
-                .trim_matches('"')
-                .to_string();
-            sections
-                .entry(current_section.clone())
-                .or_default()
-                .insert(key, value);
-        }
-    }
-
-    sections
+fn version_parts(version: &str) -> Vec<&str> {
+    let class = |c: u8| (c.is_ascii_digit(), c.is_ascii_alphabetic());
+    version
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .flat_map(|run| run.as_bytes().chunk_by(move |a, b| class(*a) == class(*b)))
+        .map(|part| std::str::from_utf8(part).expect("ASCII"))
+        .collect()
 }
-
 
 pub(crate) fn builtin_default(name: &str, values: &HashMap<String, Object>) -> Result<Object, String> {
     match name {
@@ -1007,7 +1124,10 @@ pub(crate) fn builtin_default(name: &str, values: &HashMap<String, Object>) -> R
         "default_library" => Ok(Object::String("shared".to_string())),
         "b_staticpic" => Ok(Object::Bool(true)),
         "b_pie" => Ok(Object::Bool(false)),
-        "b_lto" => Ok(Object::Bool(false)),
+        "b_lto" | "b_thinlto_cache" => Ok(Object::Bool(false)),
+        "b_lto_threads" => Ok(Object::Int(0)),
+        "b_lto_mode" => Ok(Object::String("default".to_string())),
+        "b_thinlto_cache_dir" => Ok(Object::String(String::new())),
         "b_pch" => Ok(Object::Bool(true)),
         "b_sanitize" => Ok(Object::String("none".to_string())),
         "b_coverage" => Ok(Object::Bool(false)),

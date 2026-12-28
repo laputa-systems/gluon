@@ -1,5 +1,5 @@
 use crate::compiler::{Chunk, Constant, OpCode};
-use crate::objects::Object;
+use crate::objects::{join_paths, Object};
 use crate::mtest::plan::{EnvChanges, Protocol, TestSetup};
 use crate::objects::{ConfigData, EnvData};
 use std::cell::RefCell;
@@ -24,7 +24,16 @@ pub fn call_args(names: Vec<Option<String>>, values: Vec<Object>) -> Result<Vec<
             (Some("kwargs"), other) => {
                 return Err(format!("kwargs must be a dict, not {}", other.type_name()));
             }
-            (_, value) => args.push(CallArg { name, value }),
+            (Some(key), value) => {
+                match args.iter_mut().find(|arg: &&mut CallArg| arg.name.as_deref() == Some(key)) {
+                    Some(arg) => {
+                        eprintln!("WARNING: Keyword argument \"{key}\" defined multiple times.");
+                        arg.value = value;
+                    }
+                    None => args.push(CallArg { name, value }),
+                }
+            }
+            (None, value) => args.push(CallArg { name, value }),
         }
     }
     for (key, value) in expanded {
@@ -34,6 +43,20 @@ pub fn call_args(names: Vec<Option<String>>, values: Vec<Object>) -> Result<Vec<
         args.push(CallArg { name: Some(key), value });
     }
     Ok(args)
+}
+
+/// What stands for both_libraries() where one library is meant: the preferred one.
+fn one_library(value: Object) -> Object {
+    match value {
+        Object::BothLibraries(preferred, _) => *preferred,
+        Object::Array(items) => Object::Array(items.into_iter().map(one_library).collect()),
+        Object::Dict(entries) => Object::Dict(entries.into_iter().map(|(key, value)| (key, one_library(value))).collect()),
+        other => other,
+    }
+}
+
+fn one_library_each(args: Vec<CallArg>) -> Vec<CallArg> {
+    args.into_iter().map(|arg| CallArg { value: one_library(arg.value), ..arg }).collect()
 }
 
 /// Iterator state for foreach loops
@@ -86,7 +109,7 @@ pub type MethodFn = fn(&mut VM, &Object, &[CallArg]) -> Result<Object, String>;
 pub struct TestcaseContext {
     pub expected_error: String,
     pub end_ip: usize,
-    pub saved_stack_len: usize,
+    pub depth: Depth,
 }
 
 /// Result of executing a single VM step
@@ -98,6 +121,15 @@ enum StepResult {
     /// Halt execution
     Halt,
 }
+
+/// How much the statements that are being run have put on the stacks.
+#[derive(Debug, Clone, Copy)]
+pub struct Depth {
+    stack: usize,
+    loops: usize,
+    arg_names: usize,
+}
+
 pub struct VM {
     pub stack: Vec<Object>,
     pub variables: HashMap<String, Object>,
@@ -131,12 +163,20 @@ pub struct VM {
     pub subproject_name: String,
     /// Top-level subproject directory name
     pub top_subproject_dir: String,
-    /// Option keys explicitly set by the caller of subproject() (to prevent subproject own defaults from overriding them)
-    pub caller_option_keys: HashSet<String>,
-    /// Native file properties (from the `--native-file` `[properties]` section).
-    pub native_properties: HashMap<String, Object>,
+    /// The options that others set for this subproject, in the order in which they are
+    /// set. They outrank its own defaults.
+    pub caller_settings: Vec<(String, Object)>,
+    /// `subproject:option` and its value from the `default_options:` seen so far.
+    pub pending_subproject_options: Vec<(String, String)>,
+    /// What the machine files say.
+    pub machines: crate::machine::Machines,
     /// Options set explicitly on the command line, which outrank project defaults.
     pub cmdline_option_keys: HashSet<String>,
+    /// The options that this command was given, in their order.
+    pub given_options: Vec<String>,
+    /// Every option of the machine files and the command lines, in the order in
+    /// which they are set, also those of earlier commands.
+    pub given_settings: Vec<(String, Object)>,
     /// Options whose values come from variables like CFLAGS
     pub env_option_keys: HashSet<String>,
     /// Successful prior project option values and the new configuration's values.
@@ -162,6 +202,8 @@ pub struct ProjectInfo {
 
 #[derive(Debug, Clone, Default)]
 pub struct BuildData {
+    /// Where the compilers and the running system look for libraries.
+    pub system_library_dirs: Vec<String>,
     pub targets: Vec<BuildTarget>,
     pub custom_targets: Vec<CustomTarget>,
     /// The indexes in `custom_targets` of explicit custom_target declarations.
@@ -191,11 +233,13 @@ pub struct BuildData {
     pub generators: Vec<GeneratorDef>,
     pub run_targets: Vec<RunTarget>,
     pub find_program_overrides: HashMap<String, Object>,
+    /// The version of the project that overrode a program with one of its own.
+    pub find_program_override_versions: HashMap<String, String>,
     /// meson.override_dependency() registry: name -> list of (static_flag, dep).
     /// A `None` static_flag matches both static and shared lookups.
     pub dependency_overrides: HashMap<String, Vec<(Option<bool>, Object)>>,
-    pub c_std: String,
-    pub cpp_std: String,
+    /// The options of the main project, under an empty name, and of each subproject.
+    pub project_options: HashMap<String, HashMap<String, Object>>,
     pub compiler_ids: HashMap<String, String>,
     pub compilers: HashMap<String, crate::objects::CompilerData>,
     pub project_args: HashMap<String, HashMap<String, Vec<String>>>,
@@ -270,6 +314,7 @@ pub struct BuildTarget {
     pub soversion: Option<String>,
     pub darwin_versions: Option<(String, String)>,
     pub shared_library_only: bool,
+    pub extra: TargetExtra,
     pub subproject: String,
 }
 
@@ -349,6 +394,19 @@ impl BuildTarget {
     }
 }
 
+/// What only few targets ask for.
+#[derive(Debug, Clone, Default)]
+pub struct TargetExtra {
+    /// A program whose symbols the modules that it loads can use
+    pub export_dynamic: bool,
+    pub link_early_args: Vec<String>,
+    pub link_language: Option<String>,
+    /// Join the objects of a static library into one
+    pub prelink: bool,
+    /// A language and the header that comes first in each of its sources
+    pub precompiled_headers: Vec<(String, String)>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum TargetType {
     Executable,
@@ -388,6 +446,9 @@ pub struct CustomTarget {
 #[derive(Debug, Clone)]
 pub struct PreprocessTarget {
     pub name: String,
+    pub project_name: String,
+    /// The subproject's directory name, empty for the main project.
+    pub subproject: String,
     pub subdir: String,
     pub language: String,
     pub command: Vec<String>,
@@ -587,9 +648,12 @@ impl VM {
             is_subproject: false,
             subproject_name: String::new(),
             top_subproject_dir: "subprojects".to_string(),
-            caller_option_keys: HashSet::new(),
-            native_properties: HashMap::new(),
+            pending_subproject_options: Vec::new(),
+            caller_settings: Vec::new(),
+            machines: Default::default(),
             cmdline_option_keys: HashSet::new(),
+            given_options: Vec::new(),
+            given_settings: Vec::new(),
             env_option_keys: HashSet::new(),
             previous_project_options: Default::default(),
             configured_project_options: Default::default(),
@@ -630,44 +694,63 @@ impl VM {
         }
     }
 
+    /// Run a file. It may be run in the middle of a statement of another file,
+    /// by `subdir()`, `subproject()` or a dependency fallback, and it may stop
+    /// early, so whatever it leaves behind goes before that statement goes on.
     pub fn execute(&mut self, chunk: &Chunk) -> Result<Object, String> {
+        let start = self.depth();
+        let testcases = self.testcase_stack.len();
+        let result = self.run_chunk(chunk, testcases);
+        let value = if self.stack.len() > start.stack { self.stack.pop() } else { None };
+        self.unwind(start);
+        self.testcase_stack.truncate(testcases);
+        result.map(|()| value.unwrap_or(Object::None))
+    }
+
+    fn depth(&self) -> Depth {
+        Depth {
+            stack: self.stack.len(),
+            loops: self.iter_stack.len(),
+            arg_names: self.arg_names.len(),
+        }
+    }
+
+    fn unwind(&mut self, depth: Depth) {
+        self.stack.truncate(depth.stack);
+        self.iter_stack.truncate(depth.loops);
+        self.arg_names.truncate(depth.arg_names);
+    }
+
+    /// Run a chunk. Its errors go to its own testcases, which are those after
+    /// the first `outer_testcases`.
+    fn run_chunk(&mut self, chunk: &Chunk, outer_testcases: usize) -> Result<(), String> {
         let mut ip = 0;
         while ip < chunk.code.len() {
             match self.execute_step(chunk, ip) {
                 Ok(StepResult::Next) => ip += 1,
                 Ok(StepResult::Jump(target)) => ip = target,
                 Ok(StepResult::Halt) => break,
-                Err(e) => {
-                    let mut current_error = e;
-                    loop {
-                        if let Some(ctx) = self.testcase_stack.last().cloned() {
-                            if glob_match(&ctx.expected_error, &current_error) {
-                                // Error matched expected pattern - testcase passes
-                                self.testcase_stack.pop();
-                                self.stack.truncate(ctx.saved_stack_len);
-                                ip = ctx.end_ip;
-                                break;
-                            } else {
-                                // Error caught but did not match - pop and create mismatch error
-                                self.testcase_stack.pop();
-                                self.stack.truncate(ctx.saved_stack_len);
-                                ip = ctx.end_ip;
-                                current_error = format!(
-                                    "Expecting error '{}' but got '{}'",
-                                    ctx.expected_error.trim(),
-                                    current_error.trim()
-                                );
-                                // Continue loop to check outer testcase
-                            }
-                        } else {
-                            return Err(current_error);
-                        }
+                Err(mut error) => loop {
+                    if self.testcase_stack.len() == outer_testcases {
+                        return Err(error);
                     }
-                    continue;
-                }
+                    let Some(testcase) = self.testcase_stack.pop() else {
+                        return Err(error);
+                    };
+                    self.unwind(testcase.depth);
+                    ip = testcase.end_ip;
+                    if glob_match(&testcase.expected_error, &error) {
+                        break;
+                    }
+                    error = format!(
+                        "Expecting error '{}' but got '{}'",
+                        testcase.expected_error.trim(),
+                        error.trim()
+                    );
+                },
             }
         }
-        Ok(self.stack.pop().unwrap_or(Object::None))
+        Ok(())
     }
 
     fn execute_step(&mut self, chunk: &Chunk, ip: usize) -> Result<StepResult, String> {
@@ -744,6 +827,9 @@ impl VM {
                             return Err(format!("Dict key must be string, got {:?}", other));
                         }
                     };
+                    if map.iter().any(|(known, _)| *known == key) {
+                        return Err(format!("Duplicate dictionary key: {key}"));
+                    }
                     map.push((key, chunk_pair[1].clone()));
                 }
                 self.stack.push(Object::Dict(map));
@@ -761,7 +847,7 @@ impl VM {
                     self.stack.push(Object::Disabler);
                 } else {
                     match (&a, &b) {
-                        (Object::Int(a), Object::Int(b)) => self.stack.push(Object::Int(a - b)),
+                        (Object::Int(a), Object::Int(b)) => self.stack.push(int_result(a.checked_sub(*b))?),
                         _ => return Err(format!("Cannot subtract {:?} and {:?}", a, b)),
                     }
                 }
@@ -773,7 +859,7 @@ impl VM {
                     self.stack.push(Object::Disabler);
                 } else {
                     match (&a, &b) {
-                        (Object::Int(a), Object::Int(b)) => self.stack.push(Object::Int(a * b)),
+                        (Object::Int(a), Object::Int(b)) => self.stack.push(int_result(a.checked_mul(*b))?),
                         _ => return Err(format!("Cannot multiply {:?} and {:?}", a, b)),
                     }
                 }
@@ -789,17 +875,15 @@ impl VM {
                             if *b == 0 {
                                 return Err("Division by zero".to_string());
                             }
-                            self.stack.push(Object::Int(a / b));
+                            // Meson rounds down, also below zero.
+                            let quotient = a.checked_div(*b).map(|quotient| {
+                                let rounded_up = a % b != 0 && (a < &0) != (b < &0);
+                                quotient - i64::from(rounded_up)
+                            });
+                            self.stack.push(int_result(quotient)?);
                         }
                         (Object::String(a), Object::String(b)) => {
-                            let result = if b.starts_with('/') {
-                                b.clone()
-                            } else if b.is_empty() {
-                                format!("{}/", a)
-                            } else {
-                                format!("{}/{}", a, b)
-                            };
-                            self.stack.push(Object::String(result));
+                            self.stack.push(Object::String(join_paths(&[a, b])));
                         }
                         _ => return Err(format!("Cannot divide {:?} and {:?}", a, b)),
                     }
@@ -816,7 +900,10 @@ impl VM {
                             if *b == 0 {
                                 return Err("Modulo by zero".to_string());
                             }
-                            self.stack.push(Object::Int(a % b));
+                            // The result has the sign of the divisor.
+                            let rest = a.checked_rem(*b).unwrap_or(0);
+                            let wrong_sign = rest != 0 && (rest < 0) != (b < &0);
+                            self.stack.push(Object::Int(if wrong_sign { rest + b } else { rest }));
                         }
                         _ => return Err(format!("Cannot modulo {:?} and {:?}", a, b)),
                     }
@@ -915,7 +1002,7 @@ impl VM {
             OpCode::Negate => {
                 let val = self.stack.pop().ok_or("Stack underflow")?;
                 match val {
-                    Object::Int(n) => self.stack.push(Object::Int(-n)),
+                    Object::Int(n) => self.stack.push(int_result(n.checked_neg())?),
                     _ => return Err(format!("Cannot negate non-integer: {:?}", val)),
                 }
             }
@@ -973,6 +1060,7 @@ impl VM {
                 }
                 let result = match func {
                     Object::BuiltinFunction(name) => {
+                        crate::keywords::check(&name, args.iter().filter_map(|arg| arg.name.as_deref()))?;
                         if let Some(f) = self.builtins.get(&name) {
                             let f = *f;
                             f(self, &args)?
@@ -995,8 +1083,8 @@ impl VM {
                 let names: Vec<Option<String>> = self.arg_names.drain(names_start..).collect();
                 let values_start = self.stack.len() - nargs;
                 let values: Vec<Object> = self.stack.drain(values_start..).collect();
-                let args = call_args(names, values)?;
-                let obj = self.stack.pop().ok_or("Stack underflow on method call")?;
+                let args = one_library_each(call_args(names, values)?);
+                let mut obj = self.stack.pop().ok_or("Stack underflow on method call")?;
                 if matches!(obj, Object::Disabler) {
                     if method == "found" {
                         self.stack.push(Object::Bool(false));
@@ -1005,12 +1093,12 @@ impl VM {
                     }
                     return Ok(StepResult::Next);
                 }
-                // Both libraries together answer as the preferred one, but for the two methods that
-                // choose one.
-                let obj = match obj {
-                    Object::BothLibraries(preferred, _) if method != "get_shared_lib" && method != "get_static_lib" => *preferred,
-                    other => other,
-                };
+                // Only a few methods are about both libraries. The others are those of a library.
+                if matches!(obj, Object::BothLibraries(..))
+                    && !self.method_registry.contains_key(&(obj.type_name().to_string(), method.clone()))
+                {
+                    obj = one_library(obj);
+                }
                 let type_name = obj.type_name();
                 // For modules, try the qualified method name first (e.g., "python.find_python")
                 let key = if let Object::Module(ref module_name) = obj {
@@ -1021,6 +1109,7 @@ impl VM {
                 };
                 if let Some(f) = self.method_registry.get(&key) {
                     let f = *f;
+                    crate::keywords::check_method(&key.0, &key.1, &args)?;
                     let result = f(self, &obj, &args)?;
                     self.stack.push(result);
                 } else {
@@ -1037,7 +1126,10 @@ impl VM {
                             let result = f(self, &obj, &args)?;
                             self.stack.push(result);
                         } else {
-                            return Err(format!("No method '{}' on type '{}'", method, type_name));
+                            return Err(match &obj {
+                                Object::Module(module) => format!("Gluon does not support {module}.{method}() yet"),
+                                _ => format!("No method '{method}' on type '{type_name}'"),
+                            });
                         }
                     }
                 }
@@ -1116,7 +1208,7 @@ impl VM {
                 }
             }
             OpCode::Break => {
-                unreachable!("Break should be compiled as Jump");
+                self.iter_stack.pop();
             }
             OpCode::Continue => {
                 unreachable!("Continue should be compiled as Jump");
@@ -1141,7 +1233,7 @@ impl VM {
                 self.testcase_stack.push(TestcaseContext {
                     expected_error,
                     end_ip,
-                    saved_stack_len: self.stack.len(),
+                    depth: self.depth(),
                 });
             }
             OpCode::TestcaseNoError => {
@@ -1162,7 +1254,7 @@ impl VM {
             return Ok(Object::Disabler);
         }
         match (a, b) {
-            (Object::Int(a), Object::Int(b)) => Ok(Object::Int(a + b)),
+            (Object::Int(a), Object::Int(b)) => int_result(a.checked_add(*b)),
             (Object::String(a), Object::String(b)) => Ok(Object::String(format!("{}{}", a, b))),
             (Object::Array(a), Object::Array(b)) => {
                 let mut result = a.clone();
@@ -1250,7 +1342,7 @@ impl VM {
             Object::String(s) => {
                 if let Object::Int(i) = index {
                     let idx = if *i < 0 {
-                        (s.len() as i64 + i) as usize
+                        (s.chars().count() as i64 + i) as usize
                     } else {
                         *i as usize
                     };
@@ -1317,8 +1409,6 @@ impl VM {
         let mut result = String::new();
         let chars: Vec<char> = template.chars().collect();
         let mut i = 0;
-        // Phase 1: Single-pass replacement of @varname@ patterns.
-        // @identifier@ takes priority over @@ at each position.
         while i < chars.len() {
             if chars[i] == '@' {
                 // Try to match @identifier@ where identifier starts with letter/underscore
@@ -1351,8 +1441,6 @@ impl VM {
                 i += 1;
             }
         }
-        // Phase 2: Replace @@ with literal @
-        let result = result.replace("@@", "@");
         Ok(result)
     }
 
@@ -1434,6 +1522,12 @@ impl VM {
         }
         Vec::new()
     }
+}
+
+/// Meson's numbers have no limit. Gluon stops at a result that has no room,
+/// rather than go on with another number.
+fn int_result(result: Option<i64>) -> Result<Object, String> {
+    result.map(Object::Int).ok_or_else(|| "The result does not fit in 64 bits".to_string())
 }
 
 impl Default for VM {

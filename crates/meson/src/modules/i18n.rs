@@ -1,5 +1,6 @@
 /// Internationalization module: merge_file, gettext.
-use crate::builtins::functions::{record_run_target, resolve_command_program, resolved_file_path};
+use crate::builtins::functions::{builtin_custom_target, record_run_target, resolve_command_program, resolved_file_path};
+use crate::modules::fs::relative_path;
 use crate::objects::*;
 use crate::vm::*;
 use std::path::Path;
@@ -15,84 +16,62 @@ pub fn register(vm: &mut VM) {
     );
 }
 
+/// Give a file the translations of its texts.
 fn i18n_merge_file(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, String> {
-    let positional = VM::get_positional_args(args);
-
-    let output = match positional.first() {
-        Some(Object::String(s)) => s.clone(),
-        _ => VM::get_arg_str(args, "output", 0)
-            .ok_or("i18n.merge_file: 'output' is required")?
-            .to_string(),
-    };
-
-    let input = match VM::get_arg_value(args, "input") {
-        Some(Object::String(s)) => vec![s.clone()],
-        Some(Object::File(f)) => vec![resolved_file_path(vm, f)],
-        Some(Object::Array(arr)) => arr
-            .iter()
-            .filter_map(|o| match o {
-                Object::String(s) => Some(s.clone()),
-                Object::File(f) => Some(resolved_file_path(vm, f)),
-                _ => None,
-            })
-            .collect(),
-        _ => Vec::new(),
-    };
-
-    let po_dir = VM::get_arg_str(args, "po_dir", 99)
-        .unwrap_or("po")
-        .to_string();
-    let _data_dirs = VM::get_arg_string_array(args, "data_dirs");
-    let file_type = VM::get_arg_str(args, "type", 99)
-        .unwrap_or("xml")
-        .to_string();
+    let output = VM::get_arg_str(args, "output", usize::MAX).ok_or("i18n.merge_file: \"output\" is required")?;
+    let input = VM::get_arg_value(args, "input").ok_or("i18n.merge_file: \"input\" is required")?;
+    let po_dir = VM::get_arg_str(args, "po_dir", usize::MAX).ok_or("i18n.merge_file: \"po_dir\" is required")?;
+    let file_type = VM::get_arg_str(args, "type", usize::MAX).unwrap_or("xml");
+    if !matches!(file_type, "xml" | "desktop") {
+        return Err(format!("i18n.merge_file: \"type\" must be one of xml, desktop, not {file_type}"));
+    }
     let install = VM::get_arg_bool(args, "install", false);
-    let install_dir = VM::get_arg_str(args, "install_dir", 99).map(|s| s.to_string());
-    let install_tag = VM::get_arg_str(args, "install_tag", 99).map(|s| s.to_string());
+    if install && VM::get_arg_str(args, "install_dir", usize::MAX).is_none() {
+        return Err("i18n.merge_file: \"install_dir\" keyword argument must be set when \"install\" is true.".to_string());
+    }
 
-    let mut command = vec![
-        "msgfmt".to_string(),
-        format!("--{}", file_type),
+    let source_dir = Path::new(&vm.source_root).join(&vm.current_subdir);
+    let msgfmt = resolve_command_program(vm, "msgfmt")?;
+    let mut command = vec![msgfmt];
+    let words = [
+        format!("--{file_type}"),
         "-d".to_string(),
-        po_dir.clone(),
+        relative_path(&source_dir.join(po_dir), Path::new(&vm.build_root)),
         "--template".to_string(),
         "@INPUT@".to_string(),
         "-o".to_string(),
         "@OUTPUT@".to_string(),
     ];
-
-    let id = format!("i18n_merge_{}", output.replace('/', "_"));
-    let ct = CustomTargetRef {
-        name: output.clone(),
-        id: id.clone(),
-        outputs: vec![output.clone()],
-        subdir: vm.current_subdir.clone(),
-    };
-
-    vm.build_data.custom_targets.push(CustomTarget {
-        name: output.clone(),
-        id,
-        command,
-        input,
-        output: vec![output],
-        depends: Vec::new(),
-        depend_files: Vec::new(),
-        depfile: None,
-        capture: false,
-        feed: false,
-        install,
-        install_dir: install_dir.into_iter().collect(),
-        install_mode: None,
-        install_tag: install_tag.into_iter().map(Some).collect(),
-        subproject: vm.subproject_name.clone(),
-        build_by_default: true,
-        build_always_stale: false,
-        env: Vec::new(),
-        subdir: vm.current_subdir.clone(),
-    });
-
-    Ok(Object::CustomTarget(ct))
+    command.extend(words.into_iter().chain(VM::get_arg_string_array(args, "args")).map(Object::String));
+    let build_by_default = VM::get_arg_bool(args, "build_by_default", install);
+    let mut call = vec![
+        CallArg { name: None, value: Object::String(output.to_string()) },
+        CallArg { name: Some("output".to_string()), value: Object::String(output.to_string()) },
+        CallArg { name: Some("input".to_string()), value: input.clone() },
+        CallArg { name: Some("command".to_string()), value: Object::Array(command) },
+        CallArg { name: Some("build_by_default".to_string()), value: Object::Bool(build_by_default) },
+    ];
+    let data_dirs = VM::get_arg_string_array(args, "data_dirs");
+    if !data_dirs.is_empty() {
+        let paths: Vec<String> = data_dirs.iter().map(|dir| source_dir.join(dir).to_string_lossy().into_owned()).collect();
+        let variable = Object::String(format!("GETTEXTDATADIRS={}", paths.join(":")));
+        call.push(CallArg { name: Some("env".to_string()), value: Object::Array(vec![variable]) });
+    }
+    call.extend(args.iter().filter(|arg| matches!(arg.name.as_deref(), Some("install" | "install_dir" | "install_tag"))).cloned());
+    builtin_custom_target(vm, &call)
 }
+
+/// What `preset: 'glib'` makes xgettext look for.
+const GLIB_ARGS: &[&str] = &[
+    "--from-code=UTF-8", "--add-comments", "--keyword=_", "--keyword=N_", "--keyword=C_:1c,2", "--keyword=NC_:1c,2",
+    "--keyword=g_dcgettext:2", "--keyword=g_dngettext:2,3", "--keyword=g_dpgettext2:2c,3",
+    "--flag=N_:1:pass-c-format", "--flag=C_:2:pass-c-format", "--flag=NC_:2:pass-c-format",
+    "--flag=g_dngettext:2:pass-c-format", "--flag=g_strdup_printf:1:c-format", "--flag=g_string_printf:2:c-format",
+    "--flag=g_string_append_printf:2:c-format", "--flag=g_error_new:3:c-format", "--flag=g_set_error:4:c-format",
+    "--flag=g_markup_printf_escaped:1:c-format", "--flag=g_log:3:c-format", "--flag=g_print:1:c-format",
+    "--flag=g_printerr:1:c-format", "--flag=g_printf:1:c-format", "--flag=g_fprintf:2:c-format",
+    "--flag=g_sprintf:2:c-format", "--flag=g_snprintf:3:c-format",
+];
 
 fn i18n_gettext(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, String> {
     let positional = VM::get_positional_args(args);
@@ -103,11 +82,20 @@ fn i18n_gettext(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, 
     };
 
     let source_dir = Path::new(&vm.source_root).join(&vm.current_subdir);
+    let mut args_list: Vec<String> = match VM::get_arg_str(args, "preset", usize::MAX) {
+        None => Vec::new(),
+        Some("glib") => GLIB_ARGS.iter().map(|arg| arg.to_string()).collect(),
+        Some(other) => return Err(format!("i18n.gettext: \"preset\" must be one of glib, not {other}")),
+    };
     let Some(msgfmt) = gettext_program(vm, "msgfmt") else {
         eprintln!("WARNING: Gettext not found, all translation (po) targets will be ignored.");
         return Ok(Object::None);
     };
-    let args_list = VM::get_arg_string_array(args, "args");
+    for arg in VM::get_arg_string_array(args, "args") {
+        if !args_list.contains(&arg) {
+            args_list.push(arg);
+        }
+    }
     let msgfmt_args = VM::get_arg_string_array(args, "msgfmt_args");
     let data_dirs = VM::get_arg_string_array(args, "data_dirs");
     let explicit_languages = VM::get_arg_string_array(args, "languages");
@@ -121,7 +109,6 @@ fn i18n_gettext(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Object, 
         .filter(|dir| !dir.is_empty())
         .map(str::to_string)
         .unwrap_or_else(|| crate::options::builtin_string(&vm.options, "localedir"));
-    let _preset = VM::get_arg_str(args, "preset", 99).map(|s| s.to_string());
 
     // The locale and domain become path components in both the build and
     // install trees. Refuse path-like names instead of making a new path.

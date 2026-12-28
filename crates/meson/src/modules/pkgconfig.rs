@@ -45,9 +45,50 @@ struct PcFields<'a> {
     license: &'a str,
     url: &'a str,
     conflicts: &'a [String],
-    variables: &'a [(String, String)],
     requires: String,
     requires_private: String,
+}
+
+/// The variables of one file: those whose blanks are escaped, and those that stay as they are.
+struct Variables {
+    escaped: Vec<(String, String)>,
+    unescaped: Vec<(String, String)>,
+}
+
+impl Variables {
+    /// Read the keyword arguments `variables` and `unescaped_variables`, or
+    /// those of the file for use from the build directory.
+    fn of_arguments(args: &[CallArg], kind: &str, dataonly: bool) -> Result<Self, String> {
+        let read = |name: String| {
+            let variables = parse_variables(VM::get_arg_value(args, &name))?;
+            match variables.iter().find(|(name, _)| matches!(name.as_str(), "prefix" | "libdir" | "includedir")) {
+                Some((name, _)) if !dataonly => Err(format!("Variable \"{name}\" is reserved")),
+                _ => Ok(variables),
+            }
+        };
+        Ok(Self { escaped: read(format!("{kind}variables"))?, unescaped: read(format!("unescaped_{kind}variables"))? })
+    }
+
+    fn all(&self) -> impl Iterator<Item = &(String, String)> {
+        self.escaped.iter().chain(&self.unescaped)
+    }
+
+    /// The directories to write in front, because something refers to them.
+    fn directories(&self, options: &HashMap<String, Object>, prefix: &str, implied: &[&'static str]) -> Vec<(&'static str, String)> {
+        let is_defined = |name: &str| self.all().any(|(key, _)| key == name);
+        let mut referenced: HashSet<&'static str> = implied.iter().copied().collect();
+        for name in DIRECTORY_OPTIONS {
+            let reference = format!("${{{name}}}");
+            if self.all().any(|(_, value)| value.starts_with(&reference)) && !is_defined(name) {
+                referenced.extend([name, "prefix"]);
+            }
+        }
+        DIRECTORY_OPTIONS
+            .iter()
+            .filter(|name| referenced.contains(*name) && !is_defined(name))
+            .map(|name| (*name, if *name == "prefix" { prefix.to_string() } else { variable_directory(options, name) }))
+            .collect()
+    }
 }
 
 struct DependenciesHelper<'a> {
@@ -58,6 +99,7 @@ struct DependenciesHelper<'a> {
     priv_libs: Vec<LibEntry>,
     priv_reqs: Vec<String>,
     cflags: Vec<String>,
+    cflags_private: Vec<String>,
     version_reqs: HashMap<String, Vec<String>>,
     link_whole: Vec<String>,
     uninstalled_incdirs: Vec<String>,
@@ -76,6 +118,7 @@ impl<'a> DependenciesHelper<'a> {
             priv_libs: Vec::new(),
             priv_reqs: Vec::new(),
             cflags: Vec::new(),
+            cflags_private: Vec::new(),
             version_reqs: HashMap::new(),
             link_whole: Vec::new(),
             uninstalled_incdirs: Vec::new(),
@@ -345,6 +388,7 @@ impl<'a> DependenciesHelper<'a> {
         self.priv_libs = dedup_libs(&self.priv_libs, &mut exclude);
         let mut cflags_seen = HashSet::new();
         self.cflags.retain(|flag| cflags_seen.insert(flag.clone()));
+        self.cflags_private.retain(|flag| cflags_seen.insert(flag.clone()));
     }
 
     fn format_reqs(&self, reqs: &[String]) -> String {
@@ -380,6 +424,7 @@ fn flatten(objects: &[Object]) -> Vec<&Object> {
                     collect(item, out);
                 }
             }
+            Object::BothLibraries(preferred, _) => collect(preferred, out),
             other => out.push(other),
         }
     }
@@ -458,17 +503,12 @@ fn escape(value: &str) -> String {
 }
 
 fn make_relative(prefix: &str, subdir: &str) -> String {
-    match Path::new(subdir).strip_prefix(prefix) {
-        Ok(relative) => {
-            let relative = relative.to_string_lossy();
-            if relative.is_empty() {
-                "${prefix}".to_string()
-            } else {
-                format!("${{prefix}}/{}", relative)
-            }
-        }
-        Err(_) => subdir.to_string(),
+    // A directory outside of the prefix is absolute and replaces it.
+    let relative = Path::new(subdir).strip_prefix(prefix).unwrap_or(Path::new(subdir));
+    if relative.as_os_str().is_empty() {
+        return "${prefix}".to_string();
     }
+    Path::new("${prefix}").join(relative).to_string_lossy().into_owned()
 }
 
 fn argument_objects(args: &[CallArg], name: &str) -> Vec<Object> {
@@ -542,10 +582,12 @@ fn target_type_name(target: &BuildTarget) -> &'static str {
 fn render_pc(
     directories: &[(&str, String)],
     srcdir: Option<&str>,
+    variables: &Variables,
     fields: &PcFields,
     libs: &[String],
     libs_private: &[String],
     cflags: &[String],
+    cflags_private: &[String],
 ) -> String {
     let mut pc = String::new();
     for (name, value) in directories {
@@ -554,11 +596,14 @@ fn render_pc(
     if let Some(srcdir) = srcdir {
         pc.push_str(&format!("srcdir={}\n", escape(srcdir)));
     }
-    if !fields.variables.is_empty() {
+    if variables.all().next().is_some() {
         pc.push('\n');
     }
-    for (key, value) in fields.variables {
+    for (key, value) in &variables.escaped {
         pc.push_str(&format!("{}={}\n", key, escape(value)));
+    }
+    for (key, value) in &variables.unescaped {
+        pc.push_str(&format!("{key}={value}\n"));
     }
     pc.push('\n');
     pc.push_str(&format!("Name: {}\n", fields.name));
@@ -589,6 +634,9 @@ fn render_pc(
     }
     if !cflags.is_empty() {
         pc.push_str(&format!("Cflags: {}\n", cflags.join(" ")));
+    }
+    if !cflags_private.is_empty() {
+        pc.push_str(&format!("Cflags.private: {}\n", cflags_private.join(" ")));
     }
     pc
 }
@@ -675,15 +723,10 @@ fn pkgconfig_generate(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Ob
         }
         _ => None,
     });
-    let legacy_name = match positional.first() {
-        Some(Object::String(value)) => Some(value.clone()),
-        _ => None,
-    };
 
     let name = VM::get_arg_str(args, "name", 99)
         .map(|s| s.to_string())
         .or_else(|| mainlib.as_ref().map(|target| target.name.clone()))
-        .or(legacy_name)
         .unwrap_or_default();
     let project_name = vm
         .project
@@ -721,7 +764,20 @@ fn pkgconfig_generate(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Ob
         .iter()
         .map(|value| value.to_string_value())
         .collect();
-    let variables = parse_variables(VM::get_arg_value(args, "variables"))?;
+    let variables = Variables::of_arguments(args, "", dataonly)?;
+    let uninstalled_variables = Variables::of_arguments(args, "uninstalled_", dataonly)?;
+    const NOT_IN_DATA: &[&str] =
+        &["libraries", "libraries_private", "requires_private", "extra_cflags", "cflags_private", "subdirs"];
+    if dataonly && NOT_IN_DATA.iter().any(|name| !argument_objects(args, name).is_empty()) {
+        return Err(format!("Cannot combine dataonly with any of {}", NOT_IN_DATA.join(", ")));
+    }
+    for name in ["name", "description"] {
+        if mainlib.is_none() && VM::get_arg_value(args, name).is_none() {
+            return Err(format!(
+                "pkgconfig.generate: if a library is not passed as a positional argument, the '{name}' keyword argument is required."
+            ));
+        }
+    }
 
     let mut libraries = argument_objects(args, "libraries");
     if let Some(target) = &mainlib {
@@ -747,6 +803,7 @@ fn pkgconfig_generate(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Ob
     deps.add_pub_reqs(&requires);
     deps.add_priv_reqs(&requires_private);
     deps.cflags.extend(extra_cflags);
+    deps.cflags_private.extend(VM::get_arg_string_array(args, "cflags_private"));
     deps.remove_dups();
 
     let default_libdir = directory_value(&vm.options, "libdir");
@@ -790,39 +847,12 @@ fn pkgconfig_generate(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Ob
         prefix_option.clone()
     };
 
-    let mut referenced: HashSet<&'static str> = HashSet::new();
-    if !dataonly {
-        referenced.insert("prefix");
-        referenced.insert("includedir");
-        if !deps.pub_libs.is_empty() || !deps.priv_libs.is_empty() {
-            referenced.insert("libdir");
-        }
-    }
-    let variable_names: HashSet<String> = variables
-        .iter()
-        .map(|(key, _)| key.clone())
-        .collect();
-    for (_, value) in &variables {
-        for optname in DIRECTORY_OPTIONS {
-            if value.starts_with(&format!("${{{}}}", optname)) && !variable_names.contains(*optname)
-            {
-                referenced.insert(optname);
-                referenced.insert("prefix");
-            }
-        }
-    }
-
-    let mut directories = Vec::new();
-    for optname in DIRECTORY_OPTIONS {
-        if !referenced.contains(*optname) || variable_names.contains(*optname) {
-            continue;
-        }
-        if *optname == "prefix" {
-            directories.push((*optname, prefix.clone()));
-        } else {
-            directories.push((*optname, variable_directory(&vm.options, optname)));
-        }
-    }
+    let implied: &[&str] = match (dataonly, deps.pub_libs.is_empty() && deps.priv_libs.is_empty()) {
+        (true, _) => &[],
+        (false, true) => &["prefix", "includedir"],
+        (false, false) => &["prefix", "includedir", "libdir"],
+    };
+    let directories = variables.directories(&vm.options, &prefix, implied);
 
     let fields = PcFields {
         name: &name,
@@ -831,7 +861,6 @@ fn pkgconfig_generate(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Ob
         license: &license,
         url: &url,
         conflicts: &conflicts,
-        variables: &variables,
         requires: deps.format_reqs(&deps.pub_reqs),
         requires_private: deps.format_reqs(&deps.priv_reqs),
     };
@@ -858,7 +887,8 @@ fn pkgconfig_generate(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Ob
             cflags.push(escape(flag));
         }
     }
-    let pc = render_pc(&directories, None, &fields, &libs, &libs_private, &cflags);
+    let cflags_private: Vec<String> = deps.cflags_private.iter().map(|flag| escape(flag)).collect();
+    let pc = render_pc(&directories, None, &variables, &fields, &libs, &libs_private, &cflags, &cflags_private);
 
     let pc_filename = format!("{}.pc", filebase);
     let build_path = Path::new(&vm.build_root)
@@ -875,25 +905,17 @@ fn pkgconfig_generate(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result<Ob
     };
     let uninstalled_libs = libs_flags(&deps, &deps.pub_libs, &uninstalled_mode);
     let uninstalled_libs_private = libs_flags(&deps, &deps.priv_libs, &uninstalled_mode);
-    let uninstalled_cflags = uninstalled_cflags(&deps);
-    let mut uninstalled_directories = Vec::new();
-    for optname in DIRECTORY_OPTIONS {
-        if !referenced.contains(*optname) {
-            continue;
-        }
-        if *optname == "prefix" {
-            uninstalled_directories.push((*optname, build_root.clone()));
-        } else {
-            uninstalled_directories.push((*optname, variable_directory(&vm.options, optname)));
-        }
-    }
+    let uninstalled_cflags = if dataonly { Vec::new() } else { uninstalled_cflags(&deps) };
+    let uninstalled_directories = uninstalled_variables.directories(&vm.options, &build_root, implied);
     let uninstalled_pc = render_pc(
         &uninstalled_directories,
-        Some(&vm.source_root),
+        (!dataonly).then_some(vm.source_root.as_str()),
+        &uninstalled_variables,
         &fields,
         &uninstalled_libs,
         &uninstalled_libs_private,
         &uninstalled_cflags,
+        &cflags_private,
     );
 
     let register_ids: Vec<String> = if let Some(target) = &mainlib {
