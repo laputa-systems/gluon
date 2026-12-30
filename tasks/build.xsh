@@ -25,7 +25,7 @@ cli main(target: Str) {
     print fp"{binary}.crabc-link.json".read_text()?
     run_program(binary, [binary, "--version"])?
   }
-  # The tests drive the ninja on PATH, so use the one just built.
+  # Several tests take ninja from PATH: give them the one just built, not an older install.
   let programs = fs.cwd()? / f"target/{target}/dist"
   env ({PATH: f"{programs}:{env.get("PATH")?}"}) { crabc_cargo(target, [], TEST)? }
 }

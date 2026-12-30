@@ -39,8 +39,8 @@ reverses.
 
 - **P-3 Pins.** Meson 1.12.1, Ninja 1.13.2, Muon 0.7.0. Muon is
   informational; its divergences are logged, never gating. The pin file is
-  `tests/upstream/PINS` (reference versions, import SHAs, Docker image,
-  libplacebo hash). Every reference update needs differential tests first.
+  `tests/upstream/PINS` (reference versions, import SHAs, libplacebo
+  hash). Every reference update needs differential tests first.
   `rust-toolchain.toml` pins the workspace Rust toolchain.
 - **P-4 Dependency gate.** New crates must show build-time, binary-size, and
   startup deltas and be the smallest viable option; no
