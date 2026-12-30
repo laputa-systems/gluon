@@ -1,0 +1,19 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/gluon",
+    "id": "GLU-71"
+  },
+  "title": "A newline in the argument of a command breaks build.ninja",
+  "priority": "P3",
+  "state": "open",
+  "problem": "An argument of a custom target that holds a newline is written into `COMMAND =` as it is. The command is cut there and the build fails. Meson runs such a command through its wrapper. Where: `crates/meson/src/backend.rs` (`write_custom_target`, `ninja_command`).",
+  "recommendation": "Keep the arguments in a file that `--internal exe` reads.",
+  "done_when": [
+    "A differential fixture runs a command with a newline in an argument."
+  ],
+  "scope": [
+    "crates/meson/src/backend.rs"
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/gluon",
+    "id": "GLU-77"
+  },
+  "title": "generator() can't run a built program, and its outputs can overwrite each other",
+  "priority": "P2",
+  "state": "open",
+  "problem": "Three differences from Meson 1.12.1. generator(exe, ...) with a program of the same project fails with \"failed to spawn: <build target 'tool'>\". The outputs of all targets of a directory go to one folder in place of the private directory of the target that uses them, so preserve_path_from does nothing, and two inputs of one name in different folders write one output with no error. @SOURCE_DIR@ and @BUILD_DIR@ in the arguments stay as they are. Where: crates/meson/src/builtins/methods.rs (generator_process).",
+  "recommendation": "Write the edges of a generated list for the target that uses it, below its private directory, with the program resolved as custom_target() does.",
+  "done_when": [
+    "A differential fixture runs a built program with generator(), uses preserve_path_from with two inputs of one name, and gives one list to two targets."
+  ],
+  "scope": [
+    "crates/meson/src/builtins/methods.rs"
+  ]
+}

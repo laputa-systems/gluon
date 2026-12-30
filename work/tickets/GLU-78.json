@@ -1,0 +1,20 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/gluon",
+    "id": "GLU-78"
+  },
+  "title": "Two build steps for one file are accepted",
+  "priority": "P2",
+  "state": "open",
+  "problem": "Ninja 1.13.2 stops with \"multiple rules generate a\" when two build lines of build.ninja name the same output. Gluon's ninja runs only one of them and reports success. Only outputs that are added while building are checked. Meson 1.12.1 refuses such a project at setup: Multiple producers for Ninja target \"libx.a\". Please rename your targets. Gluon's meson writes both steps, for example for static_library('x', name_suffix: 'a') next to static_library('x').",
+  "recommendation": "Refuse the second build line when the manifest is loaded, with Ninja's message and line, and refuse the second producer when build.ninja is written.",
+  "done_when": [
+    "A ninja fixture with two build lines for one output fails to build with both, and a meson fixture with the two libraries fails at setup with both."
+  ],
+  "scope": [
+    "crates/ninja/src/manifest.rs",
+    "crates/meson/src/backend.rs"
+  ]
+}

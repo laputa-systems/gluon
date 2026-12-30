@@ -4,7 +4,7 @@ This is the single plan for this repository: all current and future work, and th
 
 ## Status
 
-- Active slice: [GLU-41](../TODO.md#glu-41--p3--run-muon-as-an-independent-meson-oracle), Muon as an independent Linux diagnostic oracle. The original GLU-31 and GLU-32 false passes are already fixed on main (`13de763`, `46ef6e9`, `07ed5f5`); the optional stricter marker prototype is not a prerequisite. Start with a small shared fixture set on pinned Ninja, and prove missing/mismatched results fail closed. Muon remains informational, and macOS qualification is deferred.
+- Active slice: [GLU-41](../work/tickets/GLU-41.json), Muon as an independent Linux diagnostic oracle. The original GLU-31 and GLU-32 false passes are already fixed on main (`13de763`, `46ef6e9`, `07ed5f5`); the optional stricter marker prototype is not a prerequisite. Start with a small shared fixture set on pinned Ninja, and prove missing/mismatched results fail closed. Muon remains informational, and macOS qualification is deferred.
 - Last revision: `059276b27a7d2381e42dc9b99703ee02e63066f5`; integration branch green status is not recorded.
 - Parked branch: `fix/glu-31-32-differential-controls`, optional stricter diagnostic markers; exact corpus not yet qualified.
 - [GLU-41 Linux review](https://github.com/laputa-systems/gluon/blob/3391af6ea31072189a61ac1734179618b2018b76/docs/testing.md): the XSH runner passed check and lint with zero findings. Meson and Muon shared the pinned Ninja, matched the C output, custom target, no-op and header rebuild, and reported the reference disagreement and injected mismatch. This is reference-only, not Gluon parity.
@@ -17,7 +17,7 @@ No slices are scheduled.
 
 ## Later
 
-The [defect ledger](../TODO.md) holds the details and acceptance criteria.
+The [defect ledger](../work/tickets) holds the details and acceptance criteria.
 
 - GLU-19: Add shared-library symbol-extractor edges.
 - GLU-20: Apply or reject unsupported install options.

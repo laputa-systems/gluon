@@ -1,0 +1,20 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/gluon",
+    "id": "GLU-56"
+  },
+  "title": "install_mode owner and group are not supported",
+  "priority": "P3",
+  "state": "open",
+  "problem": "Installed entries now refuse explicit owner or group values during setup instead of silently ignoring them; false placeholders leave the setting unchanged. The install plan still records permissions only. Meson can apply owner and group changes. Where: `crates/meson/src/install.rs`, `crates/meson/src/builtins/functions.rs` (`get_install_mode`).",
+  "recommendation": "If ownership support is needed, record the owner and group in the install plan and set them as `set_mode` in `minstall.py` does; retain explicit refusal unless supported.",
+  "done_when": [
+    "An install as root with an owner and a group gives the same ownership as Meson 1.12.1."
+  ],
+  "scope": [
+    "crates/meson/src/install.rs",
+    "crates/meson/src/builtins/functions.rs"
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/gluon",
+    "id": "GLU-52"
+  },
+  "title": "reconfiguring takes a new option default that Meson ignores",
+  "priority": "P3",
+  "state": "open",
+  "problem": "Set up a project with `option('o', type: 'string', value: 'x')`, change the default to `'y'` and reconfigure, or build, which regenerates. Meson 1.12.1 stores option values and `get_option('o')` stays `x`. Gluon stores only the command line and evaluates the option files again, so it becomes `y`. Where: crates/meson/src/cli.rs (`reconfigure`), crates/meson/src/builtins/functions.rs (project option loading).",
+  "recommendation": "Store the resolved project option values and reuse one while its definition still accepts it, as `OptionStore.update_project_options` does.",
+  "scope": [
+    "crates/meson/src/cli.rs",
+    "crates/meson/src/builtins/functions.rs"
+  ]
+}

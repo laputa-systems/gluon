@@ -8,7 +8,7 @@ tools (`meson`, `ninja`, `gluon-build` in `bins/`). Library crates live in
 [docs/architecture.md](docs/architecture.md),
 [docs/decisions.md](docs/decisions.md), [docs/testing.md](docs/testing.md).
 The active plan and its handoff are in [docs/roadmap.md](docs/roadmap.md#status).
-Open defects: [TODO.md](TODO.md).
+Open defects: [work/tickets](work/tickets).
 
 Build: `cargo build --profile dist --locked`
 Test and lint: `make test`, `make lint`

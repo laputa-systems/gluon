@@ -1,0 +1,20 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/gluon",
+    "id": "GLU-69"
+  },
+  "title": "cpp_debugstl is ignored",
+  "priority": "P2",
+  "state": "open",
+  "problem": "`-Dcpp_debugstl=true` makes Meson compile and check C++ with `-D_GLIBCXX_DEBUG=1`. gluon takes the option and does nothing. Where: `crates/meson/src/backend.rs`, `crates/meson/src/builtins/methods.rs` (`language_option_args`).",
+  "recommendation": "Add the define next to `-fno-rtti`, for targets and for checks.",
+  "done_when": [
+    "The `cpp-builtin-options` fixture compares the arguments with the option set."
+  ],
+  "scope": [
+    "crates/meson/src/backend.rs",
+    "crates/meson/src/builtins/methods.rs"
+  ]
+}
