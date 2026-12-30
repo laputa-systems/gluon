@@ -30,10 +30,10 @@ reverses.
 - **OD-5 Pushing.** Verified commits on `main` are pushed to `origin`
   (`git@github.com:laputa-systems/gluon`) as they land. Never force-push. Red
   work never lands on `main`, so never reaches `origin`.
-- **OD-6 Musl via Docker.** The static-musl artifact builds in a pinned
-  Linux container (Docker, `--platform linux/amd64`, `tests/upstream/musl.sh`
-  — or CI, per [.github/workflows/release.yml](../.github/workflows/release.yml)),
-  never by installing a cross toolchain on the host.
+- **OD-6 Static Linux programs link Crabc.** Buildlib links the Crabc libc pinned in
+  `tasks/crabc.lock.json`, in CI and with `make release`. The owner's 2026-12-29
+  direction to move static consumers to Crabc replaced the first choice, a musl
+  container. Neither installs a cross toolchain on the host.
 
 ## Prescribed
 

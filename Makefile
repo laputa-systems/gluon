@@ -1,4 +1,4 @@
-.PHONY: lint clean test test-ci coverage bench bench-check bench-list
+.PHONY: lint clean test test-ci release coverage bench bench-check bench-list
 
 # Builds use Forge when it is on PATH (the buildlib forge tool installs it),
 # and plain cargo otherwise.
@@ -15,6 +15,11 @@ test-ci:
 	bash tests/differential/test-symbols.sh
 	bash tests/differential/test-ninja-observables.sh
 	$(CARGO) test --profile dist --locked
+
+# Builds and tests the Linux release programs linked against the pinned Crabc libc.
+TARGET ?= $(shell uname -m)-unknown-linux-musl
+release:
+	bootstrap/buildlib-tasks tasks/build.xsh $(TARGET)
 
 coverage:
 	cargo llvm-cov --workspace --locked --branch --summary-only

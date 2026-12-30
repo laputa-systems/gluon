@@ -79,9 +79,9 @@ Gates, narrowest first:
   installed with reference Meson and with gluon; installed trees and
   RPATH/RUNPATH must match, without rpath, with `install_rpath` and with a
   build-only `build_rpath`.
-- Use the [release workflow](../.github/workflows/release.yml) build command
-  to verify static Linux musl artifacts on either architecture.
-  `tests/upstream/musl.sh` checks only x86-64 binary invocation.
+- `make release` builds the static Linux programs for this machine's architecture,
+  checks what they link, and runs the workspace's tests linked the same way. It needs
+  `clang` and `mold`. CI runs it on both architectures.
 - Rustybench harnesses in `crates/*/benches` measure parse and plan work.
   The CLI benchmark checks commands and artifacts, including paired libdrm
   builds. See [benchmarks](benchmarks.md) for its oracle, timing gates and
