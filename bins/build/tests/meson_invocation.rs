@@ -24,7 +24,8 @@ fn fixture() -> PathBuf {
 fn exercise(program: &Path, prefix: &[&str], integrated: bool) {
     let dir = fixture();
     let executable = dir.join("tool $'binary");
-    std::fs::copy(program, &executable).unwrap();
+    // A child of the other test would inherit a descriptor that writes the copy, and Linux refuses to run it then.
+    run(Command::new("cp").arg(program).arg(&executable));
     let program = executable.as_path();
     let build = dir.join("build");
     let dest = dir.join("dest");
