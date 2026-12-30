@@ -27,5 +27,5 @@ cli main(target: Str) {
   }
   # Several tests take ninja from PATH: give them the one just built, not an older install.
   let programs = fs.cwd()? / f"target/{target}/dist"
-  env ({PATH: f"{programs}:{env.get("PATH")?}"}) { crabc_cargo(target, [], TEST)? }
+  env ({PATH: f"{programs}:{env.get("PATH")?}", GLUON_RELEASE_MESON: f"{programs}/meson"}) { crabc_cargo(target, [], TEST)? }
 }

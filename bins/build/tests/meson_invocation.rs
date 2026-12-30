@@ -52,10 +52,13 @@ fn exercise(program: &Path, prefix: &[&str], integrated: bool) {
 
 #[test]
 fn integrated_and_standalone_meson_build_and_install() {
-    // Cargo releases its build lock before executing integration tests.
-    run(Command::new("cargo").args(["build", "--profile", "dist", "--locked", "-p", "gluon-meson"]));
     let integrated = Path::new(env!("CARGO_BIN_EXE_gluon-build"));
-    let standalone = integrated.parent().unwrap().parent().unwrap().join("dist/meson");
+    // tasks/build.xsh names the release program it linked: building it again would replace the verified file.
+    let standalone = std::env::var_os("GLUON_RELEASE_MESON").map(PathBuf::from).unwrap_or_else(|| {
+        // Cargo releases its build lock before executing integration tests.
+        run(Command::new("cargo").args(["build", "--profile", "dist", "--locked", "-p", "gluon-meson"]));
+        integrated.parent().unwrap().parent().unwrap().join("dist/meson")
+    });
     exercise(&standalone, &[], false);
     exercise(integrated, &["meson"], true);
 }
