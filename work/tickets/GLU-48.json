@@ -1,0 +1,20 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/gluon",
+    "id": "GLU-48"
+  },
+  "title": "meson test lacks gdb and interactive runs",
+  "priority": "P3",
+  "state": "open",
+  "problem": "`meson test` refuses `--gdb`, `--gdb-path` and `--interactive` by name, and a test setup with `gdb: true` fails. The JUnit log (`meson-logs/testlog.junit.xml`) is written and compared with Meson's in the differential fixture. Where: `crates/meson/src/mtest/options.rs` (`UNSUPPORTED`), `crates/meson/src/mtest/report.rs`.",
+  "recommendation": "Add the interactive modes only when a consumer needs them.",
+  "done_when": [
+    "A consumer that needs gdb or interactive runs gets them with Meson 1.12.1 behavior."
+  ],
+  "scope": [
+    "crates/meson/src/mtest/options.rs",
+    "crates/meson/src/mtest/report.rs"
+  ]
+}

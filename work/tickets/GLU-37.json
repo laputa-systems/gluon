@@ -1,0 +1,16 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/gluon",
+    "id": "GLU-37"
+  },
+  "title": "decide whether to retire unused deps log recompaction API",
+  "priority": "P3",
+  "state": "open",
+  "problem": "The exported needs_recompaction field has no reader and remains false; recompact is called only by a unit test and close by that method and tests. Removing them changes the state crate API, also re-exported by ninja, and possible external consumers are unknown. Where: crates/state/src/deps_log.rs:48,259,266; crates/ninja/src/build/mod.rs:5. Area: Needs owner · state public API.",
+  "recommendation": "Decide whether consumers may lose these members; if so remove them and the recompact-only test, preserving the supported on-disk format.",
+  "decision_ids": [
+    "GLU-37/deps-log-api"
+  ]
+}

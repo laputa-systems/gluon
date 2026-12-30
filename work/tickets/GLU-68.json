@@ -1,0 +1,20 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/gluon",
+    "id": "GLU-68"
+  },
+  "title": "CC_LD and CXX_LD are ignored",
+  "priority": "P2",
+  "state": "open",
+  "problem": "`CC_LD=gold meson setup` makes Meson add `-fuse-ld=gold` to every link and to the checks that link. gluon links with the default linker and says nothing. The `c_ld` entry of a machine file is ignored too. Where: `crates/meson/src/compilers.rs` (`detect_linker`, `set_external_args`), `crates/meson/src/backend.rs`.",
+  "recommendation": "Read the variables and the machine file entry as `detect_c_or_cpp_compiler` and `use_linker_args` do, and find out `get_linker_id()` with the chosen linker.",
+  "done_when": [
+    "A differential fixture with `CC_LD` gives the same link arguments, `get_linker_id()` and link argument checks."
+  ],
+  "scope": [
+    "crates/meson/src/compilers.rs",
+    "crates/meson/src/backend.rs"
+  ]
+}

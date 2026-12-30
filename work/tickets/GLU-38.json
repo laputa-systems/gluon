@@ -1,0 +1,19 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/gluon",
+    "id": "GLU-38"
+  },
+  "title": "measure verified end-to-end build journeys",
+  "priority": "P3",
+  "state": "open",
+  "problem": "Component benchmarks use synthetic data. The CLI corpus verifies synthetic setup, dry-run and source/header rebuild work, and the pinned libdrm workload verifies a real consumer's setup, full build, no-op and one-source incremental rebuild against paired reference output and command counts. Neither covers reconfigure or a real consumer header rebuild, and the libdrm workload records only wall time; no journey reports scoped CPU, memory or I/O. Regressions in those journeys can escape measurement.",
+  "recommendation": "Keep the paired libdrm oracle; add pinned representative consumer journeys covering reconfigure and a header rebuild with output and completed-work checks, and record scoped CPU, memory and I/O measurements alongside the qualified wall-time anchor.",
+  "scope": [
+    "tests/benchmarks/run.sh",
+    "tests/benchmarks/libdrm.py",
+    "tests/benchmarks/driver.py",
+    "crates/ninja/benches/ninja.rs"
+  ]
+}

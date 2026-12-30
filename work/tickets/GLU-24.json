@@ -1,0 +1,19 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/gluon",
+    "id": "GLU-24"
+  },
+  "title": "uninstalled pkgconfig include graph parity is incomplete",
+  "priority": "P3",
+  "state": "open",
+  "problem": "Relative and absolute declarations, private build directory provenance, selected implicit and nested internal dependencies, and external pkg-config `Requires` no longer produce the previously observed missing or duplicate paths in the qualified fixtures. Gluon still flattens these declarations to path lists; full parity with Meson's `IncludeDirs.incdirs` and `extra_build_dirs` over every processed library, nested link target and provider is not established. Where: `crates/meson/src/modules/pkgconfig.rs` (`note_target_uninstalled_dirs`, `process_libs`, `add_dependency_graph`).",
+  "recommendation": "Use pinned Meson comparisons to identify remaining implicit, extra-build-directory and dependency/provider graph cases, then preserve the needed declaration provenance while processing the graph without changing compiler flags or installed pkg-config metadata.",
+  "done_when": [
+    "Real differential fixtures cover the remaining graph/provider cases with exact ordered uninstalled `.pc` contents, unchanged installed contents and working compiled consumers."
+  ],
+  "scope": [
+    "crates/meson/src/modules/pkgconfig.rs"
+  ]
+}

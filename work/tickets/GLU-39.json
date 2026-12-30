@@ -1,0 +1,19 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/gluon",
+    "id": "GLU-39"
+  },
+  "title": "add attribution for build performance regressions",
+  "priority": "P3",
+  "state": "open",
+  "problem": "`docs/benchmarks.md` only notes that CPU sampling, allocation profiling or syscall tracing must run separately from timed measurements with recorded overhead and process scope; it gives no concrete commands or operation boundaries, and no workload-tree CPU, allocation, I/O or trace attribution is produced. The suite reports elapsed time and process RSS or allocator counts, and child peaks are not workload-tree peaks. A change in a benchmark cannot be localized reliably.",
+  "recommendation": "Document reproducible separate diagnostic runs using platform CPU sampling, allocation profiling and syscall or I/O tracing with operation boundaries, including scope and overhead.",
+  "scope": [
+    "docs/benchmarks.md",
+    "tests/benchmarks/run.sh",
+    "tests/benchmarks/libdrm.py",
+    "crates/engine/benches/engine.rs"
+  ]
+}

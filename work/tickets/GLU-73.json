@@ -1,0 +1,19 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/gluon",
+    "id": "GLU-73"
+  },
+  "title": "both_libraries compiles each source twice",
+  "priority": "P3",
+  "state": "open",
+  "problem": "Meson 1.12.1 compiles the sources of both_libraries() once and makes the static library from the shared library's objects, unless the static one isn't position-independent, uses Rust or has arguments of its own kind. Gluon compiles them for each. Where: crates/meson/src/builtins/functions.rs (builtin_both_libraries).",
+  "recommendation": "Give the static library the extracted objects of the shared one under the same conditions, and link it with the compiler that those objects need.",
+  "done_when": [
+    "A fixture with both_libraries() has as many compile commands as with Meson."
+  ],
+  "scope": [
+    "crates/meson/src/builtins/functions.rs"
+  ]
+}
