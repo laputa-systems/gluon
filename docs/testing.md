@@ -39,6 +39,11 @@ it before the default build so the fixture can exercise incremental state.
 A fixture with `tool-args.txt` instead compares stdout, stderr, and exit
 status for each space-separated `-t` invocation, without building.
 
+`cargo test --locked -p meson --lib pkgconf_differential_corpus -- --nocapture`
+compares the in-process dependency metadata reader against host `pkgconf`; it
+prints a skip if the oracle is absent. Runtime dependency lookup reads `.pc`
+files directly and does not require a pkg-config executable.
+
 Meson fixtures with `requires-pkg-config` are reported as skipped when
 their listed dependencies are unavailable. For a full run, provide zlib,
 wayland-client, wayland-protocols and the Wayland scanner. The Alpine

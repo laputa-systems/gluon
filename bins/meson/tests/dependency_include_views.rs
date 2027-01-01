@@ -32,7 +32,8 @@ fn split_pkgconfig_include_views_compile_and_check_correctly() {
         .env("PATH", &path).env("GLUON_TEST_PKGCONFIG_SPLIT", "1").output().unwrap());
     assert_eq!(flags.split_whitespace().filter(|arg| *arg == "-isystem").count(), 2, "{flags}");
     success(Command::new(env!("CARGO_BIN_EXE_meson")).arg("setup").arg(&build).arg(&source)
-        .env("PATH", &path).env("GLUON_TEST_PKGCONFIG_SPLIT", "1").output().unwrap());
+        .env("PATH", &path).env("PKG_CONFIG_PATH", source.join("pc"))
+        .env("PKG_CONFIG_LIBDIR", source.join("pc")).output().unwrap());
     success(Command::new("ninja").arg("-C").arg(&build).output().unwrap());
     // The same full checker runs all 26 targets' positive/negative controls,
     // actual warning diagnostics, header choice, metadata and include argv.
