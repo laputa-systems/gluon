@@ -668,6 +668,11 @@ mod tests {
     }
 
     #[test]
+    fn test_multiline_ternary_in_parens() {
+        parse_str("x = ('a'\n  ? ['b']\n  : ['c'])\n");
+    }
+
+    #[test]
     fn test_testcase() {
         let prog = parse_str(
             "testcase expect_error('some error')
