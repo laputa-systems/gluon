@@ -171,12 +171,25 @@ fn search_paths(extra: &[String], path: Option<&std::ffi::OsStr>, libdir: Option
     paths
 }
 
+// Homebrew's pkgconf ends its built-in path with the metadata it ships for the
+// libraries of this macOS release, such as zlib and sqlite3.
+fn homebrew_os_directory(system_version: &str) -> Option<PathBuf> {
+    let (_, value) = system_version.split_once("<key>ProductVersion</key>")?;
+    let (version, _) = value.split_once("<string>")?.1.split_once("</string>")?;
+    let major = version.split('.').next()?;
+    Some(Path::new("/opt/homebrew/Library/Homebrew/os/mac/pkgconfig").join(major))
+}
+
 impl Reader {
     fn new(extra: &[String]) -> Self {
         let path = std::env::var_os("PKG_CONFIG_PATH");
         let libdir = std::env::var_os("PKG_CONFIG_LIBDIR");
-        let paths = search_paths(extra, path.as_deref(), libdir.as_deref(), std::env::consts::OS,
+        let mut paths = search_paths(extra, path.as_deref(), libdir.as_deref(), std::env::consts::OS,
             std::env::consts::ARCH, if cfg!(target_env = "musl") { "musl" } else { "gnu" });
+        if cfg!(target_os = "macos") && libdir.is_none() {
+            paths.extend(std::fs::read_to_string("/System/Library/CoreServices/SystemVersion.plist")
+                .ok().and_then(|text| homebrew_os_directory(&text)));
+        }
         let sysroot = std::env::var("PKG_CONFIG_SYSROOT_DIR").unwrap_or_default();
         Self { paths, sysroot: if sysroot == "/" { String::new() } else { sysroot },
             disable_uninstalled: std::env::var_os("PKG_CONFIG_DISABLE_UNINSTALLED").is_some(),
@@ -578,6 +591,14 @@ mod tests {
         assert_eq!(&mac[..2], &[PathBuf::from("/opt/homebrew/lib/pkgconfig"), PathBuf::from("/opt/homebrew/share/pkgconfig")]);
         let overridden = search_paths(&extra, path, Some(OsStr::new("/isolated")), "macos", "aarch64", "");
         assert_eq!(overridden, ["/option", "/env/a", "/env/b", "/isolated"].map(PathBuf::from));
+    }
+
+    #[test]
+    fn homebrew_metadata_follows_the_macos_release() {
+        let plist = "<dict>\n\t<key>ProductName</key>\n\t<string>macOS</string>\n\t<key>ProductVersion</key>\n\t<string>27.2.1</string>\n</dict>";
+        assert_eq!(homebrew_os_directory(plist).unwrap(),
+            Path::new("/opt/homebrew/Library/Homebrew/os/mac/pkgconfig/27"));
+        assert_eq!(homebrew_os_directory("<dict></dict>"), None);
     }
 
     #[test]
