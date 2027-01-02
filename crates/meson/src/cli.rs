@@ -679,6 +679,13 @@ impl Cli {
         let mut interp = Interpreter::new(&source_dir, &build_dir);
 
         if args.cross_file.is_none() {
+            for (language, variable) in [("c", "CC_LD"), ("cpp", "CXX_LD")] {
+                if let Some(name) = std::env::var(variable).ok().and_then(|value| {
+                    if Path::new(&value).exists() { Some(value) } else { split_command(&value).into_iter().next() }
+                }).filter(|name| !name.is_empty()) {
+                    interp.vm.native_linkers.insert(language.to_string(), Ok(name));
+                }
+            }
             for (key, values) in options::env_flag_options(|name| std::env::var(name).ok()) {
                 interp.vm.env_option_keys.insert(key.clone());
                 interp.vm.options.insert(
@@ -729,6 +736,18 @@ impl Cli {
                 format!("{}/{}", source_dir, native)
             };
             let machine_config = options::parse_machine_file(&native_path);
+            if args.cross_file.is_none() && let Some(binaries) = machine_config.get("binaries") {
+                for language in ["c", "cpp"] {
+                    let key = format!("{language}_ld");
+                    if let Some(value) = binaries.get(&key) {
+                        match options::parse_native_linker(value) {
+                            Ok(Some(name)) => { interp.vm.native_linkers.insert(language.to_string(), Ok(name)); }
+                            Ok(None) => { interp.vm.native_linkers.remove(language); }
+                            Err(error) => { interp.vm.native_linkers.insert(language.to_string(), Err(format!("{key}: {error}"))); }
+                        }
+                    }
+                }
+            }
             record_strip_program(&build_dir, &machine_config);
             if let Some(properties) = machine_config.get("properties") {
                 for (key, value) in properties {
@@ -1534,8 +1553,8 @@ fn publish_command_line(path: &Path, contents: &str) -> std::io::Result<()> {
 
 /// Variables that choose compilers, flags and dependencies. Meson reads them
 /// when a build directory is first set up and keeps what it found.
-const CONFIGURATION_VARIABLES: [&str; 20] = [
-    "AR", "CC", "CFLAGS", "CMAKE_PREFIX_PATH", "CPPFLAGS", "CXX", "CXXFLAGS", "DC", "FC", "LDFLAGS",
+const CONFIGURATION_VARIABLES: [&str; 22] = [
+    "AR", "CC", "CC_LD", "CFLAGS", "CMAKE_PREFIX_PATH", "CPPFLAGS", "CXX", "CXX_LD", "CXXFLAGS", "DC", "FC", "LDFLAGS",
     "OBJC", "OBJCFLAGS", "OBJCXX", "OBJCXXFLAGS", "PKG_CONFIG", "PKG_CONFIG_LIBDIR", "PKG_CONFIG_PATH",
     "PKG_CONFIG_SYSROOT_DIR", "RUSTC", "VALAC",
 ];
