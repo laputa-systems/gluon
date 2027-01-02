@@ -5,7 +5,7 @@ use crate::vm::*;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 use std::io::{Read, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use deser_json::{Indent, SerializerConfig};
@@ -40,6 +40,60 @@ fn linked_references(target: &BuildTarget) -> impl Iterator<Item = &BuildTargetR
         },
         _ => None,
     })
+}
+
+/// A complete GCC preprocessor search list includes the driver's own argument
+/// prefix and inherited environment (for example CPATH). Cache it only during
+/// one backend generation; a failed or ambiguous query keeps the declarations.
+fn gcc_default_include_dirs(command: &[String], language: &str) -> HashSet<PathBuf> {
+    let Some((program, prefix)) = command.split_first() else {
+        return HashSet::new();
+    };
+    let Ok(output) = std::process::Command::new(program)
+        .args(prefix)
+        .arg(format!("-x{language}"))
+        .args(["-E", "-v", "-"])
+        .env("LC_ALL", "C")
+        .stdin(std::process::Stdio::null())
+        .output()
+    else {
+        return HashSet::new();
+    };
+    if !output.status.success() {
+        return HashSet::new();
+    }
+    let Ok(stderr) = std::str::from_utf8(&output.stderr) else {
+        return HashSet::new();
+    };
+    parse_gcc_include_dirs(stderr).unwrap_or_default()
+}
+
+fn parse_gcc_include_dirs(stderr: &str) -> Option<HashSet<PathBuf>> {
+    let mut dirs = HashSet::new();
+    let mut lines = stderr.lines();
+    lines.find(|line| *line == r#"#include "..." search starts here:"#)?;
+    let mut angle = false;
+    let mut complete = false;
+    for line in lines {
+        match line {
+            "#include <...> search starts here:" if !angle && !complete => angle = true,
+            "End of search list." if angle && !complete => complete = true,
+            r#"#include "..." search starts here:"# | "#include <...> search starts here:" | "End of search list." => return None,
+            _ if complete => {},
+            _ => {
+                let path = line.strip_prefix(' ')?;
+                if path.is_empty() {
+                    return None;
+                }
+                let path = std::fs::canonicalize(path).ok()?;
+                if !path.is_dir() {
+                    return None;
+                }
+                dirs.insert(path);
+            }
+        }
+    }
+    (complete && !dirs.is_empty()).then_some(dirs)
 }
 
 impl Default for Toolchain {
@@ -99,8 +153,9 @@ impl NinjaBackend {
 
         // Build edges for each target
         let linked_files = self.linked_generated_files(build_data);
+        let mut default_include_dirs = HashMap::new();
         for target in &build_data.targets {
-            self.write_target(&mut out, target, build_data, &linked_files)?;
+            self.write_target(&mut out, target, build_data, &linked_files, &mut default_include_dirs)?;
         }
 
         for pp in &build_data.preprocess_targets {
@@ -353,6 +408,7 @@ impl NinjaBackend {
         target: &BuildTarget,
         build_data: &BuildData,
         linked_files: &HashMap<&str, Vec<&str>>,
+        default_include_dirs: &mut HashMap<(Vec<String>, &'static str), HashSet<PathBuf>>,
     ) -> Result<(), String> {
         let target_dir = if target.subdir.is_empty() {
             String::new()
@@ -490,6 +546,28 @@ impl NinjaBackend {
                 for path in self.include_paths(inc).into_iter().rev() {
                     system_paths.retain(|previous| previous != &path);
                     system_paths.push(path);
+                }
+            }
+            if !system_paths.is_empty()
+                && build_data.compiler_ids.get(&file_lang).is_some_and(|id| id == "gcc")
+            {
+                let driver = match file_lang.as_str() {
+                    "c" => Some((&self.toolchain.c, "c")),
+                    "cpp" => Some((&self.toolchain.cpp, "c++")),
+                    _ => None,
+                };
+                if let Some((cmd, language)) = driver {
+                    let defaults = default_include_dirs
+                        .entry((cmd.clone(), language))
+                        .or_insert_with(|| gcc_default_include_dirs(cmd, language));
+                    // Only declared system flags are redundant here. Resolve
+                    // relative aliases in the setup invocation's cwd, as the
+                    // reference does, not in the Ninja build directory.
+                    if !defaults.is_empty() {
+                        system_paths.retain(|path| {
+                            !std::fs::canonicalize(path).is_ok_and(|real| defaults.contains(&real))
+                        });
+                    }
                 }
             }
             for path in system_paths {
