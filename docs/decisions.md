@@ -30,17 +30,17 @@ reverses.
 - **OD-5 Pushing.** Verified commits on `main` are pushed to `origin`
   (`git@github.com:laputa-systems/gluon`) as they land. Never force-push. Red
   work never lands on `main`, so never reaches `origin`.
-- **OD-6 Musl via Docker.** The static-musl artifact builds in a pinned
-  Linux container (Docker, `--platform linux/amd64`, `tests/upstream/musl.sh`
-  — or CI, per [.github/workflows/release.yml](../.github/workflows/release.yml)),
-  never by installing a cross toolchain on the host.
+- **OD-6 Static Linux programs link Crabc.** Buildlib links the Crabc libc pinned in
+  `tasks/crabc.lock.json`, in CI and with `make release`. The owner's 2026-12-29
+  direction to move static consumers to Crabc replaced the first choice, a musl
+  container. Neither installs a cross toolchain on the host.
 
 ## Prescribed
 
 - **P-3 Pins.** Meson 1.12.1, Ninja 1.13.2, Muon 0.7.0. Muon is
   informational; its divergences are logged, never gating. The pin file is
-  `tests/upstream/PINS` (reference versions, import SHAs, Docker image,
-  libplacebo hash). Every reference update needs differential tests first.
+  `tests/upstream/PINS` (reference versions, import SHAs, libplacebo
+  hash). Every reference update needs differential tests first.
   `rust-toolchain.toml` pins the workspace Rust toolchain.
 - **P-4 Dependency gate.** New crates must show build-time, binary-size, and
   startup deltas and be the smallest viable option; no

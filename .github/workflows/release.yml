@@ -21,7 +21,6 @@ defaults:
 
 env:
   CARGO_INCREMENTAL: 0
-  MUSL_IMAGE: ghcr.io/joshuarli/musl-toolchain@sha256:f088acc11e8573ebee6a0b15c151c1f172ad5dfe902eea0d821830048035b8dd
   RELEASE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
   RELEASE_TAG: release-${{ github.event.workflow_run.head_sha || github.sha }}
 
@@ -77,10 +76,8 @@ jobs:
         include:
           - target: x86_64-unknown-linux-musl
             runner: ubuntu-26.04
-            docker_platform: linux/amd64
           - target: aarch64-unknown-linux-musl
             runner: ubuntu-26.04-arm
-            docker_platform: linux/arm64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     permissions:
@@ -92,25 +89,14 @@ jobs:
           persist-credentials: false
           ref: ${{ env.RELEASE_SHA }}
 
-      - name: Build and verify Linux releases
-        run: |
-          docker run --rm --init \
-            --platform "${{ matrix.docker_platform }}" \
-            --env MUSL_TARGET=${{ matrix.target }} \
-            --env MUSL_BUILD_MODE=release-static \
-            -v "$GITHUB_WORKSPACE:/work" \
-            -w /work \
-            "$MUSL_IMAGE" \
-            sh -ec '
-              musl-cargo build --profile dist --locked \
-                -Z build-std=std \
-                -Z build-std-features= \
-                --target ${{ matrix.target }}
-              for bin in meson ninja gluon-build; do
-                "target/${{ matrix.target }}/dist/$bin" --version
-              done
-              verify-static-elf target/${{ matrix.target }}/dist/meson target/${{ matrix.target }}/dist/ninja target/${{ matrix.target }}/dist/gluon-build
-            '
+      - uses: laputa-systems/buildlib/setup@v0.17.0
+        with:
+          tools: mold
+          lock: .github/tools.lock.json
+      - name: Build, check and test the Linux release
+        env:
+          TARGET: ${{ matrix.target }}
+        run: make release TARGET="$TARGET"
 
       - name: Package binaries
         run: |
