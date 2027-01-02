@@ -175,14 +175,14 @@ fn special_dependency(vm: &VM, name: &str, method: &str) -> Option<Object> {
     }
 }
 
-pub fn find_dependency(vm: &mut VM, name: &str, args: &[CallArg]) -> Option<Object> {
+pub fn find_dependency(vm: &mut VM, name: &str, args: &[CallArg]) -> Result<Option<Object>, String> {
     let method = VM::get_arg_str(args, "method", usize::MAX).unwrap_or("auto");
     let version_req = VM::get_arg_str(args, "version", usize::MAX);
     let modules = VM::get_arg_string_array(args, "modules");
     let components = VM::get_arg_string_array(args, "components");
 
     if let Some(dep) = special_dependency(vm, name, method) {
-        return Some(dep);
+        return Ok(Some(dep));
     }
 
     if name == "appleframeworks" {
@@ -191,7 +191,7 @@ pub fn find_dependency(vm: &mut VM, name: &str, args: &[CallArg]) -> Option<Obje
             link_args.push("-framework".to_string());
             link_args.push(m.clone());
         }
-        return Some(Object::Dependency(DependencyData {
+        return Ok(Some(Object::Dependency(DependencyData {
             name: name.to_string(),
             found: true,
             version: String::new(),
@@ -212,52 +212,55 @@ pub fn find_dependency(vm: &mut VM, name: &str, args: &[CallArg]) -> Option<Obje
                 link_with: Vec::new(),
                 link_whole: Vec::new(),
                 config_tool: None,
-            }));
+            })));
     }
 
     // Check for internal/declared dependencies first
     if let Some(dep) = vm.build_data.dependencies.get(name) {
-        return Some(dep.clone());
+        return Ok(Some(dep.clone()));
     }
 
     // Try subproject fallback
     if let Some(fallback) = VM::get_arg_value(args, "fallback") {
         if let Some(dep) = try_fallback(vm, name, fallback) {
-            return Some(dep);
+            return Ok(Some(dep));
         }
     }
 
     if name == "llvm" && matches!(method, "auto" | "config-tool") {
-        return find_llvm_config_tool(vm, args, version_req);
+        return Ok(find_llvm_config_tool(vm, args, version_req));
     }
 
-    match method {
-        "pkg-config" => find_pkgconfig(vm, name, args),
+    Ok(match method {
+        "pkg-config" => find_pkgconfig(vm, name, args)?,
         "cmake" => find_cmake(vm, name, version_req, &components),
         "config-tool" => find_config_tool(name, version_req),
         "system" => find_system_library(name),
         "auto" | _ => {
             // Try methods in order
-            find_pkgconfig(vm, name, args)
+            find_pkgconfig(vm, name, args)?
                 .or_else(|| find_cmake(vm, name, version_req, &components))
                 .or_else(|| find_config_tool(name, version_req))
                 .or_else(|| find_system_library(name))
         }
-    }
+    })
 }
 
-fn find_pkgconfig(vm: &VM, name: &str, args: &[CallArg]) -> Option<Object> {
+pub(crate) fn find_pkgconfig(vm: &VM, name: &str, args: &[CallArg]) -> Result<Option<Object>, String> {
+    if vm.build_data.find_program_overrides.contains_key("pkg-config") {
+        return Err("the in-process pkg-config reader does not run an overridden pkg-config".to_string());
+    }
     let versions = VM::get_arg_string_array(args, "version");
     let static_link = match VM::get_arg_value(args, "static") {
         Some(Object::Bool(value)) => *value,
-        _ => matches!(vm.options.get("default_library"), Some(Object::String(s)) if s == "static"),
+        _ => matches!(vm.options.get("prefer_static"), Some(Object::Bool(true))),
     };
     let extra = match vm.options.get("pkg_config_path") {
         Some(Object::Array(paths)) => paths.iter().map(Object::to_string_value).collect(),
         Some(Object::String(path)) if !path.is_empty() => vec![path.clone()],
         _ => Vec::new(),
     };
-    let metadata = crate::pkgconfig::resolve(name, &versions, static_link, &extra)?;
+    let Some(metadata) = crate::pkgconfig::resolve(name, &versions, static_link, &extra) else { return Ok(None); };
     let mut compile_args = Vec::new();
     let mut include_dirs = Vec::new();
     for flag in &metadata.cflags {
@@ -270,7 +273,7 @@ fn find_pkgconfig(vm: &VM, name: &str, args: &[CallArg]) -> Option<Object> {
     // Valgrind's static libraries cannot be linked into shared targets;
     // its consumers only need headers and compiler arguments.
     let link_args = if name == "valgrind" { Vec::new() } else { metadata.libs };
-    Some(Object::Dependency(DependencyData {
+    Ok(Some(Object::Dependency(DependencyData {
         name: name.to_string(), found: true, version: metadata.version,
         compile_args, link_args, sources: Vec::new(), include_dirs,
         include_dir_system: None, include_type: DependencyIncludeType::Preserve,
@@ -278,7 +281,7 @@ fn find_pkgconfig(vm: &VM, name: &str, args: &[CallArg]) -> Option<Object> {
         dependencies: Vec::new(), variables: metadata.variables, version_reqs: versions,
         is_internal: false, kind: "pkgconfig".to_string(), link_with: Vec::new(),
         link_whole: Vec::new(), config_tool: None,
-    }))
+    })))
 }
 
 fn find_cmake(

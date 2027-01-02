@@ -39,11 +39,19 @@ it before the default build so the fixture can exercise incremental state.
 A fixture with `tool-args.txt` instead compares stdout, stderr, and exit
 status for each space-separated `-t` invocation, without building.
 
-`cargo test --locked -p meson --lib pkgconf_ -- --nocapture`
+`cargo test --locked -p meson --lib pkgconfig::tests -- --nocapture`
 compares the in-process dependency metadata reader against host `pkgconf`; it
 prints a skip if the oracle is absent. Runtime dependency lookup reads `.pc`
-files directly and does not require a pkg-config executable. Gluon preserves
-repeated `-Xlinker` pairs, unlike pkgconf 3.0.11, which can orphan an argument.
+files directly and does not require a pkg-config executable. On macOS the
+built-in search includes `/opt/homebrew/lib/pkgconfig` and
+`/opt/homebrew/share/pkgconfig`; put keg-only and per-OS-version directories
+in `PKG_CONFIG_PATH`. `PKG_CONFIG_LIBDIR` replaces the built-in directories.
+The synthetic `pkg-config` package advertises compatibility version 0.29.2
+when no `.pc` file exists; no external program is queried for its version.
+Gluon preserves repeated `-Xlinker` pairs, unlike pkgconf 3.0.11, which can
+orphan an argument. The extended-field oracle test checks `Requires.internal`
+and `Cflags.shared`: pkgconf 3.0.11 includes internal libraries and shared
+compiler flags, so the reader implements rather than skips these fields.
 
 Meson fixtures with `requires-pkg-config` are reported as skipped when
 their listed dependencies are unavailable. For a full run, provide zlib,

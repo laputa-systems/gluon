@@ -25,7 +25,6 @@ result = subprocess.run(['pkg-config', *args], env=env, stdout=subprocess.PIPE,
 if result.returncode:
     sys.stdout.write(result.stdout)
     sys.exit(result.returncode)
-raw_split = env.get('GLUON_TEST_PKGCONFIG_SPLIT') == '1'
 words = shlex.split(result.stdout)
 flags = []
 i = 0
@@ -40,9 +39,6 @@ while i < len(words):
         flags.append(word)
         i += 1
         continue
-    if raw_split:
-        flags.extend(['-isystem', path])
-    else:
-        flags.append('-isystem' + path)
+    flags.append('-isystem' + path)
     i += 1
 print(shlex.join(flags))

@@ -130,7 +130,7 @@ fn wayland_find_protocol(vm: &mut VM, _obj: &Object, args: &[CallArg]) -> Result
         "unstable" => format!("{}-unstable-v{}.xml", name, required_version()?),
         other => return Err(format!("wayland.find_protocol: unknown state '{}'", other)),
     };
-    let protocols = crate::dependencies::find_dependency(vm, "wayland-protocols", &[])
+    let protocols = crate::dependencies::find_dependency(vm, "wayland-protocols", &[])?
         .ok_or("wayland.find_protocol: dependency wayland-protocols not found")?;
     let pkgdatadir = crate::builtins::methods::dep_get_pkgconfig_variable(
         vm,
