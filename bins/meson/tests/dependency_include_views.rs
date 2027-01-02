@@ -25,14 +25,18 @@ fn split_pkgconfig_include_views_compile_and_check_correctly() {
     let path = std::env::join_paths(std::iter::once(source.join("bin"))
         .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap()))).unwrap();
 
-    // Exercise the real split provider spelling deterministically, regardless
-    // of the installed pkgconf version. The paired reference fixture uses
-    // attached spelling because pinned upstream orphans split -I on conversion.
-    let flags = success(Command::new("pkg-config").args(["--cflags", "glu70-split"])
-        .env("PATH", &path).env("GLUON_TEST_PKGCONFIG_SPLIT", "1").output().unwrap());
-    assert_eq!(flags.split_whitespace().filter(|arg| *arg == "-isystem").count(), 2, "{flags}");
+    // Inspect Gluon's own compile arguments for both split and attached
+    // provider spellings; the reference wrapper normalizes them for Meson.
     success(Command::new(env!("CARGO_BIN_EXE_meson")).arg("setup").arg(&build).arg(&source)
-        .env("PATH", &path).env("GLUON_TEST_PKGCONFIG_SPLIT", "1").output().unwrap());
+        .env("PATH", &path).env("PKG_CONFIG_PATH", source.join("pc"))
+        .env("PKG_CONFIG_LIBDIR", source.join("pc")).output().unwrap());
+    let manifest = fs::read_to_string(build.join("build.ninja")).unwrap();
+    let args = manifest.lines().skip_while(|line| !line.starts_with("build split-system.p/main.c.o:"))
+        .find(|line| line.trim_start().starts_with("ARGS = ")).expect("split-system compile arguments");
+    for dir in ["ordinary", "native", "native2"] {
+        let expected = format!("-isystem{}/pc/../{dir}", source.display());
+        assert!(args.split_whitespace().any(|arg| arg == expected), "missing {expected}: {args}");
+    }
     success(Command::new("ninja").arg("-C").arg(&build).output().unwrap());
     // The same full checker runs all 26 targets' positive/negative controls,
     // actual warning diagnostics, header choice, metadata and include argv.

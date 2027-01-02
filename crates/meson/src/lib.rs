@@ -14,6 +14,7 @@ pub mod help;
 pub mod compiler;
 pub mod compilers;
 pub mod dependencies;
+mod pkgconfig;
 mod file_hash;
 mod function_attributes;
 pub mod elf;

@@ -1542,8 +1542,17 @@ fn resolve_dependency(vm: &mut VM, args: &[CallArg], include_type: DependencyInc
             match dep {
                 Object::Dependency(d) if d.found => {
                     // If a version requirement is specified, check it
-                    if !version_req.is_empty() && !d.version.is_empty() {
-                        if !crate::options::version_compare(&d.version, version_req) {
+                    if !d.version.is_empty() {
+                        let requirements = VM::get_arg_string_array(args, "version");
+                        let matches = if d.kind == "pkgconfig" && !requirements.is_empty() {
+                            // A provider's advertised virtual version may differ
+                            // from its reported package version. Resolve the
+                            // constraint against the former, not d.version.
+                            crate::dependencies::find_pkgconfig(vm, n, args)?.is_some()
+                        } else {
+                            requirements.iter().all(|req| crate::options::version_compare(&d.version, req))
+                        };
+                        if !matches {
                             // Version doesn't match - return not-found
                             if !required {
                                 return Ok(Object::Dependency(DependencyData::not_found(&name)));
@@ -1608,7 +1617,7 @@ fn resolve_dependency(vm: &mut VM, args: &[CallArg], include_type: DependencyInc
     } else {
         // Try system search - try each name in order
         for n in &names {
-            dep = crate::dependencies::find_dependency(vm, n, args);
+            dep = crate::dependencies::find_dependency(vm, n, args)?;
             let found = matches!(&dep, Some(Object::Dependency(d)) if d.found);
             if found {
                 break;

@@ -248,6 +248,9 @@ run_compare_meson() {
     done <"$src/setup-env.txt"
   fi
   setup_path=$PATH
+  if [ "$id" = meson/dependency-include-type ]; then
+    setup_env+=("PKG_CONFIG_PATH=$src_copy/pc" "PKG_CONFIG_LIBDIR=$src_copy/pc")
+  fi
   [ -d "$src_copy/bin" ] && setup_path="$src_copy/bin:$PATH"
   PATH=$setup_path env ${setup_env[@]+"${setup_env[@]}"} NINJA="$ref_ninja" "$ref_meson" setup "$ref_build" "$src_copy" ${setup_args[@]+"${setup_args[@]}"} >"$work/setup.log" 2>&1
   ref_setup=$?

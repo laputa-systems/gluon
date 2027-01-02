@@ -1186,18 +1186,6 @@ fn dep_get_variable(_vm: &mut VM, obj: &Object, args: &[CallArg]) -> Result<Obje
                 if let Some(val) = d.variables.get(var) {
                     return Ok(Object::String(val.clone()));
                 }
-                // Try running pkg-config
-                if let Ok(output) = std::process::Command::new("pkg-config")
-                    .args(["--variable", var, &d.name])
-                    .output()
-                {
-                    if output.status.success() {
-                        let val = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                        if !val.is_empty() {
-                            return Ok(Object::String(val));
-                        }
-                    }
-                }
             }
             // Try configtool kwarg
             if let Some(var) = VM::get_arg_str(args, "configtool", usize::MAX) {
@@ -1255,16 +1243,6 @@ pub(crate) fn dep_get_pkgconfig_variable(
             // First check stored variables
             if let Some(val) = d.variables.get(&var) {
                 return Ok(Object::String(val.clone()));
-            }
-            // Try running pkg-config
-            if let Ok(output) = std::process::Command::new("pkg-config")
-                .args(["--variable", &var, &d.name])
-                .output()
-            {
-                if output.status.success() {
-                    let val = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                    return Ok(Object::String(val));
-                }
             }
         }
 
