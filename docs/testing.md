@@ -39,10 +39,11 @@ it before the default build so the fixture can exercise incremental state.
 A fixture with `tool-args.txt` instead compares stdout, stderr, and exit
 status for each space-separated `-t` invocation, without building.
 
-`cargo test --locked -p meson --lib pkgconf_differential_corpus -- --nocapture`
+`cargo test --locked -p meson --lib pkgconf_ -- --nocapture`
 compares the in-process dependency metadata reader against host `pkgconf`; it
 prints a skip if the oracle is absent. Runtime dependency lookup reads `.pc`
-files directly and does not require a pkg-config executable.
+files directly and does not require a pkg-config executable. Gluon preserves
+repeated `-Xlinker` pairs, unlike pkgconf 3.0.11, which can orphan an argument.
 
 Meson fixtures with `requires-pkg-config` are reported as skipped when
 their listed dependencies are unavailable. For a full run, provide zlib,

@@ -194,33 +194,46 @@ impl Reader {
     }
 
     fn flags(&self, root: &str, static_link: bool, cflags: bool) -> Option<Vec<String>> {
-        let mut order = Vec::new();
-        let mut edges: HashMap<String, Vec<String>> = HashMap::new();
-        fn visit(r: &Reader, name: &str, static_link: bool, cflags: bool, order: &mut Vec<String>, edges: &mut HashMap<String, Vec<String>>) -> Option<()> {
-            if edges.contains_key(name) { return Some(()); }
+        // Resolve public back-edges in public-then-private declaration order
+        // before flattening. The oracle drops a public edge closing a cycle;
+        // private edges still affect the order of public library fragments.
+        fn solve(r: &Reader, name: &str, active: &mut HashSet<String>,
+                 graph: &mut HashMap<String, [Vec<String>; 2]>) -> Option<()> {
+            if graph.contains_key(name) { return Some(()); }
+            active.insert(name.to_string());
             let p = r.packages.get(name)?;
-            order.push(name.to_string());
-            edges.insert(name.to_string(), Vec::new());
-            let keys: &[&str] = if static_link || cflags { &["Requires", "Requires.private"] } else { &["Requires"] };
-            for key in keys {
+            graph.insert(name.to_string(), [Vec::new(), Vec::new()]);
+            for (i, key) in ["Requires", "Requires.private"].iter().enumerate() {
                 for (dep, _, _) in requirements(p.fields.get(*key).map(String::as_str).unwrap_or(""))? {
-                    if !edges[name].contains(&dep) { edges.get_mut(name)?.push(dep.clone()); }
-                    visit(r, &dep, static_link, cflags, order, edges)?;
+                    if i == 0 && active.contains(&dep) { continue; }
+                    graph.get_mut(name)?[i].push(dep.clone());
+                    solve(r, &dep, active, graph)?;
                 }
             }
+            active.remove(name);
             Some(())
         }
-        visit(self, root, static_link, cflags, &mut order, &mut edges)?;
-        let mut indegree: HashMap<String, usize> = order.iter().map(|n| (n.clone(), 0)).collect();
-        for children in edges.values() { for child in children { *indegree.get_mut(child)? += 1; } }
-        let mut sorted: Vec<String> = Vec::new();
-        while let Some(name) = order.iter().find(|name| indegree[*name] == 0 && !sorted.contains(*name)).cloned() {
-            for child in &edges[&name] { *indegree.get_mut(child)? -= 1; }
-            sorted.push(name);
+        fn visit(graph: &HashMap<String, [Vec<String>; 2]>, name: &str, public_only: bool,
+                 seen: &mut HashSet<String>, order: &mut Vec<String>) -> Option<()> {
+            if !seen.insert(name.to_string()) { return Some(()); }
+            let edges = graph.get(name)?;
+            let keys: &[usize] = if public_only { &[0] } else { &[1, 0] };
+            for &key in keys {
+                for dep in edges[key].iter().rev() { visit(graph, dep, public_only, seen, order)?; }
+            }
+            order.push(name.to_string());
+            Some(())
         }
-        // Cycles do not have a topological order; retain discovery order for
-        // those fragments rather than looping forever.
-        for name in order { if !sorted.contains(&name) { sorted.push(name); } }
+        let mut graph = HashMap::new();
+        solve(self, root, &mut HashSet::new(), &mut graph)?;
+        let mut sorted = Vec::new();
+        visit(&graph, root, false, &mut HashSet::new(), &mut sorted)?;
+        sorted.reverse();
+        if !static_link && !cflags {
+            let mut public = HashSet::new();
+            visit(&graph, root, true, &mut public, &mut Vec::new())?;
+            sorted.retain(|name| public.contains(name));
+        }
         let mut flags = Vec::new();
         let keys: &[&str] = if cflags { &["Cflags"] } else if static_link { &["Libs", "Libs.private"] } else { &["Libs"] };
         for name in sorted {
@@ -228,41 +241,66 @@ impl Reader {
                 if let Some(field) = self.packages[&name].fields.get(*key) { flags.extend(crate::options::split_shell_args(field)); }
             }
         }
-        let mut transformed = Vec::new();
+        // Merge atomic fragments in input order. A sorted index allows pkgconf's
+        // lookup of repeated fragments to be reproduced, including the case
+        // where several equal libraries follow an opaque option. Pair options
+        // and their arguments are kept together throughout the merge.
+        struct Fragment { kind: u8, data: String, words: Vec<String> }
+        let mut fragments: Vec<Option<Fragment>> = Vec::new();
+        let mut index: Vec<usize> = Vec::new();
         let mut i = 0;
-        let mut in_group = false;
         while i < flags.len() {
             let mut flag = flags[i].clone();
-            if flag == "-Wl,--start-group" { in_group = true; }
-            if matches!(flag.as_str(), "-isystem" | "-include" | "-imacros" | "-iquote" | "-idirafter" | "-framework" | "-Xlinker") && i + 1 < flags.len() {
-                let is_system = flag == "-isystem";
-                transformed.push((flag, true));
+            let pair = matches!(flag.as_str(), "-isystem" | "-framework" | "-Xlinker") && i + 1 < flags.len();
+            let mut words = vec![flag.clone()];
+            if pair {
                 i += 1;
-                let value = if is_system { self.sysroot_path(&flags[i]) } else { flags[i].clone() };
-                transformed.push((value, true));
-                i += 1;
-                continue;
+                words.push(if flag == "-isystem" { self.sysroot_path(&flags[i]) } else { flags[i].clone() });
+            } else if (flag.starts_with("-I") || flag.starts_with("-L")) && flag.len() > 2 {
+                let path = self.sysroot_path(&flag[2..]);
+                flag = format!("{}{}", &flag[..2], path);
+                words[0] = flag.clone();
             }
-            if (flag == "-I" || flag == "-L") && i + 1 < flags.len() { i += 1; flag.push_str(&flags[i]); }
-            if flag.starts_with("-I/") || flag.starts_with("-L/") {
-                flag = format!("{}{}", &flag[..2], self.sysroot_path(&flag[2..]));
-            } else if let Some(path) = flag.strip_prefix("-isystem/") {
-                flag = format!("-isystem{}", self.sysroot_path(&format!("/{path}")));
-            }
-            let system = (flag == "-I/usr/include" && !self.allow_system_cflags)
-                || (flag == "-L/usr/lib" && !self.allow_system_libs);
-            if !system { transformed.push((flag.clone(), in_group)); }
-            if flag == "-Wl,--end-group" { in_group = false; }
             i += 1;
+            if (flag == "-I/usr/include" && !self.allow_system_cflags)
+                || (flag == "-L/usr/lib" && !self.allow_system_libs) { continue; }
+            let special = pair || flag == "-pthread" || flag.starts_with("-Wl,");
+            let typed = flag.starts_with('-') && flag.len() > 2 && flag.is_char_boundary(2) && !special;
+            let kind = if typed { flag.as_bytes()[1] } else { 0 };
+            let data = if typed { flag[2..].to_string() } else { flag.clone() };
+            let key = (kind, data.as_str());
+            // The oracle's lookup returns the first equal midpoint encountered,
+            // which matters when an opaque option prevented earlier merging.
+            let mut start = 0;
+            let mut count = index.len();
+            let mut found = None;
+            while count > 0 {
+                let mid = start + count / 2;
+                let item = fragments[index[mid]].as_ref()?;
+                match key.cmp(&(item.kind, item.data.as_str())) {
+                    std::cmp::Ordering::Equal => { found = Some(mid); break; }
+                    std::cmp::Ordering::Greater => { start = mid + 1; count -= count / 2 + 1; }
+                    std::cmp::Ordering::Less => { count /= 2; }
+                }
+            }
+            if let Some(pos) = found.filter(|_| !pair) {
+                if matches!(kind, b'I' | b'L' | b'F') { continue; }
+                let old = index[pos];
+                let previous = fragments[..old].iter().rev().flatten().next().map(|f| f.kind);
+                if previous.is_none() || matches!(previous, Some(b'I' | b'L' | b'l'))
+                    || kind == 0 || previous == Some(kind) {
+                    fragments[old] = None;
+                    index.remove(pos);
+                }
+            }
+            let pos = index.partition_point(|&n| {
+                let item = fragments[n].as_ref().unwrap();
+                (item.kind, item.data.as_str()) < key
+            });
+            index.insert(pos, fragments.len());
+            fragments.push(Some(Fragment { kind, data, words }));
         }
-        // pkgconf retains the first compiler fragment and the last library
-        // fragment, except fragments inside linker groups and split -isystem.
-        let mut seen = HashSet::new();
-        if !cflags { transformed.reverse(); }
-        transformed.retain(|(f, exempt)| *exempt || seen.insert(f.clone()));
-        if !cflags { transformed.reverse(); }
-        let transformed = transformed.into_iter().map(|(f, _)| f).collect();
-        Some(transformed)
+        Some(fragments.into_iter().flatten().flat_map(|f| f.words).collect())
     }
 }
 
@@ -298,6 +336,143 @@ fn resolve_with(mut r: Reader, name: &str, versions: &[String], static_link: boo
 mod tests {
     use super::*;
     use std::process::Command;
+
+    #[test]
+    fn pkgconf_fragment_and_graph_order() {
+        match Command::new("pkgconf").arg("--version").output() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                eprintln!("SKIP pkgconf fragment and graph order: pkgconf is not installed");
+                return;
+            }
+            Ok(output) => assert!(output.status.success(), "pkgconf --version failed: {output:?}"),
+            Err(e) => panic!("cannot run pkgconf: {e}"),
+        }
+        struct TempDir(std::path::PathBuf);
+        impl Drop for TempDir { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+        let dir = TempDir(std::env::temp_dir().join(format!("gluon-pc-order-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos())));
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let write = |name: &str, body: &str| std::fs::write(dir.0.join(format!("{name}.pc")),
+            format!("Name: {name}\nDescription: fixture\nVersion: 1\n{body}\n")).unwrap();
+        write("includes", "Cflags: -isystem /inc/a -isystem /inc/b -isystem /inc/a");
+        write("frameworks", "Libs: -framework A -framework B -framework A");
+        write("mixedlibs", "Libs: -framework A -lfoo -lbar -lfoo -L/x -lfoo -lbar -lfoo");
+        write("mixedcflags", "Cflags: -isystem /x -DA -DB -DA -I/x -DA -DB -DA");
+        write("threads", "Libs: -pthread -la -lb -la");
+        write("multipleframeworks", "Libs: -framework A -la -lb -la -framework B -la -lb -la");
+        write("repeatedmixed", "Libs: -framework A -la -lb -lc -la -ld -la");
+        write("repeatedspecial", "Libs: -pthread -Wl,foo -pthread");
+        write("xlinker", "Libs: -Xlinker --as-needed -Xlinker --no-as-needed");
+        write("archives", "Libs: -L/a -L/b -L/a -lfirst -lsecond -lfirst -lthird\nLibs.private: -lprivate");
+        write("groups", "Libs: -Wl,--start-group -lfirst -lsecond -lfirst -Wl,--end-group");
+        write("diamond", "Requires: left right\nRequires.private: private\nCflags: -DA\nLibs: -la\nLibs.private: -lpa");
+        write("left", "Requires: leaf\nRequires.private: leafprivate\nCflags: -DB\nLibs: -lb\nLibs.private: -lpb");
+        write("right", "Requires: leaf\nCflags: -DC\nLibs: -lc");
+        write("private", "Requires: leaf\nCflags: -DD\nLibs: -ld");
+        write("leaf", "Cflags: -DE\nLibs: -le");
+        write("leafprivate", "Cflags: -DF\nLibs: -lf");
+        write("cycle", "Requires: cycleb sibling\nCflags: -DCA\nLibs: -lca");
+        write("cycleb", "Requires.private: cyclec\nCflags: -DCB\nLibs: -lcb");
+        write("cyclec", "Requires: cycleb cycleleaf\nCflags: -DCC\nLibs: -lcc");
+        write("sibling", "Requires: cycleleaf\nCflags: -DCD\nLibs: -lcd");
+        write("cycleleaf", "Cflags: -DCE\nLibs: -lce");
+        // Private edges also affect the order of publicly reachable nodes.
+        write("cross0", "Requires: cross3\nRequires.private: cross0\nCflags: -DN0\nLibs: -ln0\nLibs.private: -lpn0");
+        write("cross1", "Requires: cross2\nRequires.private: cross3\nCflags: -DN1\nLibs: -ln1\nLibs.private: -lpn1");
+        write("cross2", "Requires: cross0\nRequires.private: cross1\nCflags: -DN2\nLibs: -ln2\nLibs.private: -lpn2");
+        write("cross3", "Requires: cross1\nRequires.private: cross2\nCflags: -DN3\nLibs: -ln3\nLibs.private: -lpn3");
+        let reader = || Reader { paths: vec![dir.0.clone()], sysroot: String::new(),
+            disable_uninstalled: false, allow_system_cflags: false, allow_system_libs: false, packages: HashMap::new() };
+        let oracle = |name: &str, cflags: bool, static_link: bool| {
+            let mut args = vec![if cflags { "--cflags" } else { "--libs" }];
+            if static_link { args.push("--static"); }
+            args.push(name);
+            let output = Command::new("pkgconf").args(args).env("PKG_CONFIG_PATH", "")
+                .env("PKG_CONFIG_LIBDIR", &dir.0).env("PKG_CONFIG_SYSROOT_DIR", "")
+                .env_remove("PKG_CONFIG_DISABLE_UNINSTALLED").env_remove("PKG_CONFIG_ALLOW_SYSTEM_CFLAGS")
+                .env_remove("PKG_CONFIG_ALLOW_SYSTEM_LIBS").output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+            crate::options::split_shell_args(&String::from_utf8(output.stdout).unwrap())
+        };
+        // Expected word sequences also pin the exact observable order, rather
+        // than allowing the reader and oracle to agree on a missing fragment.
+        let cases = [
+            ("includes", true, false, "-isystem /inc/a -isystem /inc/b -isystem /inc/a"),
+            ("frameworks", false, false, "-framework A -framework B -framework A"),
+            ("mixedlibs", false, false, "-framework A -lfoo -lfoo -L/x -lbar -lfoo"),
+            ("mixedcflags", true, false, "-isystem /x -DA -DA -I/x -DA -DB -DA"),
+            ("threads", false, false, "-pthread -la -lb -la"),
+            ("multipleframeworks", false, false, "-framework A -la -framework B -la -lb -la"),
+            ("repeatedmixed", false, false, "-framework A -la -lb -lc -ld -la"),
+            ("repeatedspecial", false, false, "-Wl,foo -pthread"),
+            ("archives", false, false, "-L/a -L/b -lsecond -lfirst -lthird"),
+            ("archives", false, true, "-L/a -L/b -lsecond -lfirst -lthird -lprivate"),
+            ("groups", false, true, "-Wl,--start-group -lfirst -lsecond -lfirst -Wl,--end-group"),
+            ("diamond", true, false, "-DA -DB -DF -DC -DD -DE"),
+            ("diamond", false, false, "-la -lb -lc -le"),
+            ("diamond", false, true, "-la -lpa -lb -lpb -lf -lc -ld -le"),
+            ("cycle", true, false, "-DCA -DCB -DCC -DCD -DCE"),
+            ("cycle", false, false, "-lca -lcb -lcd -lce"),
+            ("cycle", false, true, "-lca -lcb -lcc -lcd -lce"),
+            ("cross0", true, false, "-DN0 -DN3 -DN2 -DN1"),
+            ("cross0", false, false, "-ln0 -ln3 -ln2 -ln1"),
+            ("cross0", false, true, "-ln0 -lpn0 -ln3 -lpn3 -ln2 -lpn2 -ln1 -lpn1"),
+        ];
+        for (name, cflags, static_link, expected) in cases {
+            let expected = crate::options::split_shell_args(expected);
+            assert_eq!(oracle(name, cflags, static_link), expected, "pkgconf {name}");
+            let got = resolve_with(reader(), name, &[], static_link).unwrap();
+            assert_eq!(if cflags { got.cflags } else { got.libs }, expected, "reader {name}");
+        }
+        // Exercise combinations too: opaque fragments can change which earlier
+        // duplicate pkgconf merges, even when each individual flag matches.
+        let options = ["-la", "-lb", "-lc", "-L/x", "-L/y", "-pthread", "-Wl,foo",
+            "-framework A", "-framework B", "-isystem /x", "-DA", "-DB", "-I/x"];
+        let mut seed = 10u64;
+        for case in 0..128 {
+            let mut words = Vec::new();
+            for _ in 0..(case % 10 + 2) {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                words.push(options[((seed >> 32) as usize) % options.len()]);
+            }
+            let text = words.join(" ");
+            write("mixed", &format!("Cflags: {text}\nLibs: {text}"));
+            let actual = resolve_with(reader(), "mixed", &[], false).unwrap();
+            assert_eq!(actual.cflags, oracle("mixed", true, false), "Cflags: {text}");
+            assert_eq!(actual.libs, oracle("mixed", false, false), "Libs: {text}");
+        }
+        for case in 0..128 {
+            for node in 0..5 {
+                let mut lists = [Vec::new(), Vec::new()];
+                for list in &mut lists {
+                    for _ in 0..2 {
+                        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                        let dep = ((seed >> 32) % 7) as usize;
+                        if dep < 5 { list.push(format!("graph{dep}")); }
+                    }
+                }
+                let mut body = format!("Cflags: -DN{node}\nLibs: -ln{node}\nLibs.private: -lpn{node}");
+                if !lists[0].is_empty() { body.push_str(&format!("\nRequires: {}", lists[0].join(" "))); }
+                if !lists[1].is_empty() { body.push_str(&format!("\nRequires.private: {}", lists[1].join(" "))); }
+                write(&format!("graph{node}"), &body);
+            }
+            for (cflags, static_link) in [(true, false), (false, false), (false, true)] {
+                let actual = resolve_with(reader(), "graph0", &[], static_link).unwrap();
+                assert_eq!(if cflags { actual.cflags } else { actual.libs }, oracle("graph0", cflags, static_link),
+                    "graph {case}, cflags={cflags}, static={static_link}");
+            }
+        }
+        // pkgconf 3.0.11 produces `--as-needed -Xlinker --no-as-needed`,
+        // orphaning its first argument. Preserve both pairs instead; a newer
+        // oracle which preserves the pairs is also acceptable.
+        let intact = vec!["-Xlinker", "--as-needed", "-Xlinker", "--no-as-needed"];
+        for static_link in [false, true] {
+            let actual_oracle = oracle("xlinker", false, static_link);
+            assert!(actual_oracle == intact || actual_oracle == ["--as-needed", "-Xlinker", "--no-as-needed"], "{actual_oracle:?}");
+            assert_eq!(resolve_with(reader(), "xlinker", &[], static_link).unwrap().libs, intact);
+        }
+        eprintln!("pkgconf fragment and graph order: 20 exact cases, 256 mixed and 384 graph comparisons, plus shared and static Xlinker pair controls");
+    }
 
     #[test]
     fn pkgconf_differential_corpus() {
